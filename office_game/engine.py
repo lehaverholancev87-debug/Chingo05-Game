@@ -1,0 +1,444 @@
+"""Игровой мир: офис, боты, задачи, деньги. Работает по тикам."""
+
+import math
+import random
+import threading
+from collections import deque
+
+from . import config as C
+
+
+class StopScript(BaseException):
+    """Бросается в потоке бота, когда программу остановили."""
+
+
+class Task:
+    __slots__ = ("kind", "created", "done")
+
+    def __init__(self, kind, created):
+        self.kind = kind
+        self.created = created
+        self.done = False
+
+
+class Desk:
+    __slots__ = ("x", "y", "kind", "user", "claimed_by")
+
+    def __init__(self, x, y, kind):
+        self.x, self.y, self.kind = x, y, kind
+        self.user = None        # бот, который сейчас работает за столом
+        self.claimed_by = None  # бот, который «забронировал» стол через find_desk()
+
+
+class Command:
+    __slots__ = ("name", "args", "total", "left", "event", "result", "data")
+
+    def __init__(self, name, args):
+        self.name = name
+        self.args = args
+        self.total = 1
+        self.left = 1
+        self.event = threading.Event()
+        self.result = None
+        self.data = None
+
+
+class Bot:
+    def __init__(self, bot_id, x, y, color, energy):
+        self.id = bot_id
+        self.x, self.y = x, y
+        self.color = color
+        self.energy = energy
+        self.task = None
+        self.cmd = None
+        self.speech = ""
+        self.speech_until = 0
+        self.error = False
+        self.last_fail = {}     # причина -> тик (чтобы не спамить в консоль)
+
+
+class World:
+    def __init__(self, save=None, log=None):
+        self.lock = threading.RLock()
+        self.log = log or (lambda *a, **k: None)
+        self.tick = 0
+        self.money = C.START_MONEY
+        self.total_earned = 0
+        self.delivered = 0
+        self.fast_delivered = 0
+        self.levels = {u["key"]: 0 for u in C.UPGRADES}
+        self.desk_order = ["doc"]
+        self.inbox = []
+        self.desks = []
+        self.bots = []
+        self.floaters = []
+        self.earn_history = deque()
+        self.spawn_acc = 0.0
+        self.banner = None          # (текст, до какого тика)
+        self.rank_index = 0
+
+        if save:
+            self.money = save.get("money", self.money)
+            self.total_earned = save.get("total_earned", 0)
+            self.delivered = save.get("delivered", 0)
+            self.fast_delivered = save.get("fast_delivered", 0)
+            for k, v in save.get("levels", {}).items():
+                if k in self.levels:
+                    self.levels[k] = int(v)
+            order = [k for k in save.get("desk_order", []) if k in C.TASK_TYPES]
+            if order:
+                self.desk_order = order[: len(C.DESK_SLOTS)]
+
+        for kind in self.desk_order:
+            self._place_desk(kind)
+        for _ in range(1 + self.levels["hire"]):
+            self._add_bot()
+        self.rank_index = self._rank_for(self.total_earned)
+        # пара задач для старта
+        for _ in range(2):
+            self._spawn_task()
+
+    # ------------------------------------------------------------------ save
+    def to_save(self):
+        with self.lock:
+            return {
+                "money": self.money,
+                "total_earned": self.total_earned,
+                "delivered": self.delivered,
+                "fast_delivered": self.fast_delivered,
+                "levels": dict(self.levels),
+                "desk_order": list(self.desk_order),
+            }
+
+    # ----------------------------------------------------------- множители
+    def has(self, key):
+        return self.levels.get(key, 0) > 0
+
+    @property
+    def move_mult(self):
+        return 1 + 0.2 * self.levels["motors"]
+
+    @property
+    def work_mult(self):
+        return 1 + 0.25 * self.levels["cpu"]
+
+    @property
+    def income_mult(self):
+        return (1 + 0.2 * self.levels["contracts"]) * (1 + C.RANK_BONUS * self.rank_index)
+
+    @property
+    def spawn_interval(self):
+        return C.BASE_SPAWN_INTERVAL / (1 + 0.25 * self.levels["marketing"])
+
+    @property
+    def max_energy(self):
+        return int(C.ENERGY_MAX * (1 + 0.5 * self.levels["battery"]))
+
+    def income_per_minute(self):
+        return sum(a for _, a in self.earn_history)
+
+    # --------------------------------------------------------------- объекты
+    def _place_desk(self, kind):
+        if len(self.desks) >= len(C.DESK_SLOTS):
+            return None
+        x, y = C.DESK_SLOTS[len(self.desks)]
+        d = Desk(x, y, kind)
+        self.desks.append(d)
+        return d
+
+    def _add_bot(self):
+        i = len(self.bots)
+        x, y = C.BOT_START[i % len(C.BOT_START)]
+        b = Bot(i + 1, x, y, C.BOT_COLORS[i % len(C.BOT_COLORS)], self.max_energy)
+        self.bots.append(b)
+        return b
+
+    def desk_at(self, x, y):
+        for d in self.desks:
+            if d.x == x and d.y == y:
+                return d
+        return None
+
+    def unlocked_kinds(self):
+        return [k for k in C.TASK_ORDER if any(d.kind == k for d in self.desks)]
+
+    def _spawn_task(self):
+        if len(self.inbox) >= C.INBOX_CAPACITY:
+            return
+        kinds = self.unlocked_kinds()
+        if not kinds:
+            return
+        weights = [sum(1 for d in self.desks if d.kind == k) for k in kinds]
+        kind = random.choices(kinds, weights)[0]
+        self.inbox.append(Task(kind, self.tick))
+
+    # ------------------------------------------------------------------ тик
+    def step(self):
+        with self.lock:
+            self.tick += 1
+            self.spawn_acc += 1
+            interval = self.spawn_interval
+            while self.spawn_acc >= interval:
+                self.spawn_acc -= interval
+                self._spawn_task()
+
+            for b in self.bots:
+                c = b.cmd
+                if c is None:
+                    continue
+                c.left -= 1
+                if c.left <= 0:
+                    self._complete(b, c)
+
+            if self.floaters:
+                self.floaters = [f for f in self.floaters if self.tick - f["born"] < 40]
+            limit = self.tick - 60 * C.TICKS_PER_SEC
+            while self.earn_history and self.earn_history[0][0] < limit:
+                self.earn_history.popleft()
+
+    # ------------------------------------------------------------- команды
+    def submit(self, bot, name, args, alive=None):
+        """Вызывается из потока бота. Возвращает Command, который надо дождаться."""
+        with self.lock:
+            if alive is not None and not alive():
+                raise StopScript()
+            if bot.cmd is not None:          # «осиротевшая» команда от прошлого запуска
+                self._cancel(bot)
+            c = Command(name, args)
+            ticks = self._begin(bot, c)
+            if bot.energy <= 0 and name in ("move", "work"):
+                ticks *= C.TIRED_FACTOR
+            ticks = max(1, int(round(ticks)))
+            c.total = c.left = ticks
+            bot.cmd = c
+            return c
+
+    def _fail(self, bot, c, reason, quiet=False):
+        c.result = False
+        if reason:
+            self.say(bot, reason, 1.5)
+            last = bot.last_fail.get(reason, -10_000)
+            if not quiet and self.tick - last > 10 * C.TICKS_PER_SEC:
+                bot.last_fail[reason] = self.tick
+                self.log(f"Бот {bot.id}: {reason}", "warn")
+        return C.FAIL_TICKS
+
+    def _begin(self, bot, c):
+        name = c.name
+        pos = (bot.x, bot.y)
+
+        if name == "move":
+            dx, dy = c.args[0]
+            nx, ny = bot.x + dx, bot.y + dy
+            if not (0 <= nx < C.GRID_W and 0 <= ny < C.GRID_H):
+                return self._fail(bot, c, "Там стена!")
+            c.data = (bot.x, bot.y, nx, ny)
+            return C.MOVE_TICKS / self.move_mult
+
+        if name == "take":
+            if pos != C.INBOX_POS:
+                return self._fail(bot, c, f"Я не у «Входящих» {C.INBOX_POS}")
+            if bot.task is not None:
+                return self._fail(bot, c, "У меня уже есть задача")
+            kind = c.args[0]
+            for i, t in enumerate(self.inbox):
+                if kind is None or t.kind == kind:
+                    c.data = self.inbox.pop(i)
+                    return C.TAKE_TICKS
+            return self._fail(bot, c, "Задач нет", quiet=True)
+
+        if name == "work":
+            if bot.task is None:
+                return self._fail(bot, c, "Нет задачи в руках")
+            if bot.task.done:
+                return self._fail(bot, c, "Задача уже готова — несите на выход")
+            desk = self.desk_at(*pos)
+            if desk is None:
+                return self._fail(bot, c, "Здесь нет стола")
+            if desk.kind != bot.task.kind:
+                need = C.TASK_TYPES[bot.task.kind]["name"]
+                return self._fail(bot, c, f"Нужен стол «{need}»")
+            if desk.user is not None and desk.user is not bot:
+                return self._fail(bot, c, "Стол занят", quiet=True)
+            desk.user = bot
+            c.data = desk
+            return C.TASK_TYPES[bot.task.kind]["work"] / self.work_mult
+
+        if name == "deliver":
+            if pos != C.OUTBOX_POS:
+                return self._fail(bot, c, f"Я не у «Отправки» {C.OUTBOX_POS}")
+            if bot.task is None:
+                return self._fail(bot, c, "Нечего сдавать")
+            if not bot.task.done:
+                return self._fail(bot, c, "Задача ещё не сделана!")
+            return C.DELIVER_TICKS
+
+        if name == "drink":
+            if pos != C.COFFEE_POS:
+                return self._fail(bot, c, f"Кофемашина в {C.COFFEE_POS}")
+            return C.DRINK_TICKS
+
+        if name == "wait":
+            return max(1, c.args[0] * C.TICKS_PER_SEC)
+
+        return self._fail(bot, c, f"Неизвестная команда {name}")
+
+    def _complete(self, bot, c):
+        bot.cmd = None
+        if c.result is False:           # команда провалилась ещё на старте
+            c.event.set()
+            return
+        name = c.name
+        if name == "move":
+            bot.x, bot.y = c.data[2], c.data[3]
+            bot.energy = max(0, bot.energy - C.ENERGY_MOVE)
+            c.result = True
+        elif name == "take":
+            bot.task = c.data
+            c.result = True
+        elif name == "work":
+            desk = c.data
+            desk.user = None
+            if desk.claimed_by is bot:
+                desk.claimed_by = None
+            bot.task.done = True
+            bot.energy = max(0, bot.energy - C.ENERGY_WORK)
+            c.result = True
+        elif name == "deliver":
+            c.result = self._pay(bot)
+        elif name == "drink":
+            bot.energy = self.max_energy
+            self.say(bot, "Ммм, кофе!", 1.2)
+            c.result = True
+        elif name == "wait":
+            c.result = True
+        c.event.set()
+
+    def _pay(self, bot):
+        task = bot.task
+        bot.task = None
+        info = C.TASK_TYPES[task.kind]
+        age = self.tick - task.created
+        dl = C.deadline(task.kind)
+        label = ""
+        if age <= dl * 0.5:
+            mult, label, color = C.FAST_BONUS, " БЫСТРО!", "#ffd84d"
+            self.fast_delivered += 1
+        elif age <= dl:
+            mult, color = 1.0, "#7dff9b"
+        else:
+            mult = max(C.SLOW_MIN, 1 - 0.6 * (age - dl) / dl)
+            color, label = "#ff9a7a", " опоздание"
+        amount = max(1, int(round(info["reward"] * mult * self.income_mult)))
+        self.money += amount
+        self.total_earned += amount
+        self.delivered += 1
+        self.earn_history.append((self.tick, amount))
+        self.floaters.append({"x": C.OUTBOX_POS[0], "y": C.OUTBOX_POS[1],
+                              "text": f"+${amount}{label}", "color": color, "born": self.tick})
+        self._check_rank()
+        return amount
+
+    def _check_rank(self):
+        new = self._rank_for(self.total_earned)
+        while self.rank_index < new:
+            self.rank_index += 1
+            name = C.RANKS[self.rank_index][1]
+            if self.rank_index == len(C.RANKS) - 1:
+                self.banner = ("ПОБЕДА! Ваш офис — САМЫЙ КРУТОЙ!", self.tick + 200)
+                self.log("ПОБЕДА! Вы стали самой крутой компанией в мире!", "rank")
+            else:
+                self.banner = (f"Новый ранг: {name}!", self.tick + 80)
+                self.log(f"Новый ранг: «{name}». Доход +{int(C.RANK_BONUS * 100)}% навсегда!", "rank")
+
+    @staticmethod
+    def _rank_for(total):
+        idx = 0
+        for i, (need, _) in enumerate(C.RANKS):
+            if total >= need:
+                idx = i
+        return idx
+
+    def say(self, bot, text, seconds=2.0):
+        with self.lock:
+            bot.speech = str(text)[:40]
+            bot.speech_until = self.tick + int(seconds * C.TICKS_PER_SEC)
+
+    # ----------------------------------------------------------- остановка
+    def _cancel(self, bot):
+        c = bot.cmd
+        if c is None:
+            return
+        bot.cmd = None
+        if c.result is not False:
+            if c.name == "work" and c.data is not None:
+                c.data.user = None
+            elif c.name == "take" and c.data is not None:
+                self.inbox.insert(0, c.data)
+        c.result = False
+        c.event.set()
+
+    def cancel_all(self):
+        with self.lock:
+            for b in self.bots:
+                self._cancel(b)
+            for d in self.desks:
+                d.claimed_by = None
+
+    def reset_errors(self):
+        with self.lock:
+            for b in self.bots:
+                b.error = False
+                b.last_fail.clear()
+
+    def set_error(self, bot):
+        with self.lock:
+            bot.error = True
+            self.say(bot, "Ошибка!", 3)
+
+    # ---------------------------------------------------------------- сканер
+    def find_desk(self, bot, kind):
+        with self.lock:
+            for d in self.desks:
+                if d.claimed_by is bot:
+                    d.claimed_by = None
+            best, best_dist = None, math.inf
+            for d in self.desks:
+                if d.kind != kind or (d.user is not None and d.user is not bot):
+                    continue
+                if d.claimed_by is not None:
+                    continue
+                dist = abs(d.x - bot.x) + abs(d.y - bot.y)
+                if dist < best_dist:
+                    best, best_dist = d, dist
+            if best is None:
+                return None
+            best.claimed_by = bot
+            return (best.x, best.y)
+
+    # --------------------------------------------------------------- магазин
+    def buy(self, key):
+        """Возвращает (успех, сообщение, новый_бот_или_None)."""
+        with self.lock:
+            u = C.UPGRADE_BY_KEY[key]
+            lvl = self.levels[key]
+            if lvl >= u["max"]:
+                return False, "Уже максимальный уровень", None
+            if key.startswith("desk_") and len(self.desks) >= len(C.DESK_SLOTS):
+                return False, "В офисе нет места для столов", None
+            cost = C.upgrade_cost(key, lvl)
+            if self.money < cost:
+                return False, f"Не хватает денег: нужно ${cost}", None
+            self.money -= cost
+            self.levels[key] += 1
+            new_bot = None
+            if key == "hire":
+                new_bot = self._add_bot()
+            elif key.startswith("desk_"):
+                kind = key[5:]
+                self.desk_order.append(kind)
+                self._place_desk(kind)
+            elif key == "battery":
+                for b in self.bots:
+                    b.energy = self.max_energy
+            return True, f"Куплено: {u['title']} (ур. {self.levels[key]})", new_bot
