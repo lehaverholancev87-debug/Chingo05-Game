@@ -1,0 +1,149 @@
+import threading
+import unittest
+
+from office_game import config as C
+from office_game.docs import DEFAULT_CODE
+from office_game.engine import Task
+from office_game.scripting import ScriptRunner
+
+from tests.helpers import make_world, run_ticks, wait_for
+
+
+class RunnerCase(unittest.TestCase):
+    def setUp(self):
+        self.logs = []
+        self.lock = threading.Lock()
+        self.world = make_world(money=10**6)
+        self.world.log = self._log
+        self.runner = ScriptRunner(self.world, self._log)
+
+    def tearDown(self):
+        self.runner.stop(quiet=True)
+
+    def _log(self, text, kind="info", line=None):
+        with self.lock:
+            self.logs.append((text, kind, line))
+
+    def errors(self):
+        with self.lock:
+            return [l for l in self.logs if l[1] == "error"]
+
+    def prints(self):
+        with self.lock:
+            return [l[0] for l in self.logs if l[1] == "print"]
+
+
+class DefaultProgramTest(RunnerCase):
+    def test_default_code_earns_money(self):
+        self.world.buy("hire")
+        self.world.money = 0
+        self.assertTrue(self.runner.start(DEFAULT_CODE))
+        done = run_ticks(self.world, 4000, until=lambda: self.world.delivered >= 3)
+        self.assertTrue(done, f"сдано только {self.world.delivered}")
+        self.assertGreater(self.world.money, 0)
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(any("Заработал" in p for p in self.prints()))
+
+
+class ErrorsTest(RunnerCase):
+    def test_syntax_error(self):
+        ok = self.runner.start("while True\n    pass\n")
+        self.assertFalse(ok)
+        self.assertFalse(self.runner.running)
+        err = self.errors()
+        self.assertEqual(len(err), 1)
+        self.assertEqual(err[0][2], 1)
+
+    def test_runtime_error_reports_line(self):
+        self.runner.start("x = 1\ny = 2\nz = x / 0\n")
+        self.assertTrue(wait_for(lambda: self.errors()))
+        text, _, line = self.errors()[0]
+        self.assertEqual(line, 3)
+        self.assertIn("ZeroDivisionError", text)
+        self.assertTrue(self.world.bots[0].error)
+
+    def test_bad_direction(self):
+        self.runner.start('bot.move("diagonal")\n')
+        self.assertTrue(wait_for(lambda: self.errors()))
+        self.assertIn("ValueError", self.errors()[0][0])
+
+    def test_locked_features(self):
+        self.runner.start("bot.go_to(3, 3)\n")
+        self.assertTrue(wait_for(lambda: self.errors()))
+        self.assertIn("Навигатор", self.errors()[0][0])
+        self.logs.clear()
+        self.runner.start("bot.find_desk('doc')\n")
+        self.assertTrue(wait_for(lambda: self.errors()))
+        self.assertIn("Сканер", self.errors()[0][0])
+
+
+class StopTest(RunnerCase):
+    def test_stop_infinite_loop_without_commands(self):
+        self.runner.start("x = 0\nwhile True:\n    x += 1\n")
+        threads = list(self.runner.threads)
+        self.assertTrue(all(t.is_alive() for t in threads))
+        self.runner.stop()
+        self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in threads)))
+
+    def test_stop_is_not_swallowed_by_except(self):
+        code = ("while True:\n"
+                "    try:\n"
+                "        bot.wait(0.1)\n"
+                "    except Exception:\n"
+                "        pass\n")
+        self.runner.start(code)
+        threads = list(self.runner.threads)
+        run_ticks(self.world, 20)
+        self.runner.stop()
+        self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in threads)))
+
+    def test_stop_while_waiting_and_restart(self):
+        self.runner.start("while True:\n    bot.wait(100)\n")
+        run_ticks(self.world, 5)
+        self.runner.stop()
+        self.assertIsNone(self.world.bots[0].cmd)
+        self.runner.start('print("снова работаю")\n')
+        self.assertTrue(wait_for(lambda: "снова работаю" in " ".join(self.prints())))
+
+
+class ApiTest(RunnerCase):
+    def test_properties_and_print(self):
+        self.world.inbox.append(Task("doc", 0))
+        code = ("print(bot.id, bot.pos, bot.task, office.inbox, office.tasks(), "
+                "office.desks('doc'), office.bot_count)\n")
+        self.runner.start(code)
+        self.assertTrue(wait_for(lambda: self.prints()))
+        self.assertEqual(self.prints()[0],
+                         f"[Бот 1] 1 {C.BOT_START[0]} None {C.INBOX_POS} ['doc'] "
+                         f"[{C.DESK_SLOTS[0]}] 1")
+
+    def test_go_to_with_gps(self):
+        self.world.buy("gps")
+        self.runner.start("bot.go_to(4, 6)\nbot.go_to(office.inbox)\nprint(bot.pos)\n")
+        run_ticks(self.world, 600, until=lambda: bool(self.prints()))
+        self.assertEqual(self.prints(), [f"[Бот 1] {C.INBOX_POS}"])
+
+    def test_find_desk_with_scanner(self):
+        self.world.buy("scanner")
+        self.world.bots[0].task = Task("doc", 0)
+        self.runner.start("print(bot.find_desk())\n")
+        self.assertTrue(wait_for(lambda: self.prints()))
+        self.assertEqual(self.prints()[0], f"[Бот 1] {C.DESK_SLOTS[0]}")
+
+    def test_each_bot_runs_own_copy(self):
+        self.world.buy("hire")
+        self.world.buy("hire")
+        self.runner.start("print(bot.id)\n")
+        self.assertTrue(wait_for(lambda: len(self.prints()) == 3))
+        self.assertEqual(sorted(self.prints()), ["[Бот 1] 1", "[Бот 2] 2", "[Бот 3] 3"])
+
+    def test_hired_bot_starts_program(self):
+        self.runner.start("print('привет', bot.id)\nwhile True:\n    bot.wait(1)\n")
+        self.assertTrue(wait_for(lambda: len(self.prints()) == 1))
+        _, _, bot = self.world.buy("hire")
+        self.runner.bot_added(bot)
+        self.assertTrue(wait_for(lambda: len(self.prints()) == 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
