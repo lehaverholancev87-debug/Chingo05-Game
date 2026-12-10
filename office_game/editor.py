@@ -58,7 +58,10 @@ class CodeEditor(tk.Frame):
 
         self.text.bind("<Tab>", self._on_tab)
         self.text.bind("<Shift-Tab>", self._on_shift_tab)
-        self.text.bind("<ISO_Left_Tab>", self._on_shift_tab)
+        try:   # клавиша есть не во всех версиях Tk (в Tk 8.6.12 на Windows её нет)
+            self.text.bind("<ISO_Left_Tab>", self._on_shift_tab)
+        except tk.TclError:
+            pass
         self.text.bind("<Return>", self._on_return)
         self.text.bind("<BackSpace>", self._on_backspace)
         self.text.bind("<<Modified>>", self._on_modified)

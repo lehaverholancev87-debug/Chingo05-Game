@@ -28,7 +28,13 @@ class UiTest(unittest.TestCase):
         ui.SAVE_PATH = os.path.join(self.tmp.name, "save.json")
         self.root = tk.Tk()
         self.root.withdraw()
-        self.app = ui.App(self.root)
+        try:
+            self.app = ui.App(self.root)
+        except Exception:
+            self.root.destroy()
+            ui.SAVE_PATH = self._old_path
+            self.tmp.cleanup()
+            raise
         self.root.update()
         self.app._close_all()   # при первом запуске окно кода открывается само
 

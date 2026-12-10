@@ -299,7 +299,7 @@ class App:
         self.renderer = Renderer()
         self.canvas = tk.Canvas(body, width=R.WIDTH, height=R.HEIGHT, bg="#14161c", highlightthickness=0)
         self.canvas.pack()
-        self.photo = ImageTk.PhotoImage(Image.new("RGB", (R.WIDTH, R.HEIGHT), "#14161c"))
+        self.photo = ImageTk.PhotoImage(Image.new("RGB", (R.WIDTH, R.HEIGHT), "#14161c"), master=root)
         self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
         self.canvas.bind("<Motion>", self._on_hover)
         self.canvas.bind("<Leave>", lambda e: setattr(self, "hover_cell", None))
