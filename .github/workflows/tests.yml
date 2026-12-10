@@ -18,4 +18,23 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements.txt
-      - run: python -m unittest -v
+      - name: Run tests
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest -v 2>&1 | tee test.log
+      - name: Show failures
+        if: failure()
+        shell: bash
+        run: |
+          # Выводим упавшие тесты как аннотации, их видно на странице запуска
+          python - <<'EOF'
+          import re
+          log = open("test.log", encoding="utf-8", errors="replace").read()
+          blocks = re.split(r"\n={20,}\n", log)
+          if len(blocks) < 2:
+              blocks = ["", log[-3000:]]
+          for b in blocks[1:]:
+              text = b.strip()[:3000].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=Test failure::{text}")
+          EOF
