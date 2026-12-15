@@ -93,13 +93,137 @@ class UiTest(unittest.TestCase):
         self.assertEqual(data["levels"]["hire"], 1)
         self.assertEqual(data["code"], "print('мой код')\n")
 
-    def test_logs_reach_both_consoles(self):
+    def test_logs_reach_output_window(self):
         a = self.app
         a.log("проверка лога", "info")
         a._drain_log()
-        self.assertEqual(len(a.consoles), 2)
-        for con in a.consoles:
-            self.assertIn("проверка лога", con.get("1.0", "end"))
+        self.assertEqual(len(a.consoles), 1)
+        self.assertIn("проверка лога", a.consoles[0].get("1.0", "end"))
+
+    def test_error_opens_output_window(self):
+        a = self.app
+        self.assertFalse(a.panels["output"].visible)
+        a.log("ошибка", "error", 1)
+        a._drain_log()
+        self.assertTrue(a.panels["output"].visible)
+
+    def test_typing_in_editor_does_not_toggle(self):
+        a = self.app
+        ev = Ev("m", 77)
+        ev.widget = a.editor.text
+        self.assertIsNone(a._on_key(ev))
+        self.assertFalse(a.panels["shop"].visible)
+
+    def test_drag_and_clamp(self):
+        a = self.app
+        p = a.panels["shop"]
+        p.show()
+        x, y = p.x, p.y
+        p._drag_start(type("E", (), {"x_root": 0, "y_root": 0})())
+        p._drag_move(type("E", (), {"x_root": -40, "y_root": 30})())
+        self.assertEqual((p.x, p.y), (x - 40, y + 30))
+        p._drag_move(type("E", (), {"x_root": -99999, "y_root": -99999})())
+        self.assertEqual((p.x, p.y), (0, 0))
+
+    def test_layout_saved_and_restored(self):
+        a = self.app
+        p = a.panels["career"]
+        p.show()
+        p.x, p.y = 50, 60
+        p._apply()
+        a.save()
+        a.on_close()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = self.ui.App(self.root)
+        q = self.app.panels["career"]
+        self.assertTrue(q.visible)
+        self.assertEqual((q.x, q.y), (50, 60))
+
+    def _wait_log(self, cond, tries=150):
+        for _ in range(tries):
+            self.root.update()
+            self.app._drain_log()
+            if cond():
+                return True
+            self.root.after(20)
+        return False
+
+    def test_new_window_runs_own_code_and_imports(self):
+        a = self.app
+        cw = a.new_script()
+        self.assertEqual(cw.script, "код2")
+        self.assertIs(a.panels["code:код2"], cw)
+        self.assertTrue(cw.visible)
+        cw.editor.set("def двойка(x):\n    return x * 2\n")
+        a.editor.set("import код2\nprint('ответ', код2.двойка(21))\n")
+        a.run_code(a.scripts["main"])
+        self.assertEqual(a.running_script, "main")
+        out = lambda: a.consoles[0].get("1.0", "end")
+        self.assertTrue(self._wait_log(lambda: "ответ 42" in out()), out())
+        a.stop_code()
+
+    def test_error_marks_line_in_imported_window(self):
+        a = self.app
+        cw = a.new_script()
+        cw.editor.set("def упасть():\n    return 1 / 0\n")
+        cw.hide()
+        a.editor.set("import код2\nкод2.упасть()\n")
+        a.run_code(a.scripts["main"])
+        self.assertTrue(self._wait_log(lambda: cw.editor.text.tag_ranges("errline")))
+        self.assertEqual(cw.editor.text.index("errline.first"), "2.0")
+        self.assertTrue(cw.visible)          # окно с ошибкой открылось само
+        a.stop_code()
+
+    def test_rename_and_delete_window(self):
+        a = self.app
+        cw = a.new_script()
+        self.assertIsNone(a.rename_script(cw, "помощник"))
+        self.assertIn("помощник", a.scripts)
+        self.assertIs(a.panels["code:помощник"], cw)
+        self.assertIsNotNone(a.rename_script(cw, "не имя"))
+        self.assertIsNotNone(a.rename_script(cw, "main"))
+        old = self.ui.messagebox.askyesno
+        self.ui.messagebox.askyesno = lambda *x, **k: True
+        try:
+            a.delete_script(cw)
+        finally:
+            self.ui.messagebox.askyesno = old
+        self.assertNotIn("помощник", a.scripts)
+        self.assertNotIn("code:помощник", a.panels)
+
+    def test_windows_saved_and_restored(self):
+        a = self.app
+        cw = a.new_script()
+        cw.editor.set("x = 5\n")
+        a.save()
+        a.on_close()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = self.ui.App(self.root)
+        self.assertEqual(list(self.app.scripts), ["main", "код2"])
+        self.assertEqual(self.app.scripts["код2"].editor.get(), "x = 5\n")
+
+    def test_old_save_with_single_code(self):
+        import json
+        self.app.on_close()
+        with open(self.ui.SAVE_PATH, "w", encoding="utf-8") as f:
+            json.dump({"money": 5, "code": "print(1)\n"}, f)
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = self.ui.App(self.root)
+        self.assertEqual(list(self.app.scripts), ["main"])
+        self.assertEqual(self.app.editor.get(), "print(1)\n")
+
+    def test_infinite_money_toggle(self):
+        a = self.app
+        a.world.money = 0
+        a.toggle_infinite_money(True)
+        a.buy("desk_ai")
+        self.assertEqual(a.world.levels["desk_ai"], 1)
+        self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "∞")
+        a.toggle_infinite_money(False)
+        self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "$0")
 
     def test_editor_auto_indent(self):
         ed = self.app.editor

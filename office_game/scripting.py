@@ -5,11 +5,17 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 from . import config as C
 from .engine import StopScript
 
 CODE_FILENAME = "<ваш код>"
+
+
+def script_filename(name):
+    """Имя «файла» для кода окна: по нему находим, в каком окне ошибка."""
+    return CODE_FILENAME if name is None else f"<{name}>"
 
 DIRECTIONS = {
     "up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0),
@@ -210,7 +216,7 @@ def _make_tracer(ctx):
         return local
 
     def global_trace(frame, event, arg):
-        if frame.f_code.co_filename == CODE_FILENAME:
+        if frame.f_code.co_filename in ctx.runner.filenames:
             return local
         return None
 
@@ -225,14 +231,34 @@ class ScriptRunner:
         self.code_obj = None
         self.running = False
         self.threads = []
+        self.name = None           # окно, которое запущено
+        self.modules = {}          # другие окна: имя -> исходный код, их можно import
+        self.filenames = {CODE_FILENAME: None}
+        self._compiled = {}
+        self._compile_lock = threading.Lock()
 
-    def start(self, source):
+    def _log_error(self, text, line, script):
+        if script is None:
+            self.log(text, "error", line)
+        else:
+            self.log(text, "error", line, script)
+
+    def start(self, source, modules=None, name=None):
+        """Запустить код окна `name` на всех ботах. Код других окон из `modules`
+        можно подключить в нём через `import имя_окна`."""
         self.stop(quiet=True)
+        filename = script_filename(name)
         try:
-            code_obj = compile(source, CODE_FILENAME, "exec")
+            code_obj = compile(source, filename, "exec")
         except SyntaxError as e:
-            self.log(f"Синтаксическая ошибка в строке {e.lineno}: {e.msg}", "error", e.lineno)
+            where = f"«{name}», строка" if name else "строке"
+            self._log_error(f"Синтаксическая ошибка в {where} {e.lineno}: {e.msg}", e.lineno, name)
             return False
+        self.name = name
+        self.modules = {k: v for k, v in (modules or {}).items() if k != name}
+        self.filenames = {filename: name}
+        self.filenames.update({script_filename(k): k for k in self.modules})
+        self._compiled = {}
         self.code_obj = code_obj
         self.running = True
         self.world.reset_errors()
@@ -262,6 +288,33 @@ class ScriptRunner:
         self.threads.append(t)
         t.start()
 
+    def _module_code(self, name):
+        with self._compile_lock:
+            if name not in self._compiled:
+                self._compiled[name] = compile(self.modules[name], script_filename(name), "exec")
+            return self._compiled[name]
+
+    def _make_import(self, ns):
+        """`import окно` в коде игрока: код другого окна выполняется для этого же бота."""
+        loaded = {}
+        real_import = builtins.__import__
+
+        def player_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if level == 0 and name in self.modules:
+                if name not in loaded:
+                    mod = types.ModuleType(name)
+                    mod.__dict__.update({k: ns[k] for k in ("__builtins__", "bot", "office", "print")})
+                    loaded[name] = mod
+                    try:
+                        exec(self._module_code(name), mod.__dict__)
+                    except BaseException:
+                        del loaded[name]
+                        raise
+                return loaded[name]
+            return real_import(name, globals, locals, fromlist, level)
+
+        return player_import
+
     def _run(self, ctx, code_obj):
         bot = ctx.bot
 
@@ -269,13 +322,15 @@ class ScriptRunner:
             if ctx.alive():
                 self.log(f"[Бот {bot.id}] " + sep.join(str(a) for a in args), "print")
 
+        own_builtins = dict(builtins.__dict__)
         ns = {
-            "__builtins__": builtins,
+            "__builtins__": own_builtins,
             "__name__": "__bot__",
             "bot": BotAPI(ctx),
             "office": OfficeAPI(ctx),
             "print": bot_print,
         }
+        own_builtins["__import__"] = self._make_import(ns)
         sys.settrace(_make_tracer(ctx))
         try:
             exec(code_obj, ns)
@@ -286,10 +341,16 @@ class ScriptRunner:
             pass
         except Exception as e:  # ошибка в коде игрока
             if ctx.alive():
-                frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename == CODE_FILENAME]
-                line = frames[-1].lineno if frames else None
+                if isinstance(e, SyntaxError) and e.filename in self.filenames:
+                    script, line = self.filenames[e.filename], e.lineno
+                else:
+                    frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename in self.filenames]
+                    script = self.filenames[frames[-1].filename] if frames else self.name
+                    line = frames[-1].lineno if frames else None
                 where = f"строка {line}" if line else "?"
-                self.log(f"Бот {bot.id}: ошибка ({where}) {type(e).__name__}: {e}", "error", line)
+                if script is not None and script != self.name:
+                    where = f"«{script}», {where}"
+                self._log_error(f"Бот {bot.id}: ошибка ({where}) {type(e).__name__}: {e}", line, script)
                 self.world.set_error(bot)
         finally:
             sys.settrace(None)
