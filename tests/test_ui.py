@@ -93,6 +93,31 @@ class UiTest(unittest.TestCase):
         self.assertEqual(data["levels"]["hire"], 1)
         self.assertEqual(data["code"], "print('мой код')\n")
 
+    def test_quests_window(self):
+        a = self.app
+        a._on_key(Ev("й"))
+        self.assertTrue(a.panels["quests"].visible)
+        a._refresh_quests()
+        self.assertEqual(a.quest_cards[0]["title"].cget("text"), "Первая задача")
+        self.assertEqual(a.quest_cards[2]["amount"].cget("text"), "0 / 10")
+        with a.world.lock:
+            a.world.bot_say(a.world.bots[0], "Привет!")
+        a._refresh_quests()
+        self.assertEqual(a.quest_cards[1]["title"].cget("text"), "Конвейер")
+        self.assertIn("выполнено 1 из", a.lbl_quests_count.cget("text"))
+        a._on_key(Ev("q"))
+        self.assertFalse(a.panels["quests"].visible)
+        a.refresh_menu()
+        self.assertNotIn("•", a.menu_buttons["quests"].cget("text"))
+        with a.world.lock:     # задание выполнено, пока окно закрыто: на кнопке точка
+            a.world.quests.on_drink()
+            a.world.quests.done.append("first")
+        a.refresh_menu()
+        self.assertIn("•", a.menu_buttons["quests"].cget("text"))
+        a.panels["quests"].show()
+        a.refresh_menu()
+        self.assertNotIn("•", a.menu_buttons["quests"].cget("text"))
+
     def test_logs_reach_output_window(self):
         a = self.app
         a.log("проверка лога", "info")

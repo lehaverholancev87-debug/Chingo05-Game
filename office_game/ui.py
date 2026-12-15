@@ -1,5 +1,5 @@
 """Интерфейс игры: одно главное окно с офисом, поверх него полупрозрачные плавающие окна
-(сколько угодно окон кода, Вывод, Магазин, Карьера, Справка). Окна двигаются за заголовок,
+(сколько угодно окон кода, Вывод, Магазин, Задания, Карьера, Справка). Окна двигаются за заголовок,
 растягиваются за правый нижний угол и закрываются крестиком."""
 
 import json
@@ -14,6 +14,7 @@ from tkinter import messagebox, ttk
 from PIL import Image, ImageDraw, ImageTk
 
 from . import config as C
+from . import quests as Q
 from . import render as R
 from .docs import DEFAULT_CODE, HELP_TEXT
 from .editor import CodeEditor
@@ -43,13 +44,14 @@ FONT_B = ("Segoe UI", 10, "bold")
 FONT_SMALL = ("Segoe UI", 8)
 
 LOG_COLORS = {"info": MUTED, "warn": "#e0b050", "error": BAD, "print": TEXT,
-              "rank": ACCENT, "buy": "#7dd3fc"}
+              "rank": ACCENT, "buy": "#7dd3fc", "quest": "#7dd3fc"}
 
 # окно: (подпись, клавиша, виртуальный код клавиши Windows, символы в EN/RU раскладке)
 PANELS = {
     "code":   ("Код",     "C", 67, "cс"),
     "output": ("Вывод",   "O", 79, "oщ"),
     "shop":   ("Магазин", "M", 77, "mь"),
+    "quests": ("Задания", "Q", 81, "qй"),
     "career": ("Карьера", "K", 75, "kл"),
     "help":   ("Справка", "H", 72, "hр"),
 }
@@ -370,6 +372,7 @@ class App:
         self._pattern_job = None
         self._next_frame = time.perf_counter()
         self.alpha = WINDOW_ALPHA
+        self._quests_seen = None     # сколько заданий было выполнено, когда окно «Задания» видели
 
         root.title("Бот-Офис")
         root.configure(bg=DESK)
@@ -386,12 +389,14 @@ class App:
             self._add_script(name, code)
         self.panels["output"] = Panel(self, "output", "Вывод", R.WIDTH, 190, key="O")
         self.panels["shop"] = Panel(self, "shop", "Магазин", 520, 640, key="M")
+        self.panels["quests"] = Panel(self, "quests", "Задания", 440, 540, key="Q")
         self.panels["career"] = Panel(self, "career", "Карьера", 440, 600, key="K")
         self.panels["help"] = Panel(self, "help", "Справка", 640, 680, key="H")
         self._build_output(self.panels["output"])
         self._build_shop(self.panels["shop"].body)
         self._build_help(self.panels["help"].body)
         self._build_career(self.panels["career"].body)
+        self._build_quests(self.panels["quests"].body)
 
         # горячие клавиши
         root.bind_all("<Control-s>", lambda e: self._save_cmd())
@@ -409,6 +414,7 @@ class App:
         self.log("Кнопка ▶ в заголовке окна кода запускает его код, ■ останавливает. "
                  "«＋ Окно кода» или Ctrl+N: ещё одно окно.", "info")
         self.log("Окна можно таскать за заголовок и растягивать за правый нижний угол.", "info")
+        self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
 
         # окна: как были при выходе, а в первый раз Код и Вывод
         layout = save.get("layout", {})
@@ -507,6 +513,7 @@ class App:
         self.world = World(None, log=self.log)
         self.runner = ScriptRunner(self.world, self.log)
         self.var_infinite.set(False)
+        self._quests_seen = None
         self.save()
         self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
 
@@ -790,6 +797,13 @@ class App:
             if name == "shop" and self._can_buy_something():
                 text += "  •"
                 fg = "#7dff9b"
+            if name == "quests":
+                done = len(self.world.quests.done)
+                if active or self._quests_seen is None:
+                    self._quests_seen = done
+                elif done > self._quests_seen:     # выполнено новое задание, а окно закрыто
+                    text += "  •"
+                    fg = "#7dd3fc"
             self._set(b, text=text, bg="#55638a" if active else "#3a4152", fg=fg)
 
     def _can_buy_something(self):
@@ -964,6 +978,84 @@ class App:
                 help_text.tag_add("h", f"{i}.0", f"{i}.end")
         help_text.configure(state="disabled")
 
+    # --------------------------------------------------------------- задания
+    def _build_quests(self, win):
+        wrap = tk.Frame(win, bg=PANEL2, padx=12, pady=10)
+        wrap.pack(fill="both", expand=True)
+        head = tk.Frame(wrap, bg=PANEL2)
+        head.pack(fill="x")
+        tk.Label(head, text="Задания", font=("Segoe UI", 13, "bold"), fg=TEXT, bg=PANEL2).pack(side="left")
+        self.lbl_quests_count = tk.Label(head, text="", font=FONT, fg=MUTED, bg=PANEL2)
+        self.lbl_quests_count.pack(side="right")
+        tk.Label(wrap, text="Выполните цель, и награда сразу придёт на счёт. На место выполненного "
+                            "задания встанет следующее.",
+                 font=FONT_SMALL, fg=MUTED, bg=PANEL2, anchor="w", wraplength=400, justify="left"
+                 ).pack(fill="x", pady=(0, 6))
+        self.quest_cards = []
+        for _ in range(Q.ACTIVE_COUNT):
+            card = tk.Frame(wrap, bg=PANEL, padx=10, pady=8)
+            top = tk.Frame(card, bg=PANEL)
+            top.pack(fill="x")
+            title = tk.Label(top, text="", font=FONT_B, fg=TEXT, bg=PANEL, anchor="w")
+            title.pack(side="left")
+            reward = tk.Label(top, text="", font=FONT_B, fg=ACCENT, bg=PANEL)
+            reward.pack(side="right")
+            goal = tk.Label(card, text="", font=FONT, fg=TEXT, bg=PANEL, anchor="w")
+            goal.pack(fill="x")
+            hint = tk.Label(card, text="", font=FONT_SMALL, fg=MUTED, bg=PANEL, anchor="w",
+                            justify="left", wraplength=380)
+            hint.pack(fill="x", pady=(2, 6))
+            bar = tk.Frame(card, bg=DESK, height=6)
+            bar.pack(fill="x")
+            fill = tk.Frame(bar, bg=GOOD, height=6)
+            fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
+            amount = tk.Label(card, text="", font=FONT_SMALL, fg=MUTED, bg=PANEL, anchor="e")
+            amount.pack(fill="x")
+            self.quest_cards.append({"card": card, "title": title, "reward": reward, "goal": goal,
+                                     "hint": hint, "fill": fill, "amount": amount})
+        self.lbl_quests_final = tk.Label(wrap, text="Все задания выполнены! 🏆", font=("Segoe UI", 12, "bold"),
+                                         fg=ACCENT, bg=PANEL2)
+
+    def _refresh_quests(self):
+        w = self.world
+        with w.lock:
+            qs = w.quests
+            active = [(q, qs.value(q)) for q in qs.active()]
+            done = len(qs.done)
+        self._set(self.lbl_quests_count, text=f"выполнено {done} из {len(Q.QUESTS)}")
+        if self.panels["quests"].visible:
+            self._quests_seen = done
+        for i, ui in enumerate(self.quest_cards):
+            if i >= len(active):
+                if self._shown_values.get(("qcard", i)) is not None:
+                    ui["card"].pack_forget()
+                    self._shown_values[("qcard", i)] = None
+                continue
+            q, val = active[i]
+            if self._shown_values.get(("qcard", i)) != q["id"]:
+                self._shown_values[("qcard", i)] = q["id"]
+                ui["card"].pack(fill="x", pady=3)
+                ui["title"].configure(text=q["title"])
+                ui["reward"].configure(text=f"+{money_str(q['reward'])}")
+                ui["goal"].configure(text=Q.describe(q))
+                ui["hint"].configure(text=q["hint"])
+            frac = max(0.0, min(1.0, val / q["target"]))
+            if self._shown_values.get(("qfill", i)) != round(frac, 3):
+                self._shown_values[("qfill", i)] = round(frac, 3)
+                ui["fill"].place_configure(relwidth=frac)
+            shown = min(val, q["target"])
+            if q["kind"] == "income":
+                self._set(ui["amount"], text=f"{money_str(shown)} / {money_str(q['target'])}")
+            else:
+                self._set(ui["amount"], text=f"{shown} / {q['target']}")
+        final = not active
+        if self._shown_values.get("qfinal", False) != final:
+            self._shown_values["qfinal"] = final
+            if final:
+                self.lbl_quests_final.pack(pady=20)
+            else:
+                self.lbl_quests_final.pack_forget()
+
     # --------------------------------------------------------------- карьера
     def _build_career(self, win):
         wrap = tk.Frame(win, bg=PANEL2, padx=14, pady=10)
@@ -1063,6 +1155,7 @@ class App:
         self._refresh_top()
         self._refresh_shop()
         self._refresh_career()
+        self._refresh_quests()
         self.refresh_menu()
 
     # ------------------------------------------------------------- управление
@@ -1103,6 +1196,8 @@ class App:
                 self._refresh_shop()
             if self.panels["career"].visible:
                 self._refresh_career()
+            if self.panels["quests"].visible:
+                self._refresh_quests()
             self.refresh_menu()
             self._update_hover()
         # кадры идут по расписанию, а не «через 33 мс после конца прошлого»: так не копятся
