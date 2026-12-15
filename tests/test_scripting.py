@@ -20,9 +20,9 @@ class RunnerCase(unittest.TestCase):
     def tearDown(self):
         self.runner.stop(quiet=True)
 
-    def _log(self, text, kind="info", line=None):
+    def _log(self, text, kind="info", line=None, script=None):
         with self.lock:
-            self.logs.append((text, kind, line))
+            self.logs.append((text, kind, line) if script is None else (text, kind, line, script))
 
     def errors(self):
         with self.lock:
@@ -143,6 +143,35 @@ class ApiTest(RunnerCase):
         _, _, bot = self.world.buy("hire")
         self.runner.bot_added(bot)
         self.assertTrue(wait_for(lambda: len(self.prints()) == 2))
+
+
+class WindowsImportTest(RunnerCase):
+    def test_import_other_window(self):
+        mods = {"помощник": "def двойка(x):\n    return x * 2\n"}
+        self.runner.start("import помощник\nprint(помощник.двойка(21))\n", mods, name="main")
+        self.assertTrue(wait_for(lambda: self.prints()))
+        self.assertIn("42", self.prints()[0])
+        self.assertEqual(self.errors(), [])
+
+    def test_error_inside_imported_window_points_to_it(self):
+        mods = {"помощник": "def упасть():\n    x = 1\n    return x / 0\n"}
+        self.runner.start("import помощник\nпомощник.упасть()\n", mods, name="main")
+        self.assertTrue(wait_for(lambda: self.errors()))
+        text, _, line, script = self.errors()[0]
+        self.assertEqual((line, script), (3, "помощник"))
+        self.assertIn("«помощник»", text)
+
+    def test_syntax_error_in_imported_window(self):
+        self.runner.start("import кривой\n", {"кривой": "if True\n    pass\n"}, name="main")
+        self.assertTrue(wait_for(lambda: self.errors()))
+        _, _, line, script = self.errors()[0]
+        self.assertEqual((line, script), (1, "кривой"))
+
+    def test_stop_inside_imported_loop(self):
+        self.runner.start("import цикл\n", {"цикл": "while True:\n    pass\n"}, name="main")
+        self.assertTrue(wait_for(lambda: self.runner.threads))
+        self.runner.stop()
+        self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in self.runner.threads)))
 
 
 if __name__ == "__main__":

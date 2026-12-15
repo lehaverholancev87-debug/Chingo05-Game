@@ -280,5 +280,20 @@ class FindDeskTest(unittest.TestCase):
         self.assertIsNone(w.find_desk(b1, "code"))
 
 
+class InfiniteMoneyTest(unittest.TestCase):
+    def test_buy_is_free_and_saved(self):
+        w = make_world(money=0)
+        ok, _, _ = w.buy("hire")
+        self.assertFalse(ok)
+        w.infinite_money = True
+        for _ in range(3):
+            ok, _, bot = w.buy("hire")
+            self.assertTrue(ok)
+        self.assertEqual(w.money, 0)
+        self.assertEqual(len(w.bots), 4)
+        w2 = World(w.to_save())
+        self.assertTrue(w2.infinite_money)
+
+
 if __name__ == "__main__":
     unittest.main()
