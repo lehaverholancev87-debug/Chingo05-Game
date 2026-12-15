@@ -6,6 +6,7 @@ import threading
 from collections import deque
 
 from . import config as C
+from .quests import Quests
 
 
 class StopScript(BaseException):
@@ -91,6 +92,7 @@ class World:
             if order:
                 self.desk_order = order[: len(C.DESK_SLOTS)]
 
+        self.quests = Quests(self, (save or {}).get("quests"))
         for kind in self.desk_order:
             self._place_desk(kind)
         for _ in range(1 + self.levels["hire"]):
@@ -111,6 +113,7 @@ class World:
                 "fast_delivered": self.fast_delivered,
                 "levels": dict(self.levels),
                 "desk_order": list(self.desk_order),
+                "quests": self.quests.to_save(),
             }
 
     # ----------------------------------------------------------- множители
@@ -184,6 +187,8 @@ class World:
             while self.spawn_acc >= interval:
                 self.spawn_acc -= interval
                 self._spawn_task()
+            if self.tick % C.TICKS_PER_SEC == 0:
+                self.quests.check()        # цели «доход», «ботов», «купить» и «аврал»
 
             for b in self.bots:
                 c = b.cmd
@@ -312,6 +317,7 @@ class World:
         elif name == "drink":
             bot.energy = self.max_energy
             self.say(bot, "Ммм, кофе!", 1.2)
+            self.quests.on_drink()
             c.result = True
         elif name == "wait":
             c.result = True
@@ -324,7 +330,9 @@ class World:
         age = self.tick - task.created
         dl = C.deadline(task.kind)
         label = ""
+        fast = late = False
         if age <= dl * 0.5:
+            fast = True
             mult, label, color = C.FAST_BONUS, " БЫСТРО!", "#ffd84d"
             self.fast_delivered += 1
         elif age <= dl:
@@ -332,6 +340,7 @@ class World:
         else:
             mult = max(C.SLOW_MIN, 1 - 0.6 * (age - dl) / dl)
             color, label = "#ff9a7a", " опоздание"
+            late = True
         amount = max(1, int(round(info["reward"] * mult * self.income_mult)))
         self.money += amount
         self.total_earned += amount
@@ -340,6 +349,7 @@ class World:
         self.floaters.append({"x": C.OUTBOX_POS[0], "y": C.OUTBOX_POS[1],
                               "text": f"+${amount}{label}", "color": color, "born": self.tick})
         self._check_rank()
+        self.quests.on_deliver(task.kind, fast, late)
         return amount
 
     def _check_rank(self):
@@ -366,6 +376,12 @@ class World:
         with self.lock:
             bot.speech = str(text)[:40]
             bot.speech_until = self.tick + int(seconds * C.TICKS_PER_SEC)
+
+    def bot_say(self, bot, text):
+        """bot.say() из программы игрока: в отличие от служебных реплик считается для заданий."""
+        with self.lock:
+            self.say(bot, text)
+            self.quests.on_say()
 
     # ----------------------------------------------------------- остановка
     def _cancel(self, bot):
@@ -445,4 +461,5 @@ class World:
             elif key == "battery":
                 for b in self.bots:
                     b.energy = self.max_energy
+            self.quests.check()
             return True, f"Куплено: {u['title']} (ур. {self.levels[key]})", new_bot

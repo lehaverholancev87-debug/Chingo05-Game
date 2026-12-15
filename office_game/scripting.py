@@ -100,7 +100,7 @@ class BotAPI:
 
     def say(self, text):
         self._ctx.check()
-        self._ctx.world.say(self._bot, text)
+        self._ctx.world.bot_say(self._bot, text)
 
     def find_desk(self, kind=None):
         if not self._ctx.world.has("scanner"):
