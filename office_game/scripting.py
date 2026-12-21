@@ -203,20 +203,38 @@ class OfficeAPI:
 
 
 def _make_tracer(ctx):
-    """Позволяет остановить даже бесконечный цикл без команд бота."""
-    counter = [0]
+    """Трассировка кода игрока в потоке бота:
+    - останавливает даже бесконечный цикл без команд бота;
+    - помнит самый глубокий кадр кода игрока (runner.current_line берёт из него
+      f_lineno, так что на каждой строке писать ничего не нужно);
+    - на границе строк держит бота, пока отладчик стоит на паузе.
+    Функция `local` вызывается на каждой строке: держим её как можно короче."""
+    runner = ctx.runner
+    filenames = runner.filenames
+    lines = runner._lines
+    bot_id = ctx.bot.id
+    gen = ctx.gen
+    count = 0
 
     def local(frame, event, arg):
-        if ctx.runner.gen != ctx.gen:
+        nonlocal count
+        if runner.gen != gen:
             raise StopScript()
-        counter[0] += 1
-        if counter[0] >= 3000:          # не даём пустому циклу съесть процессор
-            counter[0] = 0
+        if runner.paused and event == "line":
+            runner._gate(ctx)
+        elif event == "return":
+            back = frame.f_back       # вернулись в код игрока: показываем строку вызова
+            if back is not None and back.f_code.co_filename in filenames:
+                lines[bot_id] = back
+        count += 1
+        if count >= 3000:               # не даём пустому циклу съесть процессор
+            count = 0
             time.sleep(0.002)
         return local
 
     def global_trace(frame, event, arg):
-        if frame.f_code.co_filename in ctx.runner.filenames:
+        if frame.f_code.co_filename in filenames:
+            lines[bot_id] = frame       # вошли в функцию (или модуль) игрока
             return local
         return None
 
@@ -236,6 +254,93 @@ class ScriptRunner:
         self.filenames = {CODE_FILENAME: None}
         self._compiled = {}
         self._compile_lock = threading.Lock()
+        # --- пошаговое выполнение (см. office_game/debugger.py) ---
+        self._lines = {}               # id бота -> самый глубокий кадр кода игрока
+        self._dbg = threading.Condition()
+        self.paused = False            # на паузе боты ждут на границе строк
+        self._waiting = set()          # id ботов, которые стоят на паузе прямо сейчас
+        self._step_bot = None          # id бота, которому разрешён один шаг
+        self._step_state = None        # None | "go" (ждёт старта) | "run" (выполняет строку)
+        self._alive = {}               # id бота -> RunContext его живого потока
+
+    # ------------------------------------------------------ отладка: API
+    def current_line(self, bot_id):
+        """(окно, строка), которую бот `bot_id` выполняет сейчас, или None.
+        Окно — имя окна кода (None у безымянного запуска)."""
+        if bot_id not in self._alive:
+            return None
+        frame = self._lines.get(bot_id)
+        if frame is None:
+            return None
+        return self.filenames.get(frame.f_code.co_filename), frame.f_lineno
+
+    def is_waiting(self, bot_id):
+        """Бот стоит на паузе на границе строки (ещё не выполнил current_line)."""
+        return bot_id in self._waiting
+
+    def pause(self):
+        """Поставить ботов на паузу: каждый остановится перед следующей строкой своего кода."""
+        with self._dbg:
+            self.paused = True
+
+    def resume(self):
+        """Снять паузу: все боты продолжают работу."""
+        with self._dbg:
+            self.paused = False
+            self._step_bot = self._step_state = None
+            self._dbg.notify_all()
+
+    def step(self, bot_id):
+        """На паузе: дать боту `bot_id` выполнить одну строку и снова остановиться.
+        Если бот сейчас внутри команды (bot.move и т.п.), он доделает её и встанет
+        на следующей строке. Пока шаг не закончен, stepping == True и мир должен тикать.
+        Вернёт False, если шаг сделать нельзя (нет паузы или бот не работает)."""
+        with self._dbg:
+            if not self.paused or not self._bot_alive(bot_id):
+                return False
+            self._step_bot = bot_id
+            self._step_state = "go"
+            self._dbg.notify_all()
+            return True
+
+    @property
+    def stepping(self):
+        """Идёт шаг: бот ещё не дошёл до следующей строки."""
+        if self._step_state is None:
+            return False
+        if not self._bot_alive(self._step_bot):     # программа бота кончилась посреди шага
+            with self._dbg:
+                self._step_bot = self._step_state = None
+            return False
+        return True
+
+    def world_should_tick(self):
+        """Должен ли игровой цикл крутить мир (world.step): нет, пока стоим на паузе
+        и не идёт шаг. Без запущенной программы пауза мир не держит."""
+        return not (self.paused and self.running) or self.stepping
+
+    def _bot_alive(self, bot_id):
+        return bot_id in self._alive
+
+    def _gate(self, ctx):
+        """Вызывается из потока бота на каждой строке, пока paused == True."""
+        me = ctx.bot.id
+        with self._dbg:
+            if self._step_bot == me and self._step_state is not None:
+                self._step_bot = self._step_state = None   # шаг сделан: дошли до новой строки
+            self._waiting.add(me)
+            try:
+                while self.paused:
+                    if self.gen != ctx.gen:
+                        raise StopScript()
+                    if self._step_bot == me and self._step_state == "go":
+                        self._step_state = "run"
+                        return
+                    self._dbg.wait(0.1)
+            finally:
+                self._waiting.discard(me)
+        if self.gen != ctx.gen:
+            raise StopScript()
 
     def _log_error(self, text, line, script):
         if script is None:
@@ -269,8 +374,13 @@ class ScriptRunner:
 
     def stop(self, quiet=False):
         was = self.running
-        self.gen += 1
-        self.running = False
+        with self._dbg:              # будим ботов, стоящих на паузе: они увидят новый gen
+            self.gen += 1
+            self.running = False
+            self._step_bot = self._step_state = None
+            self._alive.clear()
+            self._lines.clear()
+            self._dbg.notify_all()
         self.world.cancel_all()
         for t in self.threads:
             t.join(0.3)
@@ -284,6 +394,7 @@ class ScriptRunner:
 
     def _spawn(self, bot):
         ctx = RunContext(self, self.gen, bot)
+        self._alive[bot.id] = ctx
         t = threading.Thread(target=self._run, args=(ctx, self.code_obj), daemon=True)
         self.threads.append(t)
         t.start()
@@ -354,3 +465,7 @@ class ScriptRunner:
                 self.world.set_error(bot)
         finally:
             sys.settrace(None)
+            with self._dbg:
+                if self._alive.get(bot.id) is ctx:
+                    del self._alive[bot.id]
+                    self._lines.pop(bot.id, None)

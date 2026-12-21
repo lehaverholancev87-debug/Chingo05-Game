@@ -244,11 +244,128 @@ class UiTest(unittest.TestCase):
         a = self.app
         a.world.money = 0
         a.toggle_infinite_money(True)
-        a.buy("desk_ai")
+        a.buy("desk_ai")                       # закрыто: бесконечные деньги не отменяют дерево
+        self.assertEqual(a.world.levels["desk_ai"], 0)
+        for k in ("desk_doc", "desk_code", "cpu", "desk_design", "desk_ai"):
+            a.buy(k)
         self.assertEqual(a.world.levels["desk_ai"], 1)
         self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "∞")
         a.toggle_infinite_money(False)
         self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "$0")
+
+    def test_camera_zoom_keeps_point_under_mouse(self):
+        a = self.app
+        at = (a._ws[0] / 2 + 40, a._ws[1] / 2 - 30)
+        before = a.screen_to_image(*at)
+        a.zoom_by(1.5, at=at)
+        self.assertFalse(a.cam_fit)
+        after = a.screen_to_image(*at)
+        self.assertAlmostEqual(before[0], after[0], places=6)
+        self.assertAlmostEqual(before[1], after[1], places=6)
+        a.zoom_by(100)
+        self.assertEqual(a.cam_z, self.ui.ZOOM_MAX)
+        a.zoom_by(0.001)
+        self.assertEqual(a.cam_z, self.ui.ZOOM_MIN)
+
+    def test_hover_cell_under_zoom(self):
+        from office_game import render as R
+        a = self.app
+        a.zoom_by(2.0)
+        ox, oy = a._cam_origin()
+        u, v = R.OX + 3.5 * R.CELL, R.OY + 2.5 * R.CELL      # середина клетки (3, 2)
+        a._pick_cell(ox + u * a.cam_z, oy + v * a.cam_z)
+        self.assertEqual(a.hover_cell, (3, 2))
+        a._pick_cell(-500, -500)
+        self.assertIsNone(a.hover_cell)
+
+    def test_camera_saved_and_fit_key(self):
+        a = self.app
+        a.zoom_by(1.7)
+        z, cx, cy = a.cam_z, a.cam_cx, a.cam_cy
+        a.save()
+        a.on_close()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = self.ui.App(self.root)
+        b = self.app
+        self.assertFalse(b.cam_fit)
+        self.assertAlmostEqual(b.cam_z, z, places=3)
+        self.assertAlmostEqual(b.cam_cx, cx, delta=0.1)
+        self.assertAlmostEqual(b.cam_cy, cy, delta=0.1)
+        self.assertEqual(b._on_key(Ev("f", 70)), "break")
+        self.assertTrue(b.cam_fit)
+
+    def test_new_code_window_avoids_open_windows(self):
+        a = self.app
+        a.scripts["main"].show()
+        cw = a.new_script()
+        main = a.scripts["main"]
+        overlap_x = min(cw.x + cw.w, main.x + main.w) - max(cw.x, main.x)
+        overlap_y = min(cw.y + cw.h, main.y + main.h) - max(cw.y, main.y)
+        self.assertFalse(overlap_x > 0 and overlap_y > 0, (cw.x, cw.y, cw.w, cw.h))
+
+    def test_shop_tree_buys(self):
+        from office_game import techtree
+        a = self.app
+        a.panels["shop"].show()
+        self.assertIsInstance(a.tree, techtree.TechTree)
+        a.world.money = 1000
+        a._refresh_shop()
+        self.assertEqual(a.tree.states["hire"]["state"], "affordable")
+        self.assertTrue(a._can_buy_something())
+        a.tree.on_buy("hire")
+        self.assertEqual(a.world.levels["hire"], 1)
+        a.world.money = 0
+        a.refresh_menu()
+        self.assertFalse(a._can_buy_something())
+
+    def _one_loop(self):
+        a = self.app
+        a.root.after_cancel(a._after["loop"])
+        a.loop()
+        a.root.after_cancel(a._after["loop"])
+
+    def test_pause_gates_world_ticks(self):
+        from office_game import config as C
+        a = self.app
+        a.editor.set("while True:\n    bot.wait(0.1)\n")
+        a.run_code()
+        a.debugger.pause()
+        self.assertFalse(a.debugger.world_should_tick())
+        tick = a.world.tick
+        a.acc = C.TICK_MS * 3
+        self._one_loop()
+        self.assertEqual(a.world.tick, tick)
+        self.assertIn("Пауза", a.state_pill.text)
+        a.debugger.resume()
+        a.acc = C.TICK_MS * 3
+        self._one_loop()
+        self.assertGreater(a.world.tick, tick)
+        a.stop_code()
+
+    def test_help_seen_persists(self):
+        from office_game import docs as D
+        a = self.app
+        sec = next(s for s in D.SECTIONS if isinstance(s["unlock"], str) and ":" not in s["unlock"])
+        locked = {s["id"]: s["locked"] for s in D.help_sections(a.world, a.help_seen)}
+        self.assertTrue(locked[sec["id"]])
+        a.world.levels[sec["unlock"]] = 1
+        self.assertIn(sec["id"], D.newly_unlocked(a.world, a.help_seen))
+        a.refresh_menu()
+        self.assertIn("•", a.menu_buttons["help"].cget("text"))
+        a.panels["help"].show()            # открывает первый новый раздел и отмечает его
+        self.assertEqual(a.help_selected, D.newly_unlocked(a.world, set())[0])
+        for sid in D.newly_unlocked(a.world, a.help_seen):
+            a.select_help(sid)
+        self.assertIn(sec["id"], a.help_seen)
+        a.refresh_menu()
+        self.assertNotIn("•", a.menu_buttons["help"].cget("text"))
+        a.save()
+        a.on_close()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = self.ui.App(self.root)
+        self.assertIn(sec["id"], self.app.help_seen)
 
     def test_editor_auto_indent(self):
         ed = self.app.editor

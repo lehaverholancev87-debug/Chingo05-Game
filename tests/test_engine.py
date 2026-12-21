@@ -177,12 +177,13 @@ class ShopTest(unittest.TestCase):
     def test_desk_unlocks_kind(self):
         w = make_world(money=10_000)
         self.assertEqual(w.unlocked_kinds(), ["doc"])
+        w.buy("desk_doc")                  # стол «Код» открывается после второго стола «Документы»
         w.buy("desk_code")
         self.assertEqual(w.unlocked_kinds(), ["doc", "code"])
-        self.assertEqual((w.desks[-1].x, w.desks[-1].y), C.DESK_SLOTS[1])
+        self.assertEqual((w.desks[-1].x, w.desks[-1].y), C.DESK_SLOTS[2])
 
     def test_max_level(self):
-        w = make_world(money=10**9)
+        w = make_world(money=10**9, hire=1, motors=1)
         for _ in range(C.UPGRADE_BY_KEY["gps"]["max"]):
             self.assertTrue(w.buy("gps")[0])
         ok, msg, _ = w.buy("gps")
@@ -190,6 +191,7 @@ class ShopTest(unittest.TestCase):
 
     def test_desk_slots_limit(self):
         w = make_world(money=10**12)
+        w.buy("cpu")
         for key in ("desk_doc", "desk_code", "desk_design", "desk_ai"):
             while w.buy(key)[0]:
                 pass
@@ -197,7 +199,7 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(len({(d.x, d.y) for d in w.desks}), len(w.desks))
 
     def test_battery_refills(self):
-        w = make_world(money=1000)
+        w = make_world(money=1000, hire=1)
         w.bots[0].energy = 3
         w.buy("battery")
         self.assertEqual(w.bots[0].energy, w.max_energy)
@@ -227,7 +229,7 @@ class RankTest(unittest.TestCase):
 class SaveLoadTest(unittest.TestCase):
     def test_roundtrip(self):
         w = make_world(money=100_000)
-        for k in ("hire", "hire", "desk_code", "gps", "contracts"):
+        for k in ("hire", "hire", "desk_doc", "desk_code", "motors", "gps", "contracts"):
             w.buy(k)
         w.total_earned = 6000
         data = w.to_save()
