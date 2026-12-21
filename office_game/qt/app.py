@@ -33,7 +33,7 @@ from .pages import CareerPage, Console, DebugBar, HelpPage, QuestsPage
 from .panel import GAP, Panel
 from .settings import Settings, default_path as default_settings_path
 from .shop import build_shop
-from .widgets import Button, Divider, IconLabel, NavTab, StatusPill, label
+from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, label
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SAVE_PATH = os.environ.get("BOTOFFICE_SAVE") or os.path.join(ROOT_DIR, "save.json")
@@ -237,19 +237,9 @@ class TopBar(QWidget):
         lay.addSpacing(T.SP4)
         lay.addWidget(Divider(vertical=True, length=24))
         lay.addSpacing(T.SP3)
-        self.tabs = {}
-        for name, (title, key, _, _) in PANELS.items():
-            tab = NavTab(title, key)
-            tab.clicked.connect(lambda n=name: app.toggle_panel(n))
-            lay.addWidget(tab)
-            self.tabs[name] = tab
-        lay.addSpacing(T.SP3)
-        lay.addWidget(Divider(vertical=True, length=24))
-        lay.addSpacing(T.SP3)
-        self.btn_new = Button("Новое окно", "plus", "ghost", height=34, tip="Новое окно кода (Ctrl+N)")
-        self.btn_new.clicked.connect(app.new_script)
-        lay.addWidget(self.btn_new)
-        self.btn_windows = Button("Окна", "windows", "ghost", height=34, tip="Все окна кода")
+        self.dots = {}                  # окно -> цвет точки-уведомления (или None)
+        self.btn_windows = MenuButton("Окна", "windows",
+                                      tip="Магазин, задания, карьера, справка и окна кода")
         self.btn_windows.clicked.connect(app.show_windows_menu)
         lay.addWidget(self.btn_windows)
         lay.addStretch(1)
@@ -364,9 +354,11 @@ class App(QWidget):
 
         self.log("Добро пожаловать в Бот-Офис!", "rank")
         self.log("«Запустить» в заголовке окна кода запускает его код, квадрат рядом останавливает. "
-                 "«Новое окно» или Ctrl+N: ещё одно окно кода.", "info")
+                 "Ctrl+N: ещё одно окно кода.", "info")
         self.log("Окна можно таскать за заголовок и растягивать за любой край.", "info")
         self.log("Офис двигается мышью, колёсико приближает, F — вписать в окно.", "info")
+        self.log("Все окна (магазин, задания, справка…) открываются кнопкой «Окна» вверху "
+                 "или своими клавишами.", "info")
         self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
 
         layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
@@ -858,13 +850,33 @@ class App(QWidget):
         return cw
 
     def show_windows_menu(self):
+        """Меню кнопки «Окна»: игровые окна с клавишами, затем окна кода."""
+        self.refresh_menu()
         m = QMenu(self)
+        for name, (title, key, _, _) in PANELS.items():
+            if name == "code":
+                continue
+            dot = self.topbar.dots.get(name)
+            if dot:
+                ic = icons.icon("dot", dot)
+            elif self.panels[name].visible:
+                ic = icons.icon("check", T.ACCENT)
+            else:
+                ic = QIcon()
+            act = m.addAction(ic, title)
+            act.setShortcut(QKeySequence(key))
+            act.triggered.connect(lambda _=False, n=name: self.toggle_panel(n))
+        m.addSeparator()
         for name, cw in self.scripts.items():
             running = self.running_script == name and self.runner.running
-            text = name + ("   · открыто" if cw.visible else "")
-            act = m.addAction(icons.icon("dot" if running else "code", T.GOOD if running else T.MUTED), text)
-            act.triggered.connect(lambda _=False, c=cw: c.show())
-        m.addSeparator()
+            if running:
+                ic = icons.icon("dot", T.GOOD)
+            else:
+                ic = icons.icon("code", T.ACCENT if cw.visible else T.MUTED)
+            act = m.addAction(ic, name)
+            if cw.key:
+                act.setShortcut(QKeySequence(cw.key))
+            act.triggered.connect(lambda _=False, c=cw: c.toggle())
         act = m.addAction(icons.icon("plus", T.ACCENT), "Новое окно кода")
         act.setShortcut(QKeySequence("Ctrl+N"))
         act.triggered.connect(self.new_script)
@@ -964,7 +976,8 @@ class App(QWidget):
     def refresh_menu(self):
         if "help" not in self.panels:
             return
-        for name, tab in self.topbar.tabs.items():
+        dots = {}
+        for name in PANELS:
             is_open = self.panels[name].visible
             dot = None
             if name == "shop" and self.can_buy_something():
@@ -977,7 +990,10 @@ class App(QWidget):
                     dot = T.ACCENT
             if name == "help" and D.newly_unlocked(self.world, self.help_seen):
                 dot = T.ACCENT
-            tab.set_state(is_open, dot)
+            dots[name] = dot
+        self.topbar.dots = dots
+        first = next((c for c in dots.values() if c), None)
+        self.topbar.btn_windows.set_dot(first)
 
     def refresh_top(self):
         w = self.world
