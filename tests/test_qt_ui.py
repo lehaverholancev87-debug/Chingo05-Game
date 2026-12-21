@@ -368,11 +368,12 @@ class QtUiTest(unittest.TestCase):
         a.world.levels["gps"] = 1
         a.refresh_menu()
         self.assertIn("go_to", D.newly_unlocked(a.world, a.help_seen))
-        self.assertIsNotNone(a.topbar.tabs["help"].dot_color)
+        self.assertIsNotNone(a.topbar.dots["help"])
+        self.assertIsNotNone(a.topbar.btn_windows.dot_color)
         a.panels["help"].show()
         self.assertIn("go_to", a.help_seen)
         a.refresh_menu()
-        self.assertIsNone(a.topbar.tabs["help"].dot_color)
+        self.assertIsNone(a.topbar.dots["help"])
 
     def test_camera_zoom_keeps_point(self):
         d = self.app.desk

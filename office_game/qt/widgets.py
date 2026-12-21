@@ -1,4 +1,4 @@
-"""Мелкие виджеты Qt-интерфейса: кнопки с нарисованными иконками, вкладки, подсказки
+"""Мелкие виджеты Qt-интерфейса: кнопки с нарисованными иконками, кнопка-меню, подсказки
 клавиш, переключатель, полоса прогресса, карточки и страницы с прокруткой."""
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
@@ -141,78 +141,29 @@ class KeyCap(QWidget):
         p.drawText(r, Qt.AlignCenter, self.key)
 
 
-class NavTab(QAbstractButton):
-    """Вкладка верхней панели: название, клавиша и точка-уведомление."""
+class MenuButton(Button):
+    """Кнопка, открывающая выпадающее меню: стрелка справа и точка-уведомление."""
 
-    H = 34
-
-    def __init__(self, title, key, parent=None):
-        super().__init__(parent)
-        self.title, self.key = title, key
-        self.is_open = False
+    def __init__(self, text, icon=None, kind="ghost", parent=None, tip=None, height=34):
+        super().__init__(text, icon, kind, parent, tip, height)
         self.dot_color = None
-        self._hover = False
-        self._font = S.semi(10)
-        self._kfont = S.semi(8)
-        fm, km = QFontMetrics(self._font), QFontMetrics(self._kfont)
-        self._tw = fm.horizontalAdvance(title)
-        self._kw = max(18, km.horizontalAdvance(key) + 10)
-        self.setFixedSize(12 + self._tw + 8 + self._kw + 14, self.H)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.setToolTip(f"{title}: открыть или закрыть окно (клавиша {key})")
+        self.setStyleSheet("padding-right: 28px;")
 
-    def set_state(self, is_open, dot_color=None):
-        if (is_open, dot_color) != (self.is_open, self.dot_color):
-            self.is_open, self.dot_color = is_open, dot_color
+    def set_dot(self, color):
+        if color != self.dot_color:
+            self.dot_color = color
             self.update()
 
-    def enterEvent(self, e):
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, e):
-        self._hover = False
-        self.update()
-
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
+        super().paintEvent(e)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        if self.isDown():
-            bg = S.qc(T.SURFACE_2)
-        elif self.is_open:
-            bg = S.qc(T.ACCENT_SOFT)
-        elif self._hover:
-            bg = S.qc(T.SURFACE_2)
-        else:
-            bg = None
-        if bg is not None:
-            p.setPen(Qt.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(r, T.RADIUS_S, T.RADIUS_S)
-        fg = T.TEXT if (self.is_open or self._hover) else T.MUTED
-        p.setFont(self._font)
-        p.setPen(S.qc(fg))
-        p.drawText(QRectF(12, 0, self._tw + 2, self.H), Qt.AlignVCenter | Qt.AlignLeft, self.title)
-        # клавиша
-        kr = QRectF(12 + self._tw + 8, (self.H - 18) / 2, self._kw, 17)
-        kcol = T.ACCENT if self.is_open else T.BORDER
-        p.setPen(QPen(S.qc(kcol), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(kr, 4, 4)
-        p.setFont(self._kfont)
-        p.setPen(S.qc(T.ACCENT if self.is_open else T.FAINT))
-        p.drawText(kr, Qt.AlignCenter, self.key)
-        # активная вкладка: полоска снизу
-        if self.is_open:
-            p.setPen(Qt.NoPen)
-            p.setBrush(S.qc(T.ACCENT))
-            p.drawRoundedRect(QRectF(12, self.H - 3, self._tw, 2.5), 1.25, 1.25)
+        col = T.TEXT if (self._hover or self.isDown()) else T.MUTED
+        icons.draw(p, "chevron", QRectF(self.width() - 24, (self.height() - 12) / 2, 12, 12), col)
         if self.dot_color:
             p.setPen(QPen(S.qc(T.HEADER), 2))
             p.setBrush(S.qc(self.dot_color))
-            p.drawEllipse(QPointF(self.width() - 7, 8), 4, 4)
+            p.drawEllipse(QPointF(self.width() - 6, 7), 4, 4)
 
 
 class StatusPill(QWidget):
