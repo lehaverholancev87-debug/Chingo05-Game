@@ -29,7 +29,7 @@ from . import theme as T
 from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
-from .pages import CareerPage, Console, DebugBar, HelpPage, QuestsPage
+from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, QuestsPage
 from .panel import GAP, Panel
 from .settings import Settings, default_path as default_settings_path
 from .shop import build_shop
@@ -61,6 +61,7 @@ def привет():
 
 TOPBAR_H = 56
 CODE_W = 580
+SHOP_W = 720            # в эту ширину дерево улучшений помещается без прокрутки
 OUTPUT_H = 210
 DEFAULT_SIZE = (1360, 860)
 FRAME_MS = 16
@@ -325,10 +326,14 @@ class App(QWidget):
         for name, code in self._saved_scripts(save):
             self._add_script(name, code)
         self.panels["output"] = Panel(self, "output", "Вывод", CODE_W, OUTPUT_H, key="O")
-        self.panels["shop"] = Panel(self, "shop", "Магазин", 600, 760, key="M")
+        self.panels["shop"] = Panel(self, "shop", "Магазин", SHOP_W, 760, key="M")
         self.panels["quests"] = Panel(self, "quests", "Задания", 460, 700, key="Q")
         self.panels["career"] = Panel(self, "career", "Карьера", 460, 820, key="K")
         self.panels["help"] = Panel(self, "help", "Справка", 860, 720, key="H")
+        self.panels["hint"] = Panel(self, "hint", "Подсказка", 440, 250)
+        self.hint_page = HintPage()
+        self.panels["hint"].body_layout.addWidget(self.hint_page)
+        self.hint_page.show_hint(D.HINTS[0])
         self._build_output()
         self.tree, self.lbl_shop_money = build_shop(self.panels["shop"], self.world, self.buy)
         self.quests_page = QuestsPage()
@@ -353,16 +358,13 @@ class App(QWidget):
             self._shortcuts.append(sc)
 
         self.log("Добро пожаловать в Бот-Офис!", "rank")
-        self.log("«Запустить» в заголовке окна кода запускает его код, квадрат рядом останавливает. "
-                 "Ctrl+N: ещё одно окно кода.", "info")
-        self.log("Окна можно таскать за заголовок и растягивать за любой край.", "info")
-        self.log("Офис двигается мышью, колёсико приближает, F — вписать в окно.", "info")
-        self.log("Все окна (магазин, задания, справка…) открываются кнопкой «Окна» вверху "
-                 "или своими клавишами.", "info")
-        self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
+        self.print_hints()
 
         layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
-        self._to_open = [n for n, p in self.panels.items() if n in layout and p.restore(layout[n])]
+        self._to_open = [n for n, p in self.panels.items()
+                         if n in layout and p.restore(layout[n]) and n != "hint"]
+        shop = self.panels["shop"]
+        shop.w = max(shop.w, SHOP_W)        # старые сохранения: окно магазина было уже дерева
         if not layout:
             self._to_open = ["output", "code"]
 
@@ -657,11 +659,27 @@ class App(QWidget):
     def log(self, text, kind="info", line=None, script=None):
         self.logq.put((text, kind, line, script))
 
+    def print_hints(self):
+        """Список подсказок в «Выводе»: каждая строка открывает свою подсказку в отдельном окне."""
+        self.log("Подсказки (нажмите, чтобы открыть):", "info")
+        for hid, title, _ in D.HINTS:
+            self.logq.put(("  › " + title, "hint", None, hid))
+
+    def open_hint(self, hid):
+        hint = D.HINT_BY_ID.get(hid)
+        if hint is None:
+            return
+        self.hint_page.show_hint(hint)
+        self.panels["hint"].show()
+
     def _build_output(self):
         p = self.panels["output"]
         b = p.add_bar_right(Button("Очистить", "clear", "ghost", height=28, tip="Очистить вывод"))
         b.clicked.connect(self.clear_consoles)
+        hb = p.add_bar_right(Button("Подсказки", "help", "ghost", height=28, tip="Показать список подсказок"))
+        hb.clicked.connect(self.print_hints)
         con = Console()
+        con.link_clicked.connect(self.open_hint)
         self.consoles.append(con)
         p.body_layout.addWidget(con)
         p.body_layout.setContentsMargins(0, 0, 0, 10)
@@ -677,7 +695,7 @@ class App(QWidget):
         if not items:
             return
         for con in self.consoles:
-            con.add([(t, k) for t, k, _, _ in items])
+            con.add([(t, k, s if k == "hint" else None) for t, k, _, s in items])
         for text, kind, line, script in items:
             if kind != "error":
                 continue

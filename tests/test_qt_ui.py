@@ -280,6 +280,44 @@ class QtUiTest(unittest.TestCase):
         QTest.mouseClick(tree, Qt.LeftButton, Qt.NoModifier, tree.rect().topLeft() + type(tree.rect().topLeft())(x + w // 2, y + h // 2))
         self.assertEqual(a.world.levels["hire"], 1)
 
+    def test_tree_fits_shop_window(self):
+        """Дерево улучшений помещается в окно магазина стандартной ширины без прокрутки вбок."""
+        from office_game.qt import shop
+        from office_game.qt.app import SHOP_W
+        view = SHOP_W - 16                                # минус рамка и полоса прокрутки
+        pos, rows, root, (cw, _) = shop._layout(view)
+        self.assertEqual(set(pos), {u["key"] for u in C.UPGRADES})
+        self.assertLessEqual(cw, view)
+        for k, (x, y, w, h) in pos.items():               # каждый ряд ниже корня и рядов предков
+            for r in C.UPGRADE_BY_KEY[k].get("requires", ()):
+                self.assertGreater(y, pos[r][1])
+            self.assertGreater(y, root[1] + root[3])
+
+    # ------------------------------------------------------------ подсказки
+    def test_hints_listed_in_output_and_open_in_window(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        a.panels["output"].show()
+        a.drain_log()
+        pump(20)
+        con = a.console
+        for _, title, _ in D.HINTS:
+            self.assertTrue(any(title in line for line in con.lines()), title)
+        blk = con.document().begin()
+        while blk.isValid() and D.HINTS[2][1] not in blk.text():
+            blk = blk.next()
+        r = con.blockBoundingGeometry(blk).translated(con.contentOffset())
+        pt = r.topLeft().toPoint()
+        pt.setX(pt.x() + 60)
+        pt.setY(pt.y() + int(r.height() / 2))
+        QTest.mouseClick(con.viewport(), Qt.LeftButton, Qt.NoModifier, pt)
+        self.assertTrue(a.panels["hint"].visible)
+        self.assertEqual(a.hint_page.hint_id, D.HINTS[2][0])
+        a.clear_consoles()
+        a.print_hints()                                  # кнопка «Подсказки» возвращает список
+        a.drain_log()
+        self.assertTrue(any(D.HINTS[0][1] in line for line in con.lines()))
+
     def test_pause_gates_world_ticks(self):
         a = self.app
         a.editor.set("while True:\n    bot.wait(0.1)\n")
