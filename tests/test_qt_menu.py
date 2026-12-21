@@ -28,6 +28,14 @@ def pump(ms=0):
             break
         time.sleep(0.005)
 
+def pump_until(cond, timeout_ms=3000):
+    """Крутить цикл событий, пока cond() не станет истинным (на медленных машинах CI таймеры запаздывают)."""
+    end = time.perf_counter() + timeout_ms / 1000
+    while not cond() and time.perf_counter() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    return cond()
+
 
 @unittest.skipUnless(HAS_QT, "нет PySide6")
 class QtMenuTest(unittest.TestCase):
@@ -272,8 +280,7 @@ class QtMenuTest(unittest.TestCase):
         a.resume_game()
         self.assertFalse(a.runner.paused)
         self.assertTrue(a.runner.running)
-        pump(300)
-        self.assertGreater(a.world.tick, tick)
+        self.assertTrue(pump_until(lambda: a.world.tick > tick))
 
     def test_user_pause_survives_menu(self):
         a = self.make(menu=False)

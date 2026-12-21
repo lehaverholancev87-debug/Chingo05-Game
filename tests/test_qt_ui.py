@@ -32,6 +32,15 @@ def pump(ms=0):
         time.sleep(0.005)
 
 
+def pump_until(cond, timeout_ms=3000):
+    """Крутить цикл событий, пока cond() не станет истинным (на медленных машинах CI таймеры запаздывают)."""
+    end = time.perf_counter() + timeout_ms / 1000
+    while not cond() and time.perf_counter() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    return cond()
+
+
 @unittest.skipUnless(HAS_QT, "нет PySide6")
 class QtUiTest(unittest.TestCase):
     @classmethod
@@ -144,12 +153,10 @@ class QtUiTest(unittest.TestCase):
             p = a.panels["career"]
             p.show(focus=False)
             self.assertTrue(p.visible)
-            pump(300)
-            self.assertTrue(p.opaque)
+            self.assertTrue(pump_until(lambda: p.opaque))
             p.hide()
             self.assertFalse(p.visible)
-            pump(300)
-            self.assertFalse(p.isVisible())
+            self.assertTrue(pump_until(lambda: not p.isVisible()))
         finally:
             Panel.animate = False
 
