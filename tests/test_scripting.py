@@ -118,13 +118,16 @@ class ApiTest(RunnerCase):
                          f"[{C.DESK_SLOTS[0]}] 1")
 
     def test_go_to_with_gps(self):
-        self.world.buy("gps")
+        for k in ("hire", "motors", "gps"):
+            self.assertTrue(self.world.buy(k)[0])
         self.runner.start("bot.go_to(4, 6)\nbot.go_to(office.inbox)\nprint(bot.pos)\n")
         run_ticks(self.world, 600, until=lambda: bool(self.prints()))
         self.assertEqual(self.prints(), [f"[Бот 1] {C.INBOX_POS}"])
 
     def test_find_desk_with_scanner(self):
-        self.world.buy("scanner")
+        self.world.levels.update(hire=1, motors=1)     # предшественники GPS в дереве
+        for k in ("gps", "desk_doc", "desk_code", "scanner"):
+            self.assertTrue(self.world.buy(k)[0])
         self.world.bots[0].task = Task("doc", 0)
         self.runner.start("print(bot.find_desk())\n")
         self.assertTrue(wait_for(lambda: self.prints()))

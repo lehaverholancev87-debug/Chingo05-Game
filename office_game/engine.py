@@ -436,6 +436,18 @@ class World:
             return (best.x, best.y)
 
     # --------------------------------------------------------------- магазин
+    def missing_requirements(self, key):
+        """Ключи улучшений из requires, которые ещё не куплены (пустой список: открыто).
+
+        Уже купленное улучшение считается открытым всегда: старые сохранения, где
+        оно куплено без предшественников, продолжают работать."""
+        if self.levels.get(key, 0) > 0:
+            return []
+        return [r for r in C.UPGRADE_BY_KEY[key].get("requires", ()) if self.levels.get(r, 0) < 1]
+
+    def requirements_met(self, key):
+        return not self.missing_requirements(key)
+
     def buy(self, key):
         """Возвращает (успех, сообщение, новый_бот_или_None)."""
         with self.lock:
@@ -443,6 +455,10 @@ class World:
             lvl = self.levels[key]
             if lvl >= u["max"]:
                 return False, "Уже максимальный уровень", None
+            missing = self.missing_requirements(key)
+            if missing:                      # действует и в режиме бесконечных денег
+                names = ", ".join(f"«{C.UPGRADE_BY_KEY[m]['title']}»" for m in missing)
+                return False, f"«{u['title']}» пока закрыто: сначала купите {names}", None
             if key.startswith("desk_") and len(self.desks) >= len(C.DESK_SLOTS):
                 return False, "В офисе нет места для столов", None
             cost = C.upgrade_cost(key, lvl)

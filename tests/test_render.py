@@ -10,7 +10,7 @@ from tests.helpers import make_world
 class RenderTest(unittest.TestCase):
     def busy_world(self):
         w = make_world(money=10**7)
-        for k in ["hire"] * 4 + ["desk_code", "desk_design", "desk_ai", "desk_doc"]:
+        for k in ["hire"] * 4 + ["desk_doc", "desk_code", "cpu", "desk_design", "desk_ai"]:
             w.buy(k)
         for kind in C.TASK_ORDER * 3:
             w.inbox.append(Task(kind, 0))
