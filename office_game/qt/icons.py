@@ -273,6 +273,133 @@ def _exit(p, col):
     p.drawPath(arrow)
 
 
+# --- иконки улучшений (дерево в магазине) ---------------------------------------
+def _bolt(p, col):
+    path = QPainterPath()
+    path.moveTo(9.4, 1.8)
+    path.lineTo(3.8, 9)
+    path.lineTo(7.6, 9)
+    path.lineTo(6.6, 14.2)
+    path.lineTo(12.2, 7)
+    path.lineTo(8.4, 7)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
+def _battery(p, col):
+    p.drawRoundedRect(QRectF(2, 4.5, 10.5, 7), 1.6, 1.6)
+    p.drawLine(QPointF(14.2, 6.8), QPointF(14.2, 9.2))
+    p.setPen(Qt.NoPen)
+    p.setBrush(col)
+    p.drawRoundedRect(QRectF(4, 6.5, 5, 3), 0.6, 0.6)
+
+
+def _pin(p, col):
+    path = QPainterPath()
+    path.moveTo(8, 14.2)
+    path.cubicTo(4.5, 10.4, 3, 8.2, 3, 6.4)
+    path.cubicTo(3, 3.6, 5.2, 1.6, 8, 1.6)
+    path.cubicTo(10.8, 1.6, 13, 3.6, 13, 6.4)
+    path.cubicTo(13, 8.2, 11.5, 10.4, 8, 14.2)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawEllipse(QPointF(8, 6.4), 1.9, 1.9)
+
+
+def _scan(p, col):
+    for (x, y, dx, dy) in ((2.5, 2.5, 1, 1), (13.5, 2.5, -1, 1), (2.5, 13.5, 1, -1), (13.5, 13.5, -1, -1)):
+        path = QPainterPath()
+        path.moveTo(x, y + 3.2 * dy)
+        path.lineTo(x, y)
+        path.lineTo(x + 3.2 * dx, y)
+        p.drawPath(path)
+    p.drawLine(QPointF(4.5, 8), QPointF(11.5, 8))
+
+
+def _chip(p, col):
+    p.drawRoundedRect(QRectF(4, 4, 8, 8), 1.4, 1.4)
+    p.drawRoundedRect(QRectF(6.4, 6.4, 3.2, 3.2), 0.6, 0.6)
+    for v in (6, 10):
+        p.drawLine(QPointF(v, 1.8), QPointF(v, 4))
+        p.drawLine(QPointF(v, 12), QPointF(v, 14.2))
+        p.drawLine(QPointF(1.8, v), QPointF(4, v))
+        p.drawLine(QPointF(12, v), QPointF(14.2, v))
+
+
+def _doc(p, col):
+    path = QPainterPath()
+    path.moveTo(9.5, 2)
+    path.lineTo(4.4, 2)
+    path.quadTo(3, 2, 3, 3.4)
+    path.lineTo(3, 12.6)
+    path.quadTo(3, 14, 4.4, 14)
+    path.lineTo(11.6, 14)
+    path.quadTo(13, 14, 13, 12.6)
+    path.lineTo(13, 5.5)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(5.6, 8.4), QPointF(10.4, 8.4))
+    p.drawLine(QPointF(5.6, 11), QPointF(9, 11))
+
+
+def _pen_tool(p, col):
+    path = QPainterPath()
+    path.moveTo(2.6, 13.4)
+    path.lineTo(3.4, 10.2)
+    path.lineTo(10.8, 2.8)
+    path.lineTo(13.2, 5.2)
+    path.lineTo(5.8, 12.6)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(9.2, 4.4), QPointF(11.6, 6.8))
+
+
+def _spark(p, col):
+    path = QPainterPath()
+    path.moveTo(7, 1.8)
+    path.quadTo(7.6, 6.4, 12.2, 7)
+    path.quadTo(7.6, 7.6, 7, 12.2)
+    path.quadTo(6.4, 7.6, 1.8, 7)
+    path.quadTo(6.4, 6.4, 7, 1.8)
+    p.drawPath(path)
+    p.drawLine(QPointF(12.6, 10.6), QPointF(12.6, 14))
+    p.drawLine(QPointF(10.9, 12.3), QPointF(14.3, 12.3))
+
+
+def _coins(p, col):
+    p.drawEllipse(QRectF(2.5, 2.5, 8, 3.8))
+    p.drawLine(QPointF(2.5, 4.4), QPointF(2.5, 7.6))
+    p.drawArc(QRectF(2.5, 5.7, 8, 3.8), 180 * 16, 180 * 16)
+    p.drawEllipse(QRectF(5.5, 8.6, 8, 3.8))
+    p.drawLine(QPointF(5.5, 10.5), QPointF(5.5, 12.6))
+    p.drawLine(QPointF(13.5, 10.5), QPointF(13.5, 12.6))
+    p.drawArc(QRectF(5.5, 10.7, 8, 3.8), 180 * 16, 180 * 16)
+
+
+def _trend(p, col):
+    path = QPainterPath()
+    path.moveTo(2, 12.5)
+    path.lineTo(6, 8.5)
+    path.lineTo(8.8, 10.8)
+    path.lineTo(13.6, 5)
+    p.drawPath(path)
+    arrow = QPainterPath()
+    arrow.moveTo(10.4, 4.6)
+    arrow.lineTo(13.8, 4.6)
+    arrow.lineTo(13.8, 8)
+    p.drawPath(arrow)
+
+
+def _office(p, col):
+    p.drawRoundedRect(QRectF(3, 2.5, 10, 11.5), 1.4, 1.4)
+    p.setPen(Qt.NoPen)
+    p.setBrush(col)
+    for y in (5, 8):
+        for x in (5.4, 9):
+            p.drawRoundedRect(QRectF(x, y, 1.8, 1.6), 0.4, 0.4)
+    p.drawRoundedRect(QRectF(6.9, 11, 2.2, 3), 0.4, 0.4)
+
+
 _ICONS = {
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
@@ -280,6 +407,8 @@ _ICONS = {
     "code": _code, "trash": _trash, "reset": _reset, "clear": _clear, "dot": _dot,
     "circle": _circle, "ring": _ring, "example": _example, "bot": _bot,
     "chevron_left": _chevron_left, "menu": _menu, "gear": _gear, "exit": _exit,
+    "bolt": _bolt, "battery": _battery, "pin": _pin, "scan": _scan, "chip": _chip, "doc": _doc,
+    "pen": _pen_tool, "spark": _spark, "coins": _coins, "trend": _trend, "office": _office,
 }
 
 _cache = {}

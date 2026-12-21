@@ -2,7 +2,7 @@
 
 import html
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QPlainTextEdit, QTextBrowser, QVBoxLayout,
                                QWidget)
@@ -18,7 +18,7 @@ from .widgets import (Button, Card, Clickable, Divider, IconLabel, Progress, Scr
                       label, set_tone)
 
 LOG_COLORS = {"info": T.MUTED, "warn": T.WARN, "error": T.BAD, "print": T.TEXT,
-              "rank": T.GOLD, "buy": T.ACCENT, "quest": T.ACCENT}
+              "rank": T.GOLD, "buy": T.ACCENT, "quest": T.ACCENT, "hint": T.ACCENT}
 
 
 def section_head(lay, title, sub=None, right=None):
@@ -41,7 +41,10 @@ def section_head(lay, title, sub=None, right=None):
 
 # ------------------------------------------------------------------ вывод
 class Console(QPlainTextEdit):
-    """Журнал игры: строки окрашены по виду сообщения."""
+    """Журнал игры: строки окрашены по виду сообщения. Строка с адресом (третий элемент
+    в add) — ссылка: нажатие на неё посылает link_clicked(адрес)."""
+
+    link_clicked = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -59,6 +62,8 @@ class Console(QPlainTextEdit):
             if k in ("error", "rank"):
                 f.setFontWeight(QFont.DemiBold)
             self.fmts[k] = f
+        self.viewport().setMouseTracking(True)
+        self._press_link = None
 
     def add(self, items):
         sb = self.verticalScrollBar()
@@ -66,16 +71,66 @@ class Console(QPlainTextEdit):
         c = QTextCursor(self.document())
         c.movePosition(QTextCursor.End)
         c.beginEditBlock()
-        for text, kind in items:
+        for item in items:
+            text, kind = item[0], item[1]
+            href = item[2] if len(item) > 2 else None
             if not self.document().isEmpty():
                 c.insertBlock()
-            c.insertText(text, self.fmts.get(kind, self.fmts["info"]))
+            fmt = self.fmts.get(kind, self.fmts["info"])
+            if href:
+                body = text.lstrip(" ›")             # отступ и «›» не подчёркиваем
+                c.insertText(text[:len(text) - len(body)], fmt)
+                text = body
+                fmt = QTextCharFormat(fmt)
+                fmt.setAnchor(True)
+                fmt.setAnchorHref(href)
+                fmt.setFontUnderline(True)
+                fmt.setUnderlineColor(S.qc(T.ACCENT, 110))
+            c.insertText(text, fmt)
         c.endEditBlock()
         if at_end:
             sb.setValue(sb.maximum())
 
     def lines(self):
         return self.toPlainText().split("\n") if not self.document().isEmpty() else []
+
+    def mouseMoveEvent(self, e):
+        link = self.anchorAt(e.position().toPoint())
+        self.viewport().setCursor(Qt.PointingHandCursor if link else Qt.IBeamCursor)
+        super().mouseMoveEvent(e)
+
+    def mousePressEvent(self, e):
+        self._press_link = self.anchorAt(e.position().toPoint()) if e.button() == Qt.LeftButton else None
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        link, self._press_link = self._press_link, None
+        super().mouseReleaseEvent(e)
+        if link and link == self.anchorAt(e.position().toPoint()) and not self.textCursor().hasSelection():
+            self.link_clicked.emit(link)
+
+
+class HintPage(QWidget):
+    """Окно одной подсказки: заголовок и абзацы текста."""
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(T.SP5, T.SP3, T.SP5, T.SP4)
+        lay.setSpacing(T.SP2)
+        self.title = label("", size=13, weight=QFont.DemiBold, wrap=True)
+        lay.addWidget(self.title)
+        self.text = label("", size=10, wrap=True)
+        self.text.setTextFormat(Qt.RichText)
+        lay.addWidget(self.text)
+        lay.addStretch(1)
+        self.hint_id = None
+
+    def show_hint(self, hint):
+        hid, title, paras = hint
+        self.hint_id = hid
+        self.title.setText(title)
+        self.text.setText("".join(f"<p style='margin:0 0 8px 0'>{html.escape(t)}</p>" for t in paras))
 
 
 # ------------------------------------------------------------------ задания

@@ -8,7 +8,8 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QBrush, QFontMetrics, QPainter, QPen, QPixmap, QRegion, QTransform
+from PySide6.QtGui import (QFontMetrics, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+                           QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from .. import config as C
@@ -20,7 +21,6 @@ ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
 ZOOM_STEP = 1.15
 DRAG_SLOP = 4
 GAP = T.SP4
-DOT_STEP = 24
 
 
 def make_renderer():
@@ -265,15 +265,7 @@ class OfficeView(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
-        tile = QPixmap(DOT_STEP, DOT_STEP)
-        tile.fill(S.qc(T.CANVAS))
-        tp = QPainter(tile)
-        tp.setRenderHint(QPainter.Antialiasing)
-        tp.setPen(Qt.NoPen)
-        tp.setBrush(S.qc(T.CANVAS_DOT))
-        tp.drawEllipse(QPointF(DOT_STEP / 2, DOT_STEP / 2), 1.3, 1.3)
-        tp.end()
-        self._dots = QBrush(tile)
+        self._bg = None                 # картинка фона, строится заново при изменении размера окна
 
         self.stats = StatsCard(self)
         self.hover_pill = HoverPill(self)
@@ -425,6 +417,29 @@ class OfficeView(QWidget):
             hx = zx - T.SP2 - hp.cw
         hp.place(max(GAP, hx), wh - GAP - ZoomBar.H + (ZoomBar.H - HoverPill.H) // 2)
 
+    def _build_bg(self):
+        """Фон «космическая пустота»: тёмный градиент и две мягкие туманности по углам."""
+        w, h = max(1, self.width()), max(1, self.height())
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(w * dpr), int(h * dpr))
+        pm.setDevicePixelRatio(dpr)
+        p = QPainter(pm)
+        full = QRectF(0, 0, w, h)
+        g = QLinearGradient(0, 0, w * 0.3, h)
+        g.setColorAt(0.0, S.qc(T.VOID_TOP))
+        g.setColorAt(0.55, S.qc(T.CANVAS))
+        g.setColorAt(1.0, S.qc(T.VOID_BOTTOM))
+        p.fillRect(full, g)
+        diag = math.hypot(w, h)
+        for col, cx, cy, rad, alpha in ((T.NEBULA_A, 0.18, 0.12, 0.55, 70), (T.NEBULA_B, 0.88, 0.92, 0.5, 55)):
+            n = QRadialGradient(QPointF(w * cx, h * cy), diag * rad)
+            n.setColorAt(0.0, S.qc(col, alpha))
+            n.setColorAt(0.45, S.qc(col, alpha // 3))
+            n.setColorAt(1.0, S.qc(col, 0))
+            p.fillRect(full, n)
+        p.end()
+        self._bg = pm
+
     def resizeEvent(self, e):
         self.app.on_desk_resized()
         self.relayout()
@@ -536,8 +551,11 @@ class OfficeView(QWidget):
         t0 = time.perf_counter()
         p = QPainter(self)
         ox, oy = self.origin()
-        self._dots.setTransform(QTransform.fromTranslate(ox % DOT_STEP, oy % DOT_STEP))
-        p.fillRect(e.rect(), self._dots)
+        if self._bg is None or self._bg.deviceIndependentSize().toSize() != self.size():
+            self._build_bg()
+        r = QRectF(e.rect())
+        k = self._bg.devicePixelRatio()
+        p.drawPixmap(r, self._bg, QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k))
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
         p.translate(ox, oy)
