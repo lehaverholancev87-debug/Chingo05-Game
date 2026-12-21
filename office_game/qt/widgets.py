@@ -446,3 +446,147 @@ class Clickable(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
             self.clicked.emit()
+
+
+class Segmented(QWidget):
+    """Сегментированный выбор: несколько вариантов в одной скруглённой дорожке.
+    Клавиши ←/→ переключают вариант, когда виджет в фокусе."""
+
+    changed = Signal(object)
+
+    H = 32
+
+    def __init__(self, options, value=None, parent=None, min_seg=56):
+        """options: [(значение, подпись), ...]."""
+        super().__init__(parent)
+        self.options = list(options)
+        self.value = value if value is not None else self.options[0][0]
+        self._hover = -1
+        self._font = S.semi(9.5)
+        fm = QFontMetrics(self._font)
+        self._seg_w = max(min_seg, max(fm.horizontalAdvance(t) for _, t in self.options) + 28)
+        self.setFixedSize(self._seg_w * len(self.options) + 6, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+
+    def index(self):
+        for i, (v, _) in enumerate(self.options):
+            if v == self.value:
+                return i
+        return 0
+
+    def set_value(self, value, emit=False):
+        if value != self.value:
+            self.value = value
+            self.update()
+            if emit:
+                self.changed.emit(value)
+
+    def _seg_at(self, x):
+        i = int((x - 3) // self._seg_w)
+        return i if 0 <= i < len(self.options) else -1
+
+    def mouseMoveEvent(self, e):
+        i = self._seg_at(e.position().x())
+        if i != self._hover:
+            self._hover = i
+            self.update()
+
+    def leaveEvent(self, e):
+        self._hover = -1
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            i = self._seg_at(e.position().x())
+            if i >= 0:
+                self.set_value(self.options[i][0], emit=True)
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key_Left, Qt.Key_Right):
+            i = max(0, min(len(self.options) - 1, self.index() + (1 if k == Qt.Key_Right else -1)))
+            self.set_value(self.options[i][0], emit=True)
+        else:
+            super().keyPressEvent(e)
+
+    def focusInEvent(self, e):
+        self.update()
+        super().focusInEvent(e)
+
+    def focusOutEvent(self, e):
+        self.update()
+        super().focusOutEvent(e)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(S.qc(T.ACCENT if self.hasFocus() else T.BORDER_SOFT), 1))
+        p.setBrush(S.qc(T.SURFACE_2))
+        p.drawRoundedRect(r, T.RADIUS_S + 2, T.RADIUS_S + 2)
+        sel = self.index()
+        p.setFont(self._font)
+        for i, (_, text) in enumerate(self.options):
+            seg = QRectF(3 + i * self._seg_w, 3, self._seg_w, self.H - 6)
+            if i == sel:
+                p.setPen(Qt.NoPen)
+                p.setBrush(S.qc(T.ACCENT))
+                p.drawRoundedRect(seg, T.RADIUS_S, T.RADIUS_S)
+                p.setPen(S.qc(T.ON_ACCENT))
+            else:
+                if i == self._hover:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(S.qc(T.SURFACE_3))
+                    p.drawRoundedRect(seg, T.RADIUS_S, T.RADIUS_S)
+                p.setPen(S.qc(T.TEXT if i == self._hover else T.MUTED))
+            p.drawText(seg, Qt.AlignCenter, text)
+
+
+class Stepper(QWidget):
+    """Целое число с кнопками «−» и «+» (и клавишами ←/→)."""
+
+    changed = Signal(int)
+
+    def __init__(self, lo, hi, value, suffix="", parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QHBoxLayout
+        self.lo, self.hi, self.value, self.suffix = lo, hi, value, suffix
+        self.setFocusPolicy(Qt.StrongFocus)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.b_minus = Button("", "minus", "secondary", height=32, tip="Меньше")
+        self.b_plus = Button("", "plus", "secondary", height=32, tip="Больше")
+        self.lbl = QLabel()
+        self.lbl.setFont(S.semi(10.5))
+        self.lbl.setAlignment(Qt.AlignCenter)
+        self.lbl.setFixedWidth(56)
+        lay.addWidget(self.b_minus)
+        lay.addWidget(self.lbl)
+        lay.addWidget(self.b_plus)
+        self.b_minus.clicked.connect(lambda: self.set_value(self.value - 1, emit=True))
+        self.b_plus.clicked.connect(lambda: self.set_value(self.value + 1, emit=True))
+        self._sync()
+
+    def _sync(self):
+        self.lbl.setText(f"{self.value}{self.suffix}")
+        self.b_minus.setEnabled(self.value > self.lo)
+        self.b_plus.setEnabled(self.value < self.hi)
+
+    def set_value(self, value, emit=False):
+        value = max(self.lo, min(self.hi, int(value)))
+        if value != self.value:
+            self.value = value
+            self._sync()
+            if emit:
+                self.changed.emit(value)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Left, Qt.Key_Minus):
+            self.set_value(self.value - 1, emit=True)
+        elif e.key() in (Qt.Key_Right, Qt.Key_Plus, Qt.Key_Equal):
+            self.set_value(self.value + 1, emit=True)
+        else:
+            super().keyPressEvent(e)

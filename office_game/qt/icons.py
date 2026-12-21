@@ -223,12 +223,63 @@ def _bot(p, col):
     p.drawEllipse(QPointF(10.1, 9), 1.15, 1.15)
 
 
+def _chevron_left(p, col):
+    path = QPainterPath()
+    path.moveTo(9.7, 4.5)
+    path.lineTo(6.2, 8)
+    path.lineTo(9.7, 11.5)
+    p.drawPath(path)
+
+
+def _menu(p, col):
+    p.drawLine(QPointF(3, 4.5), QPointF(13, 4.5))
+    p.drawLine(QPointF(3, 8), QPointF(13, 8))
+    p.drawLine(QPointF(3, 11.5), QPointF(13, 11.5))
+
+
+def _gear(p, col):
+    import math
+    path = QPainterPath()
+    teeth = 8
+    for i in range(teeth * 2):
+        a0 = math.pi * 2 * i / (teeth * 2) - math.pi / 2
+        r = 6.2 if i % 2 == 0 else 4.9
+        da = math.pi / (teeth * 2) * 0.55
+        for a in (a0 - da, a0 + da):
+            pt = QPointF(8 + r * math.cos(a), 8 + r * math.sin(a))
+            if path.elementCount() == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawEllipse(QPointF(8, 8), 2.1, 2.1)
+
+
+def _exit(p, col):
+    path = QPainterPath()
+    path.moveTo(9.5, 3)
+    path.lineTo(4.2, 3)
+    path.quadTo(3, 3, 3, 4.2)
+    path.lineTo(3, 11.8)
+    path.quadTo(3, 13, 4.2, 13)
+    path.lineTo(9.5, 13)
+    p.drawPath(path)
+    p.drawLine(QPointF(7, 8), QPointF(13.5, 8))
+    arrow = QPainterPath()
+    arrow.moveTo(11, 5.5)
+    arrow.lineTo(13.5, 8)
+    arrow.lineTo(11, 10.5)
+    p.drawPath(arrow)
+
+
 _ICONS = {
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
     "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows,
     "code": _code, "trash": _trash, "reset": _reset, "clear": _clear, "dot": _dot,
     "circle": _circle, "ring": _ring, "example": _example, "bot": _bot,
+    "chevron_left": _chevron_left, "menu": _menu, "gear": _gear, "exit": _exit,
 }
 
 _cache = {}

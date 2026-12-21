@@ -217,6 +217,19 @@ class CodeEditor(QPlainTextEdit):
         self.setExtraSelections(sels)
         self.gutter.update()
 
+    def set_font_size(self, size):
+        """Размер шрифта кода (настройки): текст, номера строк и ширина колонки номеров."""
+        if abs(self.font().pointSizeF() - size) < 0.01:
+            return
+        self.setFont(S.mono(size))
+        self.gutter.setFont(self.font())
+        self._gutter_w = 0
+        self._update_margins()
+        cr = self.contentsRect()
+        self.gutter.setGeometry(QRect(cr.left(), cr.top(), self._gutter_w, cr.height()))
+        self.viewport().update()
+        self.gutter.update()
+
     # ---------------------------------------------------------- колонка номеров
     def gutter_width(self):
         digits = max(2, len(str(max(1, self.blockCount()))))

@@ -127,7 +127,7 @@ class Panel(QWidget):
         self._shown = True
         if not was:
             if self._t <= 0:
-                self._t = 0.0 if self.animate else 1.0
+                self._t = 0.0 if self.anim_on else 1.0
             QWidget.show(self)
             self._apply()
             self._animate_to(1.0)
@@ -157,11 +157,16 @@ class Panel(QWidget):
     def focus(self):
         self.setFocus()
 
+    @property
+    def anim_on(self):
+        """Анимация включена: не выключена тестами и игроком в настройках."""
+        return self.animate and getattr(self.app, "animations", True)
+
     def _animate_to(self, target):
         if self._anim is not None:
             self._anim.stop()
             self._anim = None
-        if not self.animate:
+        if not self.anim_on:
             self._set_t(target)
             self._anim_done()
             return
