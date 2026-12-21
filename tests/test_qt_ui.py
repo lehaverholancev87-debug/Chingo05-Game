@@ -1,0 +1,391 @@
+"""Тесты Qt-интерфейса (office_game/qt). Без экрана: QT_QPA_PLATFORM=offscreen.
+Пропускаются, если PySide6 не установлен."""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+    os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    HAS_QT = True
+except ImportError:
+    HAS_QT = False
+
+from office_game import config as C
+from office_game import docs as D
+
+
+def pump(ms=0):
+    end = time.perf_counter() + ms / 1000
+    while True:
+        QApplication.processEvents()
+        if time.perf_counter() >= end:
+            break
+        time.sleep(0.005)
+
+
+@unittest.skipUnless(HAS_QT, "нет PySide6")
+class QtUiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from office_game.qt import app as A
+        from office_game.qt.panel import Panel
+        cls.A = A
+        cls.qapp = A.setup_qapp([])
+        Panel.animate = False
+
+    def make(self, save=None):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "save.json")
+        if save is not None:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(save, f, ensure_ascii=False)
+        app = self.A.App(save_path=self.path)
+        app.ask = lambda *a, **k: True
+        app.resize(1400, 900)
+        app.show()
+        pump(50)
+        self.app = app
+        return app
+
+    def setUp(self):
+        self.make()
+
+    def tearDown(self):
+        self.app.shutdown()
+        self.app.close()
+        self.app.deleteLater()
+        pump()
+        self.tmp.cleanup()
+
+    def reopen(self):
+        self.app.shutdown()
+        self.app.close()
+        self.app.deleteLater()
+        app = self.A.App(save_path=self.path)
+        app.ask = lambda *a, **k: True
+        app.resize(1400, 900)
+        app.show()
+        pump(50)
+        self.app = app
+        return app
+
+    def wait(self, cond, timeout=3.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            pump(10)
+            self.app.drain_log()
+            if cond():
+                return True
+        return False
+
+    # ------------------------------------------------------------ окна
+    def test_first_start_opens_code_and_output(self):
+        a = self.app
+        self.assertTrue(a.panels["code"].visible)
+        self.assertTrue(a.panels["output"].visible)
+        self.assertFalse(a.panels["shop"].visible)
+
+    def test_hotkeys_en_and_ru(self):
+        a = self.app
+        a.close_all()
+        for name, (_, letter, vk, chars) in self.A.PANELS.items():
+            a.setFocus()
+            self.assertTrue(a.handle_key(0, letter.lower(), vk))
+            self.assertTrue(a.panels[name].visible, name)
+            a.setFocus()
+            a.handle_key(0, chars[1])           # та же клавиша в русской раскладке
+            self.assertFalse(a.panels[name].visible, name)
+
+    def test_real_key_event_toggles_panel(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        a.close_all()
+        a.activateWindow()
+        a.setFocus()
+        QTest.keyClick(a, Qt.Key_M, Qt.NoModifier)
+        self.assertTrue(a.panels["shop"].visible)
+        QTest.keyClick(a, Qt.Key_Escape)
+        self.assertFalse(any(p.visible for p in a.panels.values()))
+
+    def test_ctrl_and_typing_do_not_toggle(self):
+        a = self.app
+        a.close_all()
+        self.assertFalse(a.handle_key(Qt.Key_M, "m", 77, Qt.ControlModifier))
+        self.assertFalse(a.panels["shop"].visible)
+        a.panels["code"].show()
+        a.editor.setFocus()
+        pump()
+        if QApplication.focusWidget() is a.editor:
+            self.assertFalse(a.handle_key(Qt.Key_M, "m", 77))
+            self.assertFalse(a.panels["shop"].visible)
+
+    def test_escape_closes_all(self):
+        a = self.app
+        for p in a.panels.values():
+            p.show(focus=False)
+        a.setFocus()
+        a.handle_key(Qt.Key_Escape)
+        self.assertFalse(any(p.visible for p in a.panels.values()))
+
+    def test_animation_finishes(self):
+        from office_game.qt.panel import Panel
+        a = self.app
+        Panel.animate = True
+        try:
+            p = a.panels["career"]
+            p.show(focus=False)
+            self.assertTrue(p.visible)
+            pump(300)
+            self.assertTrue(p.opaque)
+            p.hide()
+            self.assertFalse(p.visible)
+            pump(300)
+            self.assertFalse(p.isVisible())
+        finally:
+            Panel.animate = False
+
+    def test_drag_snap_and_clamp(self):
+        a = self.app
+        p = a.panels["shop"]
+        p.show()
+        x, y = p._snap_move(10, 300)            # у левого края прилипает к отступу
+        self.assertEqual(x, 16)
+        p.x, p.y = 99999, 99999
+        p.clamp()
+        ww, wh = a.workspace_size()
+        self.assertLessEqual(p.x, ww - 80)
+        self.assertLessEqual(p.y, wh - 30)
+
+    def test_drag_by_header_and_resize_by_edge(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        a = self.app
+        p = a.panels["shop"]
+        p.show()
+        p.x, p.y = 300, 100
+        p._apply()
+        x0 = p.x
+        start = QPoint(p.ML + 120, p.MT + 20)            # пустое место в шапке
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(p, start + QPoint(60, 30))
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, start + QPoint(60, 30))
+        self.assertGreater(p.x, x0 + 40)
+        w0 = p.w
+        edge = QPoint(p.ML + p.w + 3, p.MT + 200)          # чуть правее карточки
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, edge)
+        QTest.mouseMove(p, edge + QPoint(-50, 0))
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, edge + QPoint(-50, 0))
+        self.assertLess(p.w, w0 - 30)
+
+    # ------------------------------------------------------------ код
+    def test_run_stop_and_error_highlight(self):
+        a = self.app
+        a.editor.set("x = 1\nprint(x)\n1 / 0\n")
+        a.run_code()
+        self.assertTrue(a.runner.running)
+        self.assertTrue(self.wait(lambda: a.editor.error_line == 3))
+        a.stop_code()
+        self.assertFalse(a.runner.running)
+
+    def test_logs_reach_output(self):
+        a = self.app
+        a.log("привет из теста", "print")
+        a.drain_log()
+        self.assertIn("привет из теста", a.console.lines())
+
+    def test_new_window_rename_delete_and_import(self):
+        a = self.app
+        cw = a.new_script()
+        self.assertIn("код2", a.scripts)
+        self.assertTrue(cw.visible)
+        self.assertIsNone(a.rename_script(cw, "помощь"))
+        self.assertIn("помощь", a.scripts)
+        self.assertIn("code:помощь", a.panels)
+        self.assertIsNotNone(a.rename_script(cw, "main"))
+        self.assertIsNotNone(a.rename_script(cw, "1abc"))
+        cw.editor.set("def сказать():\n    print('из окна помощь')\n")
+        a.editor.set("import помощь\nпомощь.сказать()\n")
+        a.run_code(a.scripts["main"])
+        self.assertTrue(self.wait(lambda: any("из окна помощь" in ln for ln in a.console.lines())))
+        a.stop_code()
+        a.delete_script(cw)
+        self.assertNotIn("помощь", a.scripts)
+        self.assertNotIn("code:помощь", a.panels)
+
+    def test_rename_by_title_edit(self):
+        a = self.app
+        cw = a.new_script()
+        cw.start_rename()
+        cw._edit.setText("новое_имя")
+        cw.finish_rename(True)
+        self.assertIn("новое_имя", a.scripts)
+
+    def test_editor_auto_indent_and_tab(self):
+        from PySide6.QtTest import QTest
+        ed = self.app.editor
+        ed.set("")
+        ed.setFocus()
+        QTest.keyClicks(ed, "if True:")
+        QTest.keyClick(ed, Qt.Key_Return)
+        QTest.keyClicks(ed, "pass")
+        QTest.keyClick(ed, Qt.Key_Return)
+        QTest.keyClicks(ed, "x")
+        self.assertEqual(ed.get(), "if True:\n    pass\nx")
+        ed.selectAll()
+        QTest.keyClick(ed, Qt.Key_Tab)
+        self.assertEqual(ed.get(), "    if True:\n        pass\n    x")
+        QTest.keyClick(ed, Qt.Key_Backtab)
+        self.assertEqual(ed.get(), "if True:\n    pass\nx")
+
+    # ------------------------------------------------------------ магазин и отладка
+    def test_buying_via_tree_respects_requirements(self):
+        a = self.app
+        w = a.world
+        w.money = 100000
+        a.panels["shop"].show()
+        self.assertFalse(a.tree.buy_key("desk_code"))         # нужен «Стол Документы»
+        self.assertEqual(w.levels["desk_code"], 0)
+        self.assertTrue(a.tree.buy_key("desk_doc"))
+        self.assertEqual(w.levels["desk_doc"], 1)
+        self.assertTrue(a.tree.buy_key("desk_code"))
+        self.assertEqual(w.levels["desk_code"], 1)
+        w.money = 0
+        self.assertFalse(a.tree.buy_key("hire"))
+
+    def test_tree_click_buys(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        a.world.money = 1000
+        a.panels["shop"].show()
+        pump(20)
+        tree = a.tree
+        self.assertTrue(tree.pos)
+        x, y, w, h = tree.pos["hire"]
+        QTest.mouseClick(tree, Qt.LeftButton, Qt.NoModifier, tree.rect().topLeft() + type(tree.rect().topLeft())(x + w // 2, y + h // 2))
+        self.assertEqual(a.world.levels["hire"], 1)
+
+    def test_pause_gates_world_ticks(self):
+        a = self.app
+        a.editor.set("while True:\n    bot.wait(0.1)\n")
+        a.debugger.pause()                     # пауза до запуска: боты встанут на первой строке
+        a.run_code()
+        self.assertTrue(self.wait(lambda: a.runner.is_waiting(a.debugger.bot_id())))
+        t0 = a.world.tick
+        a.acc = 0
+        a.last_time = time.perf_counter() - 0.2
+        a.tick_world()
+        self.assertEqual(a.world.tick, t0)
+        a.refresh_debug()
+        self.assertEqual(a.debug_bar.btn_pause.text(), "Продолжить")
+        self.assertIsNotNone(a.editor.exec_line)
+        a.debugger.resume()
+        a.last_time = time.perf_counter() - 0.2
+        a.tick_world()
+        self.assertGreater(a.world.tick, t0)
+        a.stop_code()
+
+    def test_infinite_money_toggle(self):
+        a = self.app
+        a.panels["career"].show()
+        a.career.switch.setChecked(True)
+        self.assertTrue(a.world.infinite_money)
+        a.career.switch.setChecked(False)
+        self.assertFalse(a.world.infinite_money)
+
+    def test_reset_progress(self):
+        a = self.app
+        a.world.money = 777
+        a.reset_progress()
+        self.assertEqual(a.world.money, C.START_MONEY)
+        self.assertIs(a.debugger.world, a.world)
+
+    # ------------------------------------------------------------ сохранение
+    def test_save_round_trip(self):
+        a = self.app
+        cw = a.new_script()
+        cw.editor.set("print('второе окно')\n")
+        a.editor.set("print('главное')\n")
+        a.panels["help"].show()                      # открывает раздел и отмечает его прочитанным
+        a.desk.zoom_by(1.5)
+        cam = a.desk.camera_data()
+        seen = set(a.help_seen)
+        self.assertTrue(seen)
+        a.panels["shop"].show()
+        shop = a.panels["shop"]
+        shop.x, shop.y = 200, 120
+        a.save()
+        b = self.reopen()
+        pump(50)
+        self.assertEqual(b.editor.get(), "print('главное')\n")
+        self.assertEqual(b.scripts["код2"].editor.get(), "print('второе окно')\n")
+        self.assertEqual(b.help_seen, seen)
+        self.assertAlmostEqual(b.desk.cam_z, cam["zoom"], places=3)
+        self.assertFalse(b.desk.cam_fit)
+        self.assertTrue(b.panels["shop"].visible)
+        self.assertEqual((b.panels["shop"].x, b.panels["shop"].y), (200, 120))
+
+    def test_old_tk_save_loads(self):
+        self.app.shutdown()
+        self.app.close()
+        self.tmp.cleanup()
+        old = {"money": 500, "total_earned": 1200, "levels": {"hire": 1, "desk_doc": 2},
+               "desk_order": ["doc", "doc"], "quests": {"done": [], "progress": {}},
+               "code": "print('старый код')\n",
+               "layout": {"code": [48, 30, 564, 688, True], "shop": [114, 168, 520, 640, True],
+                          "unknown": [1, 2, 3, 4, True]},
+               "camera": {"zoom": 0.9, "cx": 278.0, "cy": 255.1, "fit": False},
+               "help_seen": ["go_to", 5], "something_new": 1}
+        a = self.make(old)
+        self.assertEqual(a.world.money, 500)
+        self.assertEqual(a.world.levels["hire"], 1)
+        self.assertEqual(len(a.world.bots), 2)
+        self.assertEqual(a.editor.get(), "print('старый код')\n")
+        self.assertTrue(a.panels["shop"].visible)
+        self.assertFalse(a.panels["output"].visible)
+        self.assertEqual(a.help_seen, {"go_to"})
+        a.save()
+        with open(self.path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["scripts"][0][0], "main")
+        self.assertEqual(len(data["layout"]["shop"]), 5)
+
+    def test_help_marks_seen_and_dot(self):
+        a = self.app
+        a.world.levels["gps"] = 1
+        a.refresh_menu()
+        self.assertIn("go_to", D.newly_unlocked(a.world, a.help_seen))
+        self.assertIsNotNone(a.topbar.tabs["help"].dot_color)
+        a.panels["help"].show()
+        self.assertIn("go_to", a.help_seen)
+        a.refresh_menu()
+        self.assertIsNone(a.topbar.tabs["help"].dot_color)
+
+    def test_camera_zoom_keeps_point(self):
+        d = self.app.desk
+        d.cam_fit = False
+        at = (400.0, 300.0)
+        before = d.screen_to_world(*at)
+        d.zoom_by(1.3, at=at)
+        after = d.screen_to_world(*at)
+        self.assertAlmostEqual(before[0], after[0], places=3)
+        self.assertAlmostEqual(before[1], after[1], places=3)
+        d.fit_view()
+        self.assertTrue(d.cam_fit)
+
+    def test_frame_paints(self):
+        a = self.app
+        a.desk.repaint()
+        self.assertTrue(a.desk.paint_times)
+
+
+if __name__ == "__main__":
+    unittest.main()
