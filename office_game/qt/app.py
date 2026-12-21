@@ -344,7 +344,7 @@ class App(QWidget):
         self.quests_page = QuestsPage()
         self.panels["quests"].body_layout.addWidget(self.quests_page)
         self.panels["quests"].body_layout.setContentsMargins(0, 0, 0, 10)
-        self.career = CareerPage(self.toggle_infinite_money, self.reset_progress)
+        self.career = CareerPage(self.reset_progress)
         self.panels["career"].body_layout.addWidget(self.career)
         self.panels["career"].body_layout.setContentsMargins(0, 0, 0, 10)
         self.help = HelpPage(self.select_help)
@@ -466,7 +466,7 @@ class App(QWidget):
         w = self.world
         with w.lock:
             rank = C.RANKS[w.rank_index][1]
-            money = "∞" if w.infinite_money else S.money_str(w.money)
+            money = S.money_str(w.money)
         parts = [rank, money]
         if exists:
             try:
@@ -932,15 +932,8 @@ class App(QWidget):
 
     def refresh_shop(self):
         w = self.world
-        self.lbl_shop_money.setText("∞" if w.infinite_money else S.money_str(w.money))
+        self.lbl_shop_money.setText(S.money_str(w.money))
         self.tree.refresh()
-
-    def toggle_infinite_money(self, on=None):
-        w = self.world
-        w.infinite_money = bool(on)
-        self.log("Бесконечные деньги включены: всё в магазине бесплатно" if w.infinite_money
-                 else "Бесконечные деньги выключены", "buy")
-        self.refresh_all()
 
     # ------------------------------------------------------------ справка
     def _help_on_show(self):
@@ -965,8 +958,6 @@ class App(QWidget):
     # ------------------------------------------------------------ обновления
     def can_buy_something(self):
         w = self.world
-        if w.infinite_money:
-            return False
         with w.lock:
             return any(techtree.node_state(w, u["key"])["state"] == "affordable" for u in C.UPGRADES)
 
@@ -1004,7 +995,7 @@ class App(QWidget):
         else:
             frac, nxt_text = 1.0, "Вершина карьеры"
         self.desk.stats.set_values(
-            money="∞" if w.infinite_money else S.money_str(money), income=S.money_str(income),
+            money=S.money_str(money), income=S.money_str(income),
             inbox=f"{n_in} / {C.INBOX_CAPACITY}", inbox_warn=n_in >= C.INBOX_CAPACITY,
             rank=C.RANKS[ri][1], bonus=f"+{bonus}% к доходу" if bonus else "", next=nxt_text, frac=frac)
         running = self.runner.running

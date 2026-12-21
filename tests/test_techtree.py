@@ -73,9 +73,8 @@ class EngineRequirementsTest(unittest.TestCase):
         self.assertEqual(w.levels["gps"], 0)
         self.assertEqual(w.money, 10**6)
 
-    def test_infinite_money_respects_tree(self):
-        w = make_world(money=0)
-        w.infinite_money = True
+    def test_money_does_not_skip_tree(self):
+        w = make_world(money=10**7)
         self.assertFalse(w.buy("desk_ai")[0])
         self.assertFalse(w.buy("motors")[0])
         self.assertTrue(w.buy("hire")[0])
@@ -109,9 +108,6 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(TT.node_state(w, "desk_doc")["state"], "affordable")
         self.assertEqual(TT.node_state(w, "scanner")["state"], "locked")
         self.assertEqual(TT.node_state(w, "gps")["state"], "maxed")
-        w.infinite_money = True
-        self.assertEqual(TT.node_state(w, "hire")["state"], "affordable")
-        self.assertEqual(TT.node_state(w, "scanner")["state"], "locked")
 
     def test_no_room_for_desks(self):
         w = make_world(money=10**6)

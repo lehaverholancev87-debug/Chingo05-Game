@@ -240,17 +240,16 @@ class UiTest(unittest.TestCase):
         self.assertEqual(list(self.app.scripts), ["main"])
         self.assertEqual(self.app.editor.get(), "print(1)\n")
 
-    def test_infinite_money_toggle(self):
+    def test_buy_through_tree_and_hud_money(self):
         a = self.app
-        a.world.money = 0
-        a.toggle_infinite_money(True)
-        a.buy("desk_ai")                       # закрыто: бесконечные деньги не отменяют дерево
+        a.world.money = 10**6
+        a.buy("desk_ai")                       # закрыто: сначала нужны предыдущие столы
         self.assertEqual(a.world.levels["desk_ai"], 0)
         for k in ("desk_doc", "desk_code", "cpu", "desk_design", "desk_ai"):
             a.buy(k)
         self.assertEqual(a.world.levels["desk_ai"], 1)
-        self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "∞")
-        a.toggle_infinite_money(False)
+        a.world.money = 0
+        a._refresh_top()
         self.assertEqual(a.desk.itemcget(a.hud_money, "text"), "$0")
 
     def test_camera_zoom_keeps_point_under_mouse(self):

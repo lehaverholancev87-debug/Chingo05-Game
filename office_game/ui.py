@@ -781,7 +781,6 @@ class App:
         self.debugger.runner, self.debugger.world = self.runner, self.world
         self.debugger.selected_bot = None
         self.tree.set_world(self.world)
-        self.var_infinite.set(False)
         self._quests_seen = None
         self.save()
         self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
@@ -1384,8 +1383,6 @@ class App:
 
     def _can_buy_something(self):
         w = self.world
-        if w.infinite_money:
-            return False             # точка «есть что купить» в этом режиме только мешает
         with w.lock:
             return any(techtree.node_state(w, u["key"])["state"] == "affordable" for u in C.UPGRADES)
 
@@ -1506,7 +1503,7 @@ class App:
 
     def _refresh_shop(self):
         w = self.world
-        self._set(self.lbl_shop_money, text="∞" if w.infinite_money else money_str(w.money))
+        self._set(self.lbl_shop_money, text=money_str(w.money))
         self.tree.refresh()
 
     # --------------------------------------------------------------- справка
@@ -1818,22 +1815,8 @@ class App:
             self.stat_labels.append(v)
 
         tk.Frame(inner, bg=T.BORDER, height=1).pack(fill="x", pady=(T.SP4, T.SP3))
-        self.var_infinite = tk.BooleanVar(value=self.world.infinite_money)
-        ttk.Checkbutton(inner, text="Бесконечные деньги: всё в магазине бесплатно",
-                        variable=self.var_infinite, command=self.toggle_infinite_money,
-                        cursor="hand2").pack(anchor="w")
-        tk.Label(inner, text="Ранги по-прежнему даются за заработанные ботами деньги.",
-                 font=T.FONT_SMALL, fg=T.MUTED, bg=T.SURFACE, anchor="w").pack(fill="x", padx=(26, 0))
         Pill(inner, "Сбросить прогресс", self.reset_progress, kind="danger", height=32).pack(
             anchor="w", pady=(T.SP4, 0))
-
-    def toggle_infinite_money(self, on=None):
-        w = self.world
-        w.infinite_money = self.var_infinite.get() if on is None else bool(on)
-        self.var_infinite.set(w.infinite_money)
-        self.log("Бесконечные деньги включены: всё в магазине бесплатно" if w.infinite_money
-                 else "Бесконечные деньги выключены", "buy")
-        self._refresh_all()
 
     def _refresh_career(self):
         w = self.world
@@ -1867,7 +1850,7 @@ class App:
     def _refresh_top(self):
         w = self.world
         d = self.desk
-        self._set_item(self.hud_money, text="∞" if w.infinite_money else money_str(w.money))
+        self._set_item(self.hud_money, text=money_str(w.money))
         self._set_item(self.hud_income, text=money_str(w.income_per_minute()))
         n_in = len(w.inbox)
         self._set_item(self.hud_inbox, text=f"{n_in} / {C.INBOX_CAPACITY}",

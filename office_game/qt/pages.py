@@ -14,7 +14,7 @@ from ..debugger import where_text
 from . import style as S
 from . import theme as T
 from .editor import tokens
-from .widgets import (Button, Card, Clickable, Divider, IconLabel, Progress, ScrollPage, Switch,
+from .widgets import (Button, Card, Clickable, Divider, IconLabel, Progress, ScrollPage,
                       label, set_tone)
 
 LOG_COLORS = {"info": T.MUTED, "warn": T.WARN, "error": T.BAD, "print": T.TEXT,
@@ -188,7 +188,7 @@ class QuestsPage(ScrollPage):
 
 # ------------------------------------------------------------------ карьера
 class CareerPage(ScrollPage):
-    def __init__(self, on_infinite, on_reset):
+    def __init__(self, on_reset):
         super().__init__()
         lay = self.layout_
         section_head(lay, "Путь к вершине", "Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса.")
@@ -232,14 +232,6 @@ class CareerPage(ScrollPage):
         lay.addSpacing(T.SP4)
         lay.addWidget(Divider())
         lay.addSpacing(T.SP3)
-        self.switch = Switch("Бесконечные деньги: всё в магазине бесплатно")
-        self.switch.toggled.connect(on_infinite)
-        lay.addWidget(self.switch)
-        sub = label("Ранги по-прежнему даются за заработанные ботами деньги.", tone="muted", size=9,
-                    wrap=True)
-        sub.setContentsMargins(46, 0, 0, 0)
-        lay.addWidget(sub)
-        lay.addSpacing(T.SP4)
         self.btn_reset = Button("Сбросить прогресс", "reset", "danger", height=32)
         self.btn_reset.clicked.connect(on_reset)
         row = QHBoxLayout()
@@ -268,11 +260,6 @@ class CareerPage(ScrollPage):
         for lbl, v in zip(self.stat_labels, values):
             if lbl.text() != v:
                 lbl.setText(v)
-        if self.switch.isChecked() != w.infinite_money:
-            self.switch.blockSignals(True)
-            self.switch.setChecked(w.infinite_money)
-            self.switch.blockSignals(False)
-            self.switch.update()
 
 
 # ------------------------------------------------------------------ справка
