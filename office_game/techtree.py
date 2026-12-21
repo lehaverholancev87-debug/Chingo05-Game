@@ -94,7 +94,7 @@ def node_state(world, key):
         out["state"] = "locked"
     elif key.startswith("desk_") and len(getattr(world, "desks", ())) >= len(C.DESK_SLOTS):
         out["state"] = "noroom"
-    elif getattr(world, "infinite_money", False) or world.money >= out["cost"]:
+    elif world.money >= out["cost"]:
         out["state"] = "affordable"
     else:
         out["state"] = "unaffordable"
@@ -215,7 +215,7 @@ class TechTree(tk.Frame):
             money = self.world.money
         self.states = states
         self._money = money
-        sig = (self._width, getattr(self.world, "infinite_money", False),
+        sig = (self._width,
                tuple((s["state"], s["level"], s["cost"]) for s in states.values()))
         if sig != self._sig:
             self._sig = sig
@@ -426,7 +426,7 @@ class TechTree(tk.Frame):
         cy = y + h - 19.5
         state = s["state"]
         if state == "affordable":
-            txt = "Бесплатно" if getattr(self.world, "infinite_money", False) else money_str(s["cost"])
+            txt = money_str(s["cost"])
             c.create_text(x + w / 2, cy, text=txt, font=PILL_FONT, fill=T.ON_ACCENT, tags=tag)
         elif state == "unaffordable":
             c.create_text(x + w / 2, cy, text=money_str(s["cost"]), font=PILL_FONT, fill=T.MUTED, tags=tag)
@@ -481,10 +481,7 @@ class TechTree(tk.Frame):
         elif state == "maxed":
             line, color = "Куплено полностью", T.GOOD
         elif state == "affordable":
-            if getattr(self.world, "infinite_money", False):
-                line = "Нажмите на карточку, чтобы получить бесплатно"
-            else:
-                line = f"Нажмите на карточку, чтобы купить за {money_str(s['cost'])}"
+            line = f"Нажмите на карточку, чтобы купить за {money_str(s['cost'])}"
             color = T.ACCENT
         else:
             short = s["cost"] - getattr(self, "_money", 0)

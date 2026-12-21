@@ -282,19 +282,15 @@ class FindDeskTest(unittest.TestCase):
         self.assertIsNone(w.find_desk(b1, "code"))
 
 
-class InfiniteMoneyTest(unittest.TestCase):
-    def test_buy_is_free_and_saved(self):
-        w = make_world(money=0)
-        ok, _, _ = w.buy("hire")
-        self.assertFalse(ok)
-        w.infinite_money = True
-        for _ in range(3):
-            ok, _, bot = w.buy("hire")
-            self.assertTrue(ok)
-        self.assertEqual(w.money, 0)
-        self.assertEqual(len(w.bots), 4)
-        w2 = World(w.to_save())
-        self.assertTrue(w2.infinite_money)
+class NoInfiniteMoneyTest(unittest.TestCase):
+    def test_old_save_flag_is_ignored(self):
+        """Режим бесконечных денег убран: флаг из старого сохранения не делает покупки бесплатными."""
+        save = make_world(money=0).to_save()
+        save["infinite_money"] = True
+        w = World(save)
+        self.assertFalse(hasattr(w, "infinite_money"))
+        self.assertFalse(w.buy("hire")[0])
+        self.assertNotIn("infinite_money", w.to_save())
 
 
 if __name__ == "__main__":

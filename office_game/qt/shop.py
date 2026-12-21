@@ -59,7 +59,7 @@ class TreeCanvas(QWidget):
         with w.lock:
             self.states = {u["key"]: TT.node_state(w, u["key"]) for u in C.UPGRADES}
             self.money = w.money
-        sig = (self._width, w.infinite_money,
+        sig = (self._width,
                tuple((s["state"], s["level"], s["cost"]) for s in self.states.values()))
         if sig != self._sig:
             self._sig = sig
@@ -182,7 +182,7 @@ class TreeCanvas(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(S.qc(T.ACCENT_HOVER if hover else T.ACCENT))
             p.drawRoundedRect(btn, T.RADIUS_S, T.RADIUS_S)
-            txt = "Бесплатно" if self.world.infinite_money else S.money_str(s["cost"])
+            txt = S.money_str(s["cost"])
             p.setFont(self.f_pill)
             p.setPen(S.qc(T.ON_ACCENT))
             p.drawText(btn, Qt.AlignCenter, txt)
@@ -321,8 +321,7 @@ class InfoCard(QWidget):
         elif state == "maxed":
             line, color = "Куплено полностью", T.GOOD
         elif state == "affordable":
-            line = ("Нажмите на карточку, чтобы получить бесплатно" if self.tree.world.infinite_money
-                    else f"Нажмите на карточку, чтобы купить за {S.money_str(s['cost'])}")
+            line = f"Нажмите на карточку, чтобы купить за {S.money_str(s['cost'])}"
             color = T.ACCENT
         else:
             short = s["cost"] - self.tree.money

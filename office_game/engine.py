@@ -64,7 +64,6 @@ class World:
         self.log = log or (lambda *a, **k: None)
         self.tick = 0
         self.money = C.START_MONEY
-        self.infinite_money = False      # режим песочницы: покупки бесплатные
         self.total_earned = 0
         self.delivered = 0
         self.fast_delivered = 0
@@ -81,7 +80,6 @@ class World:
 
         if save:
             self.money = save.get("money", self.money)
-            self.infinite_money = bool(save.get("infinite_money", False))
             self.total_earned = save.get("total_earned", 0)
             self.delivered = save.get("delivered", 0)
             self.fast_delivered = save.get("fast_delivered", 0)
@@ -107,7 +105,6 @@ class World:
         with self.lock:
             return {
                 "money": self.money,
-                "infinite_money": self.infinite_money,
                 "total_earned": self.total_earned,
                 "delivered": self.delivered,
                 "fast_delivered": self.fast_delivered,
@@ -462,10 +459,9 @@ class World:
             if key.startswith("desk_") and len(self.desks) >= len(C.DESK_SLOTS):
                 return False, "В офисе нет места для столов", None
             cost = C.upgrade_cost(key, lvl)
-            if not self.infinite_money:
-                if self.money < cost:
-                    return False, f"Не хватает денег: нужно ${cost}", None
-                self.money -= cost
+            if self.money < cost:
+                return False, f"Не хватает денег: нужно ${cost}", None
+            self.money -= cost
             self.levels[key] += 1
             new_bot = None
             if key == "hire":

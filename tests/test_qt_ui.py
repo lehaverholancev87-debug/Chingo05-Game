@@ -293,13 +293,11 @@ class QtUiTest(unittest.TestCase):
         self.assertGreater(a.world.tick, t0)
         a.stop_code()
 
-    def test_infinite_money_toggle(self):
+    def test_no_infinite_money_switch(self):
         a = self.app
         a.panels["career"].show()
-        a.career.switch.setChecked(True)
-        self.assertTrue(a.world.infinite_money)
-        a.career.switch.setChecked(False)
-        self.assertFalse(a.world.infinite_money)
+        self.assertFalse(hasattr(a.career, "switch"))
+        self.assertFalse(hasattr(a, "toggle_infinite_money"))
 
     def test_reset_progress(self):
         a = self.app
