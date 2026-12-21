@@ -8,6 +8,7 @@ import keyword
 import math
 import os
 import queue
+import shutil
 import sys
 import time
 
@@ -26,9 +27,11 @@ from . import icons
 from . import style as S
 from . import theme as T
 from .editor import CodeEditor
+from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
 from .pages import CareerPage, Console, DebugBar, HelpPage, QuestsPage
 from .panel import GAP, Panel
+from .settings import Settings, default_path as default_settings_path
 from .shop import build_shop
 from .widgets import Button, Divider, IconLabel, NavTab, StatusPill, label
 
@@ -61,6 +64,7 @@ CODE_W = 580
 OUTPUT_H = 210
 DEFAULT_SIZE = (1360, 860)
 FRAME_MS = 16
+BACKUP_NAME = "save.backup.json"
 
 
 # ------------------------------------------------------------------ окна кода
@@ -216,8 +220,14 @@ class TopBar(QWidget):
         super().__init__(app)
         self.setFixedHeight(TOPBAR_H)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(T.SP5, 0, T.SP5, 1)
+        lay.setContentsMargins(T.SP3, 0, T.SP5, 1)
         lay.setSpacing(T.SP1)
+        self.btn_menu = Button("Меню", "menu", "ghost", height=34, tip="Главное меню: сохранить, настройки (Esc)")
+        self.btn_menu.clicked.connect(app.open_menu)
+        lay.addWidget(self.btn_menu)
+        lay.addSpacing(T.SP2)
+        lay.addWidget(Divider(vertical=True, length=24))
+        lay.addSpacing(T.SP3)
         mark = QWidget()
         mark.setFixedSize(30, 30)
         mark.paintEvent = lambda e, m=mark: self._paint_mark(m)
@@ -268,9 +278,16 @@ class TopBar(QWidget):
 
 # ------------------------------------------------------------------ приложение
 class App(QWidget):
-    def __init__(self, save_path=None):
+    def __init__(self, save_path=None, settings_path=None, menu=False):
+        """menu=True: сначала главное меню (так запускает run()); иначе сразу игра."""
         super().__init__()
         self.save_path = save_path or SAVE_PATH
+        self.settings = Settings(settings_path or default_settings_path(self.save_path))
+        self.ui_scale_applied = self.settings["ui_scale"]   # масштаб, с которым запущен Qt
+        self.animations = self.settings["animations"]
+        self.in_menu = menu
+        self._played = not menu          # игрок заходил в игру: только тогда сохраняем при выходе
+        self._menu_paused_runner = False
         self.logq = queue.Queue()
         self.consoles = []
         save = self._load_save() or {}
@@ -290,6 +307,7 @@ class App(QWidget):
         self.frame_no = 0
         self._closing = False
         self._ready = False
+        self._frame_base = FRAME_MS
         self._frame_ms = FRAME_MS
         self._fps_count = 0
         self._fps_t = time.perf_counter()
@@ -335,12 +353,14 @@ class App(QWidget):
         hp.body_layout.setContentsMargins(0, 0, 0, 12)
         hp.on_show = self._help_on_show
 
+        self._shortcuts = []
         for seq, fn in (("Ctrl+S", self.save_cmd), ("Ctrl+N", self.new_script),
                         ("F6", lambda: (self.debugger.toggle(), self.refresh_debug())),
                         ("F10", lambda: (self.debugger.step(), self.refresh_debug()))):
             sc = QShortcut(QKeySequence(seq), self)
             sc.setContext(Qt.WindowShortcut)
             sc.activated.connect(fn)
+            self._shortcuts.append(sc)
 
         self.log("Добро пожаловать в Бот-Офис!", "rank")
         self.log("«Запустить» в заголовке окна кода запускает его код, квадрат рядом останавливает. "
@@ -360,6 +380,8 @@ class App(QWidget):
         self.timer.timeout.connect(self.loop)
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self.autosave)
+        self.apply_settings()
+        self.menu = MenuScreen(self)
 
     # ------------------------------------------------------------ запуск
     def showEvent(self, e):
@@ -376,10 +398,175 @@ class App(QWidget):
         Panel.animate = anim
         self.desk.relayout()
         self.refresh_all()
+        if self.in_menu:
+            self._set_shortcuts(False)
+            self.menu.open(from_game=False)
+            return
         self.setFocus()
+        self._start_loop()
+
+    def _start_loop(self):
         self.last_time = time.perf_counter()
         self.timer.start(self._frame_ms)
-        self.autosave_timer.start(20_000)
+        self.autosave_timer.start()
+
+    def _set_shortcuts(self, on):
+        for sc in self._shortcuts:
+            sc.setEnabled(on)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        menu = getattr(self, "menu", None)
+        if menu is not None and menu.isVisible():
+            menu.setGeometry(self.rect())
+
+    # ------------------------------------------------------------ меню
+    def open_menu(self):
+        """Из игры в меню. Игра сохраняется и замирает: игровой цикл (а с ним и тики мира)
+        останавливается, а запущенная программа ставится на паузу отладчика — потоки ботов
+        ждут на границе строки, ботов посреди команды держит нетикающий мир. «Продолжить»
+        снимает только ту паузу, которую поставило меню."""
+        if self.in_menu or self._closing:
+            return
+        self.in_menu = True
+        try:
+            self.save()
+        except OSError as e:
+            self.log(f"Не удалось сохранить: {e}", "error")
+        r = self.runner
+        self._menu_paused_runner = r.running and not r.paused
+        if self._menu_paused_runner:
+            r.pause()
+        self.timer.stop()
+        self.autosave_timer.stop()
+        self._set_shortcuts(False)
+        self.desk.clear_hover()
+        self.menu.open(from_game=True)
+
+    def resume_game(self):
+        """«Продолжить»: вернуться в игру ровно туда, где она была."""
+        if not self.in_menu or self._closing:
+            return
+        self.in_menu = False
+        self._played = True
+        if self._menu_paused_runner:
+            self._menu_paused_runner = False
+            self.runner.resume()
+        self._set_shortcuts(True)
+        self.menu.close_menu()
+        self.setFocus()
+        self.refresh_all()
+        self._start_loop()
+
+    def save_info(self):
+        """Подпись под «Продолжить»: ранг · баланс · когда сохранено. None — продолжать нечего."""
+        exists = os.path.exists(self.save_path)
+        if not exists and not self._played:
+            return None
+        w = self.world
+        with w.lock:
+            rank = C.RANKS[w.rank_index][1]
+            money = "∞" if w.infinite_money else S.money_str(w.money)
+        parts = [rank, money]
+        if exists:
+            try:
+                parts.append("сохранено " + saved_when(os.path.getmtime(self.save_path)))
+            except OSError:
+                pass
+        return "  ·  ".join(parts)
+
+    def new_game(self):
+        """Новая игра: прежнее сохранение копируется в save.backup.json, мир, код и окна — с нуля."""
+        exists = os.path.exists(self.save_path)
+        if exists or self._played:
+            if not self.ask("Новая игра", "Начать заново? Деньги, улучшения, ранг и код в окнах будут "
+                            f"сброшены. Копия прежней игры останется в файле {BACKUP_NAME}.",
+                            "Начать заново", danger=True):
+                return
+        if exists:
+            try:
+                shutil.copy2(self.save_path, os.path.join(os.path.dirname(os.path.abspath(self.save_path)),
+                                                          BACKUP_NAME))
+            except OSError as e:
+                self.log(f"Не удалось сделать копию сохранения: {e}", "error")
+                return
+        self._menu_paused_runner = False
+        self._reset_world()
+        for name, cw in list(self.scripts.items()):
+            if name == MAIN_SCRIPT:
+                continue
+            del self.scripts[name]
+            del self.panels[cw.name]
+            cw.destroy_panel()
+        self.active_code = None
+        self.active_panel = None
+        self.running_script = None
+        self.editor.set(DEFAULT_CODE)
+        self.editor.clear_error()
+        self.help_seen = set()
+        self.help_selected = None
+        self.clear_consoles()
+        anim = Panel.animate
+        Panel.animate = False
+        for p in self.panels.values():
+            if p.visible:
+                p.hide()
+            p.placed = False
+        for name in ("output", "code"):
+            self.panels[name].show(focus=False)
+        Panel.animate = anim
+        self.desk.fit_view()
+        self.log("Новая игра. Начинаем с гаража!", "rank")
+        try:
+            self.save()
+        except OSError as e:
+            self.log(f"Не удалось сохранить: {e}", "error")
+        self.refresh_all()
+        self.resume_game()
+
+    def quit_game(self):
+        self.close()
+
+    def restart_app(self):
+        """Сохранить игру и запустить игру заново (масштаб интерфейса меняется только так)."""
+        from PySide6.QtCore import QProcess
+        self.shutdown()
+        args = [os.path.abspath(sys.argv[0])] + sys.argv[1:] if sys.argv and sys.argv[0] else []
+        QProcess.startDetached(sys.executable, args)
+        QApplication.instance().quit()
+
+    # ------------------------------------------------------------ настройки
+    def change_setting(self, key, value):
+        if self.settings.set(key, value):
+            self.apply_settings(key)
+
+    def reset_settings(self):
+        for key in self.settings.reset():
+            self.apply_settings(key)
+
+    def apply_settings(self, key=None):
+        """Применить настройку key (или все). Экран переключается только по ключу (при запуске
+        режим окна выбирает run()), масштаб интерфейса — после перезапуска."""
+        st = self.settings
+        keys = [key] if key else ["fps", "autosave", "editor_font", "animations"]
+        for k in keys:
+            if k == "fps":
+                self._frame_base = 33 if st["fps"] == 30 else FRAME_MS
+                self._frame_ms = self._frame_base
+                self.timer.setInterval(self._frame_ms)
+            elif k == "autosave":
+                self.autosave_timer.setInterval(st["autosave"] * 1000)
+            elif k == "editor_font":
+                for cw in self.scripts.values():
+                    cw.editor.set_font_size(st["editor_font"])
+            elif k == "animations":
+                self.animations = st["animations"]
+            elif k == "fullscreen" and self.isVisible():
+                if st["fullscreen"]:
+                    self.showFullScreen()
+                else:
+                    self.showNormal()
+                    self.showMaximized()
 
     @property
     def editor(self):
@@ -446,6 +633,8 @@ class App(QWidget):
         self.autosave_timer.stop()
         QApplication.instance().removeEventFilter(self)
         self.runner.stop(quiet=True)
+        if not self._played:
+            return                       # из меню в игру не заходили: сохранение не трогаем
         try:
             self.save()
         except OSError:
@@ -458,6 +647,12 @@ class App(QWidget):
         if not self.ask("Сброс прогресса", "Начать игру заново? Деньги, улучшения и ранг пропадут. "
                         "Ваш код останется.", "Сбросить", danger=True):
             return
+        self._reset_world()
+        self.save()
+        self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
+        self.refresh_all()
+
+    def _reset_world(self):
         self.runner.stop(quiet=True)
         self.world = World(None, log=self.log)
         self.runner = ScriptRunner(self.world, self.log)
@@ -465,9 +660,6 @@ class App(QWidget):
         self.debugger.selected_bot = None
         self.tree.set_world(self.world)
         self._quests_seen = None
-        self.save()
-        self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
-        self.refresh_all()
 
     # ------------------------------------------------------------------ лог
     def log(self, text, kind="info", line=None, script=None):
@@ -624,12 +816,16 @@ class App(QWidget):
 
     def handle_key(self, key, text="", vk=0, mods=Qt.NoModifier):
         """Горячие клавиши окна. Сюда доходят только клавиши, которые не забрал редактор."""
+        if self.in_menu:
+            return False
         if key == Qt.Key_Escape:
             p = self.panel_of(QApplication.focusWidget())
             if p is not None and p.visible:
                 p.hide()
-            else:
+            elif any(p.visible for p in self.panels.values()):
                 self.close_all()
+            else:
+                self.open_menu()            # ничего не открыто: Esc — в главное меню
             return True
         if mods & (Qt.ControlModifier | Qt.AltModifier):
             return False
@@ -655,6 +851,8 @@ class App(QWidget):
     # ------------------------------------------------------------ окна кода
     def _add_script(self, name, code):
         cw = CodeWindow(self, name, code)
+        if hasattr(self, "settings"):
+            cw.editor.set_font_size(self.settings["editor_font"])
         self.scripts[name] = cw
         self.panels[cw.name] = cw
         return cw
@@ -924,7 +1122,7 @@ class App(QWidget):
             times = self.desk.paint_times[-30:]
             if times:
                 avg = sum(times) / len(times)
-                want = 33 if avg > 10 else FRAME_MS
+                want = 33 if avg > 10 else self._frame_base
                 if want != self._frame_ms:
                     self._frame_ms = want
                     self.timer.setInterval(want)
@@ -966,7 +1164,14 @@ def setup_qapp(argv=None):
 
 
 def run(argv=None):
+    settings = Settings(default_settings_path(SAVE_PATH))
+    scale = settings["ui_scale"]
+    if scale != 100 and QApplication.instance() is None:
+        os.environ["QT_SCALE_FACTOR"] = f"{scale / 100:g}"     # масштаб интерфейса — до создания Qt
     qapp = setup_qapp(argv)
-    win = App()
-    win.showMaximized()
+    win = App(menu=True)
+    if win.settings["fullscreen"]:
+        win.showFullScreen()
+    else:
+        win.showMaximized()
     return qapp.exec()

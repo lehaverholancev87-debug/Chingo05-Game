@@ -1,0 +1,89 @@
+"""Настройки Qt-версии: файл settings.json рядом с save.json, отдельно от сохранения игры.
+
+Без Qt: только чтение, проверка и запись значений. Применяет их app.App.apply_settings."""
+
+import json
+import os
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# ключ: (значение по умолчанию, допустимые значения или (min, max) для целых)
+SPEC = {
+    "fullscreen": (False, (False, True)),
+    "ui_scale": (100, (90, 100, 110, 125)),
+    "editor_font": (11, range(10, 19)),
+    "fps": (60, (30, 60)),
+    "autosave": (20, (10, 20, 60)),
+    "animations": (True, (False, True)),
+}
+DEFAULTS = {k: v for k, (v, _) in SPEC.items()}
+
+
+def default_path(save_path=None):
+    """BOTOFFICE_SETTINGS, иначе settings.json рядом с сохранением (по умолчанию — в корне игры)."""
+    env = os.environ.get("BOTOFFICE_SETTINGS")
+    if env:
+        return env
+    base = os.path.dirname(os.path.abspath(save_path)) if save_path else ROOT_DIR
+    return os.path.join(base, "settings.json")
+
+
+def valid(key, value):
+    if key not in SPEC:
+        return False
+    allowed = SPEC[key][1]
+    if isinstance(SPEC[key][0], bool):
+        return isinstance(value, bool)
+    return isinstance(value, int) and not isinstance(value, bool) and value in allowed
+
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+        self.values = dict(DEFAULTS)
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        self.values = dict(DEFAULTS)
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if valid(k, v):
+                    self.values[k] = v
+        return self
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.values, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.path)
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def set(self, key, value):
+        """Поменять значение и записать файл. True, если значение изменилось."""
+        if not valid(key, value):
+            raise ValueError(f"{key}={value!r}")
+        if self.values[key] == value:
+            return False
+        self.values[key] = value
+        try:
+            self.save()
+        except OSError:
+            pass
+        return True
+
+    def reset(self):
+        """Вернуть значения по умолчанию. Возвращает ключи, которые поменялись."""
+        changed = [k for k, v in DEFAULTS.items() if self.values[k] != v]
+        self.values = dict(DEFAULTS)
+        try:
+            self.save()
+        except OSError:
+            pass
+        return changed

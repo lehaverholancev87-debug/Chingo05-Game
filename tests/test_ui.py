@@ -336,6 +336,7 @@ class UiTest(unittest.TestCase):
         a.acc = C.TICK_MS * 3
         self._one_loop()
         self.assertEqual(a.world.tick, tick)
+        a._refresh_top()             # верхняя панель обновляется раз в 3 кадра: обновим явно
         self.assertIn("Пауза", a.state_pill.text)
         a.debugger.resume()
         a.acc = C.TICK_MS * 3

@@ -432,12 +432,6 @@ class OfficeRenderer:
         p.setBrush(Qt.NoBrush)
         p.setPen(pen(darken(rim, 0.3), 1, 0.6))
         p.drawRoundedRect(inner, ROOM_R - RIM + 2, ROOM_R - RIM + 2)
-        # номера строк слева, на холсте
-        f = font(10)
-        p.setFont(f)
-        p.setPen(qc(T.MUTED))
-        for j in range(C.GRID_H):
-            p.drawText(QRectF(0, cy(j), OX - RIM - 2, CELL), Qt.AlignCenter, str(j))
 
     # --- пол ---
     def _floor(self, p, th, rnd):
@@ -904,10 +898,7 @@ class OfficeRenderer:
         p.fillRect(QRectF(OX, y0, FLOOR_W, 2), qc(th["accent"]))
         p.fillRect(QRectF(OX, y0 + 2, FLOOR_W, 1), qc("#ffffff", 0.35))
         p.fillRect(QRectF(OX, y0 + STRIP - 1, FLOOR_W, 1), shade(0.25))
-        p.setFont(font(10))
-        p.setPen(qc(mix(s, INK, 0.62)))
-        for i in range(C.GRID_W):
-            p.drawText(QRectF(cx(i), y0 + 2, CELL, STRIP - 2), Qt.AlignCenter, str(i))
+        # номеров столбцов здесь больше нет: клетку под мышью показывает подсказка в интерфейсе
 
     def _slots(self, p, empty):
         for (x, y) in empty:
@@ -953,17 +944,6 @@ class OfficeRenderer:
         # уголки-скобки для чёткости
         p.setPen(pen("#ffffff", 1.2, 0.8))
         p.drawRoundedRect(r.adjusted(2.5, 2.5, -2.5, -2.5), 7, 7)
-        # подсветка номера столбца и строки
-        f = font(10, QFont.Bold)
-        p.setFont(f)
-        col = QRectF(cx(hx) + CELL / 2 - 11, WALL_Y1 + 3.5, 22, 15)
-        rrect(p, col.x(), col.y(), col.width(), col.height(), 7.5, qc(T.ACCENT))
-        p.setPen(qc(T.ON_ACCENT))
-        p.drawText(col, Qt.AlignCenter, str(hx))
-        row = QRectF((OX - RIM - 2) / 2 - 10, cy(hy) + CELL / 2 - 7.5, 20, 15)
-        rrect(p, row.x(), row.y(), row.width(), row.height(), 7.5, qc(T.ACCENT))
-        p.setPen(qc(T.ON_ACCENT))
-        p.drawText(row, Qt.AlignCenter, str(hy))
 
     # --- подписи («пилюли») ---
     def _pill(self, p, x, y, text, fg, bg=PILL_BG, border=PILL_BORDER, dot=None, px=10, align="c"):

@@ -1,0 +1,309 @@
+"""Тесты главного меню и настроек Qt-версии. Без экрана: QT_QPA_PLATFORM=offscreen.
+Сохранение и настройки — во временной папке."""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+    os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    HAS_QT = True
+except ImportError:
+    HAS_QT = False
+
+
+def pump(ms=0):
+    end = time.perf_counter() + ms / 1000
+    while True:
+        QApplication.processEvents()
+        if time.perf_counter() >= end:
+            break
+        time.sleep(0.005)
+
+
+@unittest.skipUnless(HAS_QT, "нет PySide6")
+class QtMenuTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from office_game.qt import app as A
+        from office_game.qt.menu import MenuScreen
+        from office_game.qt.panel import Panel
+        cls.A = A
+        cls.qapp = A.setup_qapp([])
+        Panel.animate = False
+        MenuScreen.animate = False
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "save.json")
+        self.spath = os.path.join(self.tmp.name, "settings.json")
+        self.app = None
+
+    def tearDown(self):
+        if self.app is not None:
+            self.close_app()
+        self.tmp.cleanup()
+
+    def close_app(self):
+        self.app.shutdown()
+        self.app.close()
+        self.app.deleteLater()
+        pump()
+        self.app = None
+
+    def write_save(self, data):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+
+    def make(self, menu=True):
+        app = self.A.App(save_path=self.path, settings_path=self.spath, menu=menu)
+        app.ask = lambda *a, **k: True
+        app.resize(1400, 900)
+        app.show()
+        pump(60)
+        self.app = app
+        return app
+
+    def key(self, w, k):
+        from PySide6.QtTest import QTest
+        QTest.keyClick(w, k)
+        pump(10)
+
+    # ------------------------------------------------------------ меню при запуске
+    def test_menu_shows_first(self):
+        self.write_save({"money": 123})
+        a = self.make()
+        self.assertTrue(a.in_menu)
+        self.assertTrue(a.menu.isVisible())
+        self.assertFalse(a.timer.isActive())
+        self.assertFalse(a.autosave_timer.isActive())
+        m = a.menu.main
+        self.assertTrue(m.cont_box.isVisibleTo(m))
+        self.assertIn("$123", m.caption.text())
+        self.assertIn("сохранено", m.caption.text())
+        self.assertIs(m.current, m.b_continue)
+        m.b_continue.click()
+        pump(10)
+        self.assertFalse(a.in_menu)
+        self.assertFalse(a.menu.isVisible())
+        self.assertTrue(a.timer.isActive())
+        self.assertEqual(a.world.money, 123)
+
+    def test_continue_hidden_without_save(self):
+        a = self.make()
+        m = a.menu.main
+        self.assertFalse(m.cont_box.isVisibleTo(m))
+        self.assertIs(m.current, m.b_new)
+        self.assertEqual([b.text() for b in m.visible_buttons()], ["Новая игра", "Настройки", "Выход"])
+        # выход из меню без игры не создаёт сохранение
+        self.close_app()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_keyboard_navigation(self):
+        a = self.make()
+        m = a.menu.main
+        self.key(a.menu, Qt.Key_Down)
+        self.assertIs(m.current, m.b_settings)
+        self.key(a.menu, Qt.Key_Return)
+        self.assertEqual(a.menu.page, "settings")
+        self.key(QApplication.focusWidget() or a.menu, Qt.Key_Escape)
+        self.assertEqual(a.menu.page, "main")
+        self.assertIs(m.current, m.b_settings)
+        self.key(a.menu, Qt.Key_Up)
+        self.key(a.menu, Qt.Key_Up)              # по кругу: с первой на последнюю
+        self.assertIs(m.current, m.b_exit)
+        self.key(a.menu, Qt.Key_Down)
+        self.assertIs(m.current, m.b_new)
+        self.key(a.menu, Qt.Key_Return)          # без сохранения — сразу в игру
+        self.assertFalse(a.in_menu)
+
+    def test_new_game_backs_up_and_resets(self):
+        self.write_save({"money": 5000, "total_earned": 9000, "code": "print(1)",
+                         "scripts": [["main", "print(1)"], ["код2", "x = 2"]]})
+        a = self.make()
+        self.assertEqual(a.world.money, 5000)
+        asked = []
+        a.ask = lambda *args, **kw: asked.append(args) or True
+        a.menu.main.b_new.click()
+        pump(10)
+        self.assertEqual(len(asked), 1)
+        backup = os.path.join(self.tmp.name, "save.backup.json")
+        with open(backup, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["money"], 5000)
+        self.assertFalse(a.in_menu)
+        from office_game import config as C
+        from office_game.docs import DEFAULT_CODE
+        self.assertEqual(a.world.money, C.START_MONEY)
+        self.assertEqual(list(a.scripts), ["main"])
+        self.assertEqual(a.editor.get(), DEFAULT_CODE)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["money"], C.START_MONEY)
+
+    def test_new_game_cancel_keeps_everything(self):
+        self.write_save({"money": 5000})
+        a = self.make()
+        a.ask = lambda *args, **kw: False
+        a.menu.main.b_new.click()
+        pump(10)
+        self.assertTrue(a.in_menu)
+        self.assertEqual(a.world.money, 5000)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "save.backup.json")))
+
+    # ------------------------------------------------------------ настройки
+    def test_settings_persist_and_reload(self):
+        a = self.make()
+        a.menu.main.b_settings.click()
+        pump(10)
+        card = a.menu.settings_card
+        self.assertTrue(card.isVisibleTo(a.menu))
+        card.ctrls["fps"].set_value(30, emit=True)
+        card.ctrls["autosave"].set_value(60, emit=True)
+        card.ctrls["editor_font"].set_value(15, emit=True)
+        card.ctrls["animations"].setChecked(False)
+        card.ctrls["ui_scale"].set_value(125, emit=True)
+        self.assertTrue(card.b_restart.isVisibleTo(card))     # масштаб — после перезапуска
+        with open(self.spath, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual((data["fps"], data["autosave"], data["editor_font"], data["animations"],
+                          data["ui_scale"]), (30, 60, 15, False, 125))
+        self.assertFalse(os.path.exists(self.path))          # настройки отдельно от сохранения
+        self.close_app()
+        a = self.make()
+        self.assertEqual(a.settings["fps"], 30)
+        self.assertEqual(a.ui_scale_applied, 125)
+        self.assertFalse(a.animations)
+        self.assertAlmostEqual(a.editor.font().pointSizeF(), 15)
+        a.menu.show_settings()
+        self.assertEqual(a.menu.settings_card.ctrls["autosave"].value, 60)
+        a.menu.settings_card.b_reset.click()
+        self.assertEqual(a.settings["fps"], 60)
+        self.assertEqual(a.menu.settings_card.ctrls["autosave"].value, 20)
+        self.assertTrue(a.animations)
+
+    def test_bad_settings_file_falls_back_to_defaults(self):
+        with open(self.spath, "w", encoding="utf-8") as f:
+            json.dump({"fps": 144, "autosave": "x", "editor_font": 12, "zzz": 1}, f)
+        a = self.make()
+        self.assertEqual(a.settings["fps"], 60)
+        self.assertEqual(a.settings["autosave"], 20)
+        self.assertEqual(a.settings["editor_font"], 12)
+
+    def test_fps_and_autosave_take_effect(self):
+        a = self.make(menu=False)
+        self.assertEqual(a.timer.interval(), 16)
+        self.assertEqual(a.autosave_timer.interval(), 20_000)
+        a.change_setting("fps", 30)
+        a.change_setting("autosave", 10)
+        self.assertEqual(a.timer.interval(), 33)
+        self.assertTrue(a.timer.isActive())
+        self.assertEqual(a.autosave_timer.interval(), 10_000)
+        self.assertTrue(a.autosave_timer.isActive())
+        a.change_setting("editor_font", 14)
+        self.assertAlmostEqual(a.editor.font().pointSizeF(), 14)
+        cw = a.new_script()
+        self.assertAlmostEqual(cw.editor.font().pointSizeF(), 14)
+
+    def test_animations_setting_disables_panel_animation(self):
+        from office_game.qt.panel import Panel
+        a = self.make(menu=False)
+        a.change_setting("animations", False)
+        Panel.animate = True
+        try:
+            p = a.panels["career"]
+            p.show(focus=False)
+            self.assertTrue(p.opaque)           # без анимации окно сразу на месте
+        finally:
+            Panel.animate = False
+
+    # ------------------------------------------------------------ из игры в меню
+    def test_escape_opens_menu_and_continue_resumes(self):
+        a = self.make(menu=False)
+        a.panels["shop"].show()
+        a.world.money = 777
+        a.setFocus()
+        a.handle_key(Qt.Key_Escape)              # сначала Esc закрывает окна
+        self.assertFalse(a.in_menu)
+        self.assertFalse(any(p.visible for p in a.panels.values()))
+        a.panels["code"].show(focus=False)
+        a.close_all()
+        a.setFocus()
+        a.handle_key(Qt.Key_Escape)              # открытых окон нет: Esc — меню
+        self.assertTrue(a.in_menu)
+        self.assertTrue(a.menu.isVisible())
+        self.assertTrue(a.menu.from_game)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["money"], 777)     # меню сохраняет игру
+        # горячие клавиши игры не работают под меню
+        self.assertFalse(a.handle_key(0, "m", 77))
+        self.assertFalse(a.panels["shop"].visible)
+        self.key(a.menu, Qt.Key_Escape)          # Esc в меню из игры — назад в игру
+        self.assertFalse(a.in_menu)
+        self.assertEqual(a.world.money, 777)
+        self.assertTrue(a.timer.isActive())
+
+    def test_menu_button_in_topbar(self):
+        a = self.make(menu=False)
+        a.topbar.btn_menu.click()
+        self.assertTrue(a.in_menu)
+        a.menu.main.b_continue.click()
+        self.assertFalse(a.in_menu)
+
+    def test_world_does_not_tick_in_menu_and_program_pauses(self):
+        a = self.make(menu=False)
+        a.close_all()
+        a.editor.set("while True:\n    bot.move('right')\n    bot.move('left')\n")
+        a.run_code()
+        self.assertTrue(a.runner.running)
+        pump(200)
+        a.open_menu()
+        self.assertTrue(a.runner.paused)
+        self.assertTrue(a.runner.running)               # программа не остановлена
+        tick = a.world.tick
+        pump(400)
+        self.assertEqual(a.world.tick, tick)
+        a.resume_game()
+        self.assertFalse(a.runner.paused)
+        self.assertTrue(a.runner.running)
+        pump(300)
+        self.assertGreater(a.world.tick, tick)
+
+    def test_user_pause_survives_menu(self):
+        a = self.make(menu=False)
+        a.editor.set("while True:\n    bot.wait(0.1)\n")
+        a.run_code()
+        a.debugger.pause()
+        a.open_menu()
+        a.resume_game()
+        self.assertTrue(a.runner.paused)          # пауза игрока остаётся, меню её не снимает
+        a.debugger.resume()
+
+    def test_background_renders(self):
+        self.write_save({"money": 10})
+        a = self.make()
+        a.menu.refresh_bg()
+        self.assertIsNotNone(a.menu._bg)
+        self.assertGreater(a.menu._bg.width(), a.menu.width())
+        img = a.grab()
+        self.assertFalse(img.isNull())
+
+
+@unittest.skipUnless(HAS_QT, "нет PySide6")
+class SavedWhenTest(unittest.TestCase):
+    def test_format(self):
+        from office_game.qt.menu import saved_when
+        now = time.mktime((2026, 12, 22, 15, 0, 0, 0, 0, -1))
+        self.assertEqual(saved_when(now - 600, now), "сегодня в 14:50")
+        self.assertTrue(saved_when(now - 86400, now).startswith("вчера в"))
+        self.assertTrue(saved_when(now - 86400 * 5, now).startswith("17 декабря"))
+
+
+if __name__ == "__main__":
+    unittest.main()
