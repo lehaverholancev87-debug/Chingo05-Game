@@ -1,0 +1,553 @@
+"""Рабочий стол: офис на всё окно с камерой (сдвиг и масштаб), а поверх него сводка,
+подсказка о клетке под мышью и кнопки масштаба.
+
+Офис рисует OfficeRenderer из office.py (векторно, через QPainter; баннер нового ранга
+и всплывающие суммы тоже рисует он)."""
+
+import math
+import time
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QBrush, QFontMetrics, QPainter, QPen, QPixmap, QRegion, QTransform
+from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+from .. import config as C
+from . import style as S
+from . import theme as T
+from .widgets import Button
+
+ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
+ZOOM_STEP = 1.15
+DRAG_SLOP = 4
+GAP = T.SP4
+DOT_STEP = 24
+
+
+def make_renderer():
+    from . import office as O
+    r = O.OfficeRenderer()
+    # комната с номерами строк слева: её «Вписать» ставит в свободное место
+    room = (4.0, float(O.TOP), float(O.OX + O.FLOOR_W + O.RIM), float(O.OY + O.FLOOR_H + O.RIM))
+    return r, room
+
+
+# ------------------------------------------------------------- плашки над офисом
+class Floating(QWidget):
+    """Скруглённая плашка с мягкой тенью. Поле тени прозрачно для мыши."""
+
+    PAD = 18            # поле под тень
+
+    def __init__(self, desk, w, h, radius=T.RADIUS_L):
+        super().__init__(desk)
+        self.desk = desk
+        self.cw, self.ch = w, h
+        self.radius = radius
+        self.resize(w + 2 * self.PAD, h + 2 * self.PAD)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.setMouseTracking(True)
+
+    def card(self):
+        return QRect(self.PAD, self.PAD, self.cw, self.ch)
+
+    def place(self, x, y):
+        """x, y — левый верхний угол карточки на столе."""
+        self.move(int(x) - self.PAD, int(y) - self.PAD)
+
+    def card_pos(self):
+        return self.x() + self.PAD, self.y() + self.PAD
+
+    def paint_card(self, p, fill=T.SURFACE, border=T.BORDER):
+        S.shadows()[2].paint(p, self.card())
+        r = QRectF(self.card()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(S.qc(border), 1))
+        p.setBrush(S.qc(fill))
+        p.drawRoundedRect(r, self.radius, self.radius)
+        return r
+
+    def _outside(self, e):
+        return not self.card().contains(e.position().toPoint())
+
+    def mousePressEvent(self, e):
+        e.setAccepted(not self._outside(e))
+
+    def mouseMoveEvent(self, e):
+        if self._outside(e):
+            e.ignore()
+        else:
+            self.desk.clear_hover()
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        e.setAccepted(not self._outside(e))
+
+    def wheelEvent(self, e):
+        e.setAccepted(not self._outside(e))
+
+
+class StatsCard(Floating):
+    """Сводка: баланс, доход в минуту, входящие и ранг с полосой до следующего."""
+
+    W, H = 660, 58
+    COLS = (("money", 20, 140), ("income", 180, 100), ("inbox", 300, 86), ("rank", 410, 232))
+
+    def __init__(self, desk):
+        super().__init__(desk, self.W, self.H)
+        self.v = {"money": "", "income": "", "inbox": "", "inbox_warn": False, "rank": "",
+                  "bonus": "", "next": "", "frac": 0.0}
+        self.f_cap = S.font(8.5)
+        self.f_money = S.semi(14)
+        self.f_val = S.semi(11.5)
+        self.f_rank = S.semi(10.5)
+        self.f_small = S.font(8.5)
+
+    def set_values(self, **kw):
+        changed = any(self.v.get(k) != v for k, v in kw.items())
+        if changed:
+            self.v.update(kw)
+            self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.paint_card(p)
+        ox, oy = r.x(), r.y()
+        cols = {k: (x, w) for k, x, w in self.COLS}
+
+        def cap(key, text):
+            p.setFont(self.f_cap)
+            p.setPen(S.qc(T.MUTED))
+            x, w = cols[key]
+            p.drawText(QRectF(ox + x, oy + 9, w, 16), Qt.AlignLeft | Qt.AlignVCenter, text)
+
+        def val(key, text, font, color):
+            p.setFont(font)
+            p.setPen(S.qc(color))
+            x, w = cols[key]
+            p.drawText(QRectF(ox + x, oy + 25, w, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
+
+        p.setPen(Qt.NoPen)
+        for key in ("income", "rank"):
+            x = ox + cols[key][0] - 18
+            p.fillRect(QRectF(x, oy + 14, 1, self.ch - 28), S.qc(T.BORDER_SOFT))
+        cap("money", "Баланс")
+        val("money", self.v["money"], self.f_money, T.MONEY)
+        cap("income", "В минуту")
+        val("income", self.v["income"], self.f_val, T.TEXT)
+        cap("inbox", "Входящие")
+        val("inbox", self.v["inbox"], self.f_val, T.WARN if self.v["inbox_warn"] else T.TEXT)
+        if self.v["inbox_warn"]:
+            fm = QFontMetrics(self.f_val)
+            x = ox + cols["inbox"][0] + fm.horizontalAdvance(self.v["inbox"]) + 7
+            p.setPen(Qt.NoPen)
+            p.setBrush(S.qc(T.WARN))
+            p.drawEllipse(QPointF(x, oy + 37), 3, 3)
+
+        rx, rw = cols["rank"]
+        cap("rank", "Ранг")
+        p.setFont(self.f_small)
+        p.setPen(S.qc(T.MUTED))
+        p.drawText(QRectF(ox + rx, oy + 9, rw, 16), Qt.AlignRight | Qt.AlignVCenter, self.v["next"])
+        p.setFont(self.f_rank)
+        p.setPen(S.qc(T.TEXT))
+        p.drawText(QRectF(ox + rx, oy + 23, rw, 20), Qt.AlignLeft | Qt.AlignVCenter, self.v["rank"])
+        p.setFont(self.f_small)
+        p.setPen(S.qc(T.GOOD))
+        p.drawText(QRectF(ox + rx, oy + 23, rw, 20), Qt.AlignRight | Qt.AlignVCenter, self.v["bonus"])
+        bar = QRectF(ox + rx, oy + 45, rw, 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.SURFACE_2))
+        p.drawRoundedRect(bar, 2, 2)
+        if self.v["frac"] > 0.01:
+            p.setBrush(S.qc(T.ACCENT))
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(4, rw * self.v["frac"]), 4), 2, 2)
+
+
+class HoverPill(Floating):
+    """Что за клетка под мышью."""
+
+    H = 32
+
+    def __init__(self, desk):
+        super().__init__(desk, 300, self.H, radius=self.H // 2)
+        self.text = ""
+        self.f = S.font(9)
+        self.hide()
+
+    def set_text(self, text):
+        if text != self.text:
+            self.text = text
+            fm = QFontMetrics(self.f)
+            self.cw = fm.horizontalAdvance(text) + 40
+            self.resize(self.cw + 2 * self.PAD, self.ch + 2 * self.PAD)
+            self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.paint_card(p, fill=T.HEADER)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.ACCENT))
+        p.drawEllipse(QPointF(r.x() + 16, r.center().y()), 3.5, 3.5)
+        p.setFont(self.f)
+        p.setPen(S.qc(T.TEXT))
+        p.drawText(r.adjusted(28, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text)
+
+    def mouseMoveEvent(self, e):
+        e.ignore()            # подсказка не мешает водить мышью по офису
+
+    def mousePressEvent(self, e):
+        e.ignore()
+
+
+class ZoomBar(Floating):
+    """Масштаб: «−», проценты, «+», «Вписать»."""
+
+    W, H = 232, 40
+
+    def __init__(self, desk):
+        super().__init__(desk, self.W, self.H, radius=T.RADIUS_M)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(self.PAD + 5, self.PAD + 5, self.PAD + 5, self.PAD + 5)
+        lay.setSpacing(2)
+        self.b_out = Button("", "minus", "ghost", tip="Отдалить (−)", height=30)
+        self.b_in = Button("", "plus", "ghost", tip="Приблизить (+)", height=30)
+        self.lbl = QWidget()
+        self.lbl.setFixedWidth(52)
+        self.lbl.paintEvent = self._paint_pct
+        self.pct = "100%"
+        self.b_fit = Button("Вписать", "fit", "ghost", tip="Вписать офис в окно (F или Home)", height=30)
+        lay.addWidget(self.b_out)
+        lay.addWidget(self.lbl)
+        lay.addWidget(self.b_in)
+        sep = QWidget()
+        sep.setFixedSize(9, 20)
+        sep.paintEvent = lambda e, s=sep: self._paint_sep(s)
+        lay.addWidget(sep)
+        lay.addWidget(self.b_fit)
+
+    def _paint_sep(self, w):
+        p = QPainter(w)
+        p.fillRect(QRect(4, 0, 1, w.height()), S.qc(T.BORDER_SOFT))
+
+    def _paint_pct(self, _e):
+        p = QPainter(self.lbl)
+        p.setFont(S.semi(9))
+        p.setPen(S.qc(T.MUTED))
+        p.drawText(self.lbl.rect(), Qt.AlignCenter, self.pct)
+
+    def set_zoom(self, z):
+        t = f"{round(z * 100)}%"
+        if t != self.pct:
+            self.pct = t
+            self.lbl.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        self.paint_card(p)
+
+
+# ------------------------------------------------------------- рабочий стол
+class OfficeView(QWidget):
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.renderer, self.room = make_renderer()
+        self.WW, self.WH = float(self.renderer.WORLD_W), float(self.renderer.WORLD_H)
+        self.cam_z, self.cam_cx, self.cam_cy, self.cam_fit = 1.0, self.WW / 2, self.WH / 2, True
+        self.hover_cell = None
+        self.mouse_xy = None
+        self._pan = None
+        self.frac = 1.0
+        self.t0 = time.perf_counter()
+        self.paint_ms = 0.0
+        self.paint_times = []
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        tile = QPixmap(DOT_STEP, DOT_STEP)
+        tile.fill(S.qc(T.CANVAS))
+        tp = QPainter(tile)
+        tp.setRenderHint(QPainter.Antialiasing)
+        tp.setPen(Qt.NoPen)
+        tp.setBrush(S.qc(T.CANVAS_DOT))
+        tp.drawEllipse(QPointF(DOT_STEP / 2, DOT_STEP / 2), 1.3, 1.3)
+        tp.end()
+        self._dots = QBrush(tile)
+
+        self.stats = StatsCard(self)
+        self.hover_pill = HoverPill(self)
+        self.zoombar = ZoomBar(self)
+        self.zoombar.b_out.clicked.connect(lambda: self.zoom_by(1 / ZOOM_STEP))
+        self.zoombar.b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
+        self.zoombar.b_fit.clicked.connect(self.fit_view)
+
+    # ------------------------------------------------------------ камера
+    def size_wh(self):
+        return max(1, self.width()), max(1, self.height())
+
+    def origin(self):
+        ww, wh = self.size_wh()
+        return ww / 2 - self.cam_cx * self.cam_z, wh / 2 - self.cam_cy * self.cam_z
+
+    def screen_to_world(self, sx, sy):
+        ox, oy = self.origin()
+        return (sx - ox) / self.cam_z, (sy - oy) / self.cam_z
+
+    def world_rect(self):
+        """Офис на экране (QRect), с запасом в пиксель на сглаживание."""
+        ox, oy = self.origin()
+        z = self.cam_z
+        return QRect(math.floor(ox) - 2, math.floor(oy) - 2, math.ceil(self.WW * z) + 5,
+                     math.ceil(self.WH * z) + 5)
+
+    def load_camera(self, cam):
+        if not isinstance(cam, dict):
+            return
+        try:
+            z, cx, cy = float(cam["zoom"]), float(cam["cx"]), float(cam["cy"])
+        except (KeyError, TypeError, ValueError):
+            return
+        if not all(math.isfinite(v) for v in (z, cx, cy)):
+            return
+        self.cam_z = max(ZOOM_MIN, min(ZOOM_MAX, z))
+        self.cam_cx = max(0.0, min(self.WW, cx))
+        self.cam_cy = max(0.0, min(self.WH, cy))
+        self.cam_fit = bool(cam.get("fit", False))
+
+    def camera_data(self):
+        return {"zoom": round(self.cam_z, 4), "cx": round(self.cam_cx, 1), "cy": round(self.cam_cy, 1),
+                "fit": self.cam_fit}
+
+    def edge_insets(self, band=None):
+        ww, _ = self.size_wh()
+        left = right = 0
+        for p in self.app.panels.values():
+            if not p.visible:
+                continue
+            if band and (p.y >= band[1] or p.y + p.h <= band[0]):
+                continue
+            if p.x <= 2 * GAP:
+                left = max(left, p.x + p.w)
+            elif p.x + p.w >= ww - 2 * GAP:
+                right = max(right, ww - p.x)
+        return left, right
+
+    def fit_insets(self):
+        ww, _ = self.size_wh()
+        left, right = self.edge_insets()
+        if ww - left - right < ww / 2:
+            return 0, 0
+        return left, right
+
+    def fit_top(self):
+        return GAP + StatsCard.H + T.SP3
+
+    def fit_bottom(self):
+        return GAP + ZoomBar.H + T.SP2
+
+    def fit_camera(self):
+        ww, wh = self.size_wh()
+        left, right = self.fit_insets()
+        rl, rt, rr, rb = self.room
+        top, bottom = self.fit_top(), self.fit_bottom()
+        avail_w = max(50, ww - left - right - 2 * GAP)
+        avail_h = max(50, wh - top - bottom)
+        z = min(avail_w / (rr - rl), avail_h / (rb - rt))
+        self.cam_z = max(ZOOM_MIN, min(ZOOM_MAX, z))
+        self.cam_cx = (rl + rr) / 2 - (left - right) / 2 / self.cam_z
+        self.cam_cy = (rt + rb) / 2 - (top - bottom) / 2 / self.cam_z
+        self._camera_changed()
+
+    def clamp_camera(self):
+        ww, wh = self.size_wh()
+        z = self.cam_z
+        keep = 120
+        rl, rt, rr, rb = self.room
+        lo_x, hi_x = rl + (keep - ww / 2) / z, rr - (keep - ww / 2) / z
+        lo_y, hi_y = rt + (keep - wh / 2) / z, rb - (keep - wh / 2) / z
+        self.cam_cx = max(min(lo_x, hi_x), min(max(lo_x, hi_x), self.cam_cx))
+        self.cam_cy = max(min(lo_y, hi_y), min(max(lo_y, hi_y), self.cam_cy))
+        self._camera_changed()
+
+    def _camera_changed(self):
+        self.zoombar.set_zoom(self.cam_z)
+        if self.mouse_xy:
+            self.pick_cell(*self.mouse_xy)
+        self.update()
+
+    def fit_view(self):
+        self.cam_fit = True
+        self.fit_camera()
+
+    def zoom_by(self, factor, at=None):
+        ww, wh = self.size_wh()
+        sx, sy = at if at else (ww / 2, wh / 2)
+        u, v = self.screen_to_world(sx, sy)
+        z = max(ZOOM_MIN, min(ZOOM_MAX, self.cam_z * factor))
+        if abs(z - self.cam_z) < 1e-6:
+            return
+        self.cam_z = z
+        self.cam_cx = u - (sx - ww / 2) / z
+        self.cam_cy = v - (sy - wh / 2) / z
+        self.cam_fit = False
+        self.clamp_camera()
+
+    def relayout(self):
+        """Окна открыли, закрыли или сдвинули: переставить плашки и, если надо, вписать офис."""
+        self.layout_overlays()
+        if self.cam_fit:
+            self.fit_camera()
+        else:
+            self.clamp_camera()
+
+    # ------------------------------------------------------------ плашки
+    def layout_overlays(self):
+        ww, wh = self.size_wh()
+        left, right = self.edge_insets(band=(GAP, GAP + StatsCard.H + T.SP2))
+        free = ww - left - right
+        sw = StatsCard.W
+        if free >= sw + 2 * T.SP2:
+            sx = left + (free - sw) // 2
+        else:
+            sx = (ww - sw) // 2
+        sx = max(GAP, min(sx, ww - sw - GAP))
+        self.stats.place(sx, GAP)
+        # масштаб справа внизу, подсказка о клетке — по центру низа свободной полосы
+        bl, br = self.edge_insets(band=(wh - GAP - ZoomBar.H, wh - GAP))
+        self.zoombar.place(ww - br - ZoomBar.W - GAP if ww - br - ZoomBar.W - GAP > bl + GAP else
+                           ww - ZoomBar.W - GAP, wh - ZoomBar.H - GAP)
+        hp = self.hover_pill
+        free_l, free_r = bl, ww - br
+        hx = free_l + (free_r - free_l - hp.cw) // 2
+        zx = self.zoombar.card_pos()[0]
+        if hx + hp.cw > zx - T.SP2:
+            hx = zx - T.SP2 - hp.cw
+        hp.place(max(GAP, hx), wh - GAP - ZoomBar.H + (ZoomBar.H - HoverPill.H) // 2)
+
+    def resizeEvent(self, e):
+        self.app.on_desk_resized()
+        self.relayout()
+
+    # ------------------------------------------------------------ наведение
+    def pick_cell(self, sx, sy):
+        x, y = self.screen_to_world(sx, sy)
+        cell = self.renderer.cell_at(x, y)
+        if cell is not None:
+            cell = (int(cell[0]), int(cell[1]))
+        if cell != self.hover_cell:
+            self.hover_cell = cell
+            self.update_hover()
+            self.update()
+
+    def clear_hover(self):
+        self.mouse_xy = None
+        if self.hover_cell is not None:
+            self.hover_cell = None
+            self.update()
+        self.hover_pill.hide()
+
+    def update_hover(self):
+        if not self.hover_cell:
+            self.hover_pill.hide()
+            return
+        x, y = self.hover_cell
+        w = self.app.world
+        what = "пол"
+        if (x, y) == C.INBOX_POS:
+            what = "«Входящие»: bot.take()"
+        elif (x, y) == C.OUTBOX_POS:
+            what = "«Отправка»: bot.deliver()"
+        elif (x, y) == C.COFFEE_POS:
+            what = "кофемашина: bot.drink()"
+        else:
+            with w.lock:
+                d = w.desk_at(x, y)
+            if d:
+                what = f"стол «{C.TASK_TYPES[d.kind]['name']}»: bot.work()"
+            elif (x, y) in C.DESK_SLOTS:
+                what = "место под новый стол"
+        with w.lock:
+            bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
+        extra = f"   ·   боты: {', '.join(bots)}" if bots else ""
+        self.hover_pill.set_text(f"Клетка ({x}, {y}) — {what}{extra}")
+        if not self.hover_pill.isVisible():
+            self.hover_pill.show()
+        self.layout_overlays()
+
+    # ------------------------------------------------------------ мышь
+    def mousePressEvent(self, e):
+        b = e.button()
+        pos = e.position()
+        if b in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+            self._pan = (b, pos.x(), pos.y(), self.cam_cx, self.cam_cy, b != Qt.LeftButton)
+            if b != Qt.LeftButton:
+                self.setCursor(Qt.ClosedHandCursor)
+        self.app.desk_clicked()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        self.mouse_xy = (pos.x(), pos.y())
+        if self._pan:
+            b, x0, y0, cx, cy, started = self._pan
+            if not started:
+                if abs(pos.x() - x0) + abs(pos.y() - y0) < DRAG_SLOP:
+                    return
+                self._pan = (b, x0, y0, cx, cy, True)
+                self.setCursor(Qt.ClosedHandCursor)
+            self.cam_cx = cx - (pos.x() - x0) / self.cam_z
+            self.cam_cy = cy - (pos.y() - y0) / self.cam_z
+            self.cam_fit = False
+            self.clamp_camera()
+            return
+        self.pick_cell(pos.x(), pos.y())
+
+    def mouseReleaseEvent(self, e):
+        if self._pan:
+            self._pan = None
+            self.unsetCursor()
+
+    def leaveEvent(self, e):
+        if not self._pan:
+            self.clear_hover()
+
+    def wheelEvent(self, e):
+        d = e.angleDelta().y()
+        if not d:
+            return
+        steps = max(-3.0, min(3.0, d / 120))
+        pos = e.position()
+        self.zoom_by(ZOOM_STEP ** steps, at=(pos.x(), pos.y()))
+
+    # ------------------------------------------------------------ кадр
+    def request_frame(self):
+        """Перерисовать офис, кроме мест, закрытых непрозрачными окнами."""
+        region = QRegion(self.world_rect().intersected(self.rect()))
+        if region.isEmpty():
+            return
+        rad = T.RADIUS_L
+        for p in self.app.panels.values():
+            if p.opaque:
+                region -= QRegion(p.x + rad, p.y + rad, max(0, p.w - 2 * rad), max(0, p.h - 2 * rad))
+        if not region.isEmpty():
+            self.update(region)
+
+    def paintEvent(self, e):
+        t0 = time.perf_counter()
+        p = QPainter(self)
+        ox, oy = self.origin()
+        self._dots.setTransform(QTransform.fromTranslate(ox % DOT_STEP, oy % DOT_STEP))
+        p.fillRect(e.rect(), self._dots)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.translate(ox, oy)
+        p.scale(self.cam_z, self.cam_z)
+        w = self.app.world
+        with w.lock:
+            self.renderer.paint(p, w, self.frac, time.perf_counter() - self.t0, self.hover_cell)
+        p.end()
+        ms = (time.perf_counter() - t0) * 1000
+        self.paint_ms = ms
+        self.paint_times.append(ms)
+        if len(self.paint_times) > 240:
+            del self.paint_times[:120]

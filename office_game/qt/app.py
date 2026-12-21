@@ -1,0 +1,972 @@
+"""Главное окно Qt-версии: верхняя панель, офис на всё окно и плавающие окна поверх него.
+
+Логика та же, что в ui.py (Tk): тот же мир, тот же запуск кода, тот же отладчик и тот же
+формат сохранения save.json, поэтому сохранения переносятся между версиями."""
+
+import json
+import keyword
+import math
+import os
+import queue
+import sys
+import time
+
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
+
+from .. import config as C
+from .. import docs as D
+from .. import techtree
+from ..debugger import Debugger
+from ..docs import DEFAULT_CODE
+from ..engine import World
+from ..scripting import ScriptRunner
+from . import icons
+from . import style as S
+from . import theme as T
+from .editor import CodeEditor
+from .officeview import OfficeView
+from .pages import CareerPage, Console, DebugBar, HelpPage, QuestsPage
+from .panel import GAP, Panel
+from .shop import build_shop
+from .widgets import Button, Divider, IconLabel, NavTab, StatusPill, label
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SAVE_PATH = os.environ.get("BOTOFFICE_SAVE") or os.path.join(ROOT_DIR, "save.json")
+
+# окно: (подпись, клавиша, виртуальный код клавиши Windows, символы в EN/RU раскладке)
+PANELS = {
+    "code":   ("Код",     "C", 67, "cс"),
+    "output": ("Вывод",   "O", 79, "oщ"),
+    "shop":   ("Магазин", "M", 77, "mь"),
+    "quests": ("Задания", "Q", 81, "qй"),
+    "career": ("Карьера", "K", 75, "kл"),
+    "help":   ("Справка", "H", 72, "hр"),
+}
+FIT_KEY = (70, "fа")
+
+MAIN_SCRIPT = "main"
+NEW_SCRIPT_CODE = '''# Окно «{name}». Кнопка «Запустить» в заголовке запускает этот код на всех ботах.
+# А ещё его можно подключить из другого окна:
+#     import {name}
+#     {name}.привет()
+
+def привет():
+    bot.say("Привет из окна {name}!")
+'''
+
+TOPBAR_H = 56
+CODE_W = 580
+OUTPUT_H = 210
+DEFAULT_SIZE = (1360, 860)
+FRAME_MS = 16
+
+
+# ------------------------------------------------------------------ окна кода
+class CodeWindow(Panel):
+    """Окно с кодом: свой «Запустить» и «Стоп», редактор, подсказка внизу."""
+
+    def __init__(self, app, script, code):
+        main = script == MAIN_SCRIPT
+        super().__init__(app, "code" if main else f"code:{script}", script, 600, 620,
+                         key="C" if main else None)
+        self.script = script
+        self.btn_run = self.add_bar_left(Button("Запустить", "play", "primary", height=28,
+                                                tip="Запустить код этого окна на всех ботах (Ctrl+Enter)"))
+        self.btn_run.clicked.connect(lambda: app.run_code(self))
+        self.btn_stop = self.add_bar_left(Button("", "stop", "stopghost", height=28, tip="Остановить программу"))
+        self.btn_stop.clicked.connect(app.stop_code)
+        self.run_dot = self.add_bar_left(IconLabel("dot", T.GOOD, 14))
+        self.lbl_state = self.add_bar_left(label("работает", tone="good", size=9, weight=QFont.DemiBold))
+        self.set_running(False)
+        if main:
+            b = Button("", "example", "ghost", height=28, tip="Вернуть стартовый пример кода")
+            b.clicked.connect(app.restore_example)
+        else:
+            b = Button("", "trash", "stopghost", height=28, tip="Удалить окно вместе с кодом")
+            b.clicked.connect(lambda: app.delete_script(self))
+            self.title_dblclick = self.start_rename
+            self.lbl_title.setToolTip("Двойной щелчок — переименовать")
+        self.add_bar_right(b)
+        hb = self.add_bar_right(Button("", "help", "ghost", height=28, tip="Справка (H)"))
+        hb.clicked.connect(lambda: app.panels["help"].show())
+
+        if main:
+            app.debug_bar = DebugBar(app.debugger, on_change=app.refresh_debug)
+            self.body_layout.addWidget(app.debug_bar)
+        self.editor = CodeEditor()
+        self.editor.set(code)
+        self.editor.run_requested.connect(lambda: app.run_code(self))
+        self.editor.focused.connect(lambda: app.set_active_code(self))
+        self.body_layout.addWidget(self.editor, 1)
+        foot = QWidget()
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(T.SP4, 7, T.SP4, 9)
+        self.hint = label("", tone="faint", size=9)
+        fl.addWidget(self.hint)
+        self.body_layout.addWidget(foot)
+        self._edit = None
+        self.update_hint()
+
+    def update_hint(self):
+        if self.script == MAIN_SCRIPT:
+            text = "Ctrl+Enter — запустить   ·   Ctrl+N — новое окно   ·   F6 — пауза   ·   Esc — скрыть"
+        else:
+            text = f"Подключить в другом окне: import {self.script}   ·   двойной щелчок по названию — переименовать"
+        self.hint.setText(text)
+
+    def focus(self):
+        self.editor.setFocus()
+
+    def set_running(self, running):
+        self.run_dot.setVisible(running)
+        self.lbl_state.setVisible(running)
+
+    # -------------------------------------------------------- переименование
+    def start_rename(self):
+        if self._edit is not None:
+            return
+        e = QLineEdit(self.script)
+        e.setFixedWidth(max(140, self.lbl_title.width() + 40))
+        e.setFixedHeight(28)
+        e.selectAll()
+        idx = self.bar_layout.indexOf(self.lbl_title)
+        self.lbl_title.hide()
+        self.bar_layout.insertWidget(idx, e)
+        self._edit = e
+        e.setFocus()
+        e.returnPressed.connect(lambda: self.finish_rename(True))
+        e.editingFinished.connect(lambda: self.finish_rename(False))
+        e.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if obj is self._edit and ev.type() == ev.Type.KeyPress and ev.key() == Qt.Key_Escape:
+            self.finish_rename(False)
+            return True
+        return False
+
+    def finish_rename(self, save):
+        e, self._edit = self._edit, None
+        if e is None:
+            return
+        if save:
+            err = self.app.rename_script(self, e.text().strip())
+            if err:
+                self.app.log(err, "warn")
+        e.removeEventFilter(self)
+        e.hide()
+        e.deleteLater()
+        self.lbl_title.show()
+        self.editor.setFocus()
+
+
+# ------------------------------------------------------------------ диалог
+class ConfirmDialog(QDialog):
+    """Вопрос «да/нет» в стиле игры: карточка с тенью поверх окна."""
+
+    PAD = 30
+
+    def __init__(self, parent, title, text, ok_text, danger):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        lay = QVBoxLayout(self)
+        p = self.PAD
+        lay.setContentsMargins(p + T.SP5, p + T.SP5, p + T.SP5, p + T.SP4)
+        lay.setSpacing(T.SP2)
+        lay.addWidget(label(title, size=12.5, weight=QFont.DemiBold))
+        t = label(text, tone="muted", size=10, wrap=True)
+        t.setMinimumWidth(340)
+        lay.addWidget(t)
+        lay.addSpacing(T.SP3)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = Button("Отмена", None, "secondary", height=32)
+        ok = Button(ok_text, None, "danger" if danger else "primary", height=32)
+        cancel.clicked.connect(self.reject)
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+        ok.setDefault(True)
+        ok.setFocus()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        card = self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+        S.shadows()[1].paint(p, card)
+        r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(S.qc(T.BORDER), 1))
+        p.setBrush(S.qc(T.SURFACE))
+        p.drawRoundedRect(r, T.RADIUS_L, T.RADIUS_L)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        par = self.parentWidget()
+        if par is not None:
+            c = par.mapToGlobal(par.rect().center())
+            self.move(c - QPoint(self.width() // 2, self.height() // 2))
+
+
+# ------------------------------------------------------------------ верхняя панель
+class TopBar(QWidget):
+    def __init__(self, app):
+        super().__init__(app)
+        self.setFixedHeight(TOPBAR_H)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(T.SP5, 0, T.SP5, 1)
+        lay.setSpacing(T.SP1)
+        mark = QWidget()
+        mark.setFixedSize(30, 30)
+        mark.paintEvent = lambda e, m=mark: self._paint_mark(m)
+        lay.addWidget(mark)
+        lay.addSpacing(T.SP2)
+        lay.addWidget(label("Бот-Офис", size=12.5, weight=QFont.DemiBold))
+        lay.addSpacing(T.SP4)
+        lay.addWidget(Divider(vertical=True, length=24))
+        lay.addSpacing(T.SP3)
+        self.tabs = {}
+        for name, (title, key, _, _) in PANELS.items():
+            tab = NavTab(title, key)
+            tab.clicked.connect(lambda n=name: app.toggle_panel(n))
+            lay.addWidget(tab)
+            self.tabs[name] = tab
+        lay.addSpacing(T.SP3)
+        lay.addWidget(Divider(vertical=True, length=24))
+        lay.addSpacing(T.SP3)
+        self.btn_new = Button("Новое окно", "plus", "ghost", height=34, tip="Новое окно кода (Ctrl+N)")
+        self.btn_new.clicked.connect(app.new_script)
+        lay.addWidget(self.btn_new)
+        self.btn_windows = Button("Окна", "windows", "ghost", height=34, tip="Все окна кода")
+        self.btn_windows.clicked.connect(app.show_windows_menu)
+        lay.addWidget(self.btn_windows)
+        lay.addStretch(1)
+        self.state = StatusPill(width=220)
+        lay.addWidget(self.state)
+        lay.addSpacing(T.SP2)
+        self.btn_run = Button("Запустить", "play", "primary", height=34)
+        self.btn_run.setFixedWidth(150)
+        self.btn_run.clicked.connect(app.toggle_run)
+        lay.addWidget(self.btn_run)
+
+    @staticmethod
+    def _paint_mark(m):
+        p = QPainter(m)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.ACCENT))
+        p.drawRoundedRect(QRectF(0, 0, 30, 30), 9, 9)
+        icons.draw(p, "bot", QRectF(5, 5, 20, 20), T.ON_ACCENT, stroke=1.7)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), S.qc(T.HEADER))
+        p.fillRect(0, self.height() - 1, self.width(), 1, S.qc(T.BORDER_SOFT))
+
+
+# ------------------------------------------------------------------ приложение
+class App(QWidget):
+    def __init__(self, save_path=None):
+        super().__init__()
+        self.save_path = save_path or SAVE_PATH
+        self.logq = queue.Queue()
+        self.consoles = []
+        save = self._load_save() or {}
+        self.world = World(save or None, log=self.log)
+        self.runner = ScriptRunner(self.world, self.log)
+        self.debugger = Debugger(self.runner, self.world)
+        self.help_seen = {s for s in save.get("help_seen", []) if isinstance(s, str)}
+        self.help_selected = None
+        self.active_panel = None
+        self.active_code = None
+        self.running_script = None
+        self._quests_seen = None
+        self.panels = {}
+        self.scripts = {}
+        self.last_time = time.perf_counter()
+        self.acc = 0.0
+        self.frame_no = 0
+        self._closing = False
+        self._ready = False
+        self._frame_ms = FRAME_MS
+        self._fps_count = 0
+        self._fps_t = time.perf_counter()
+        self.fps = 0.0
+
+        self.setWindowTitle("Бот-Офис")
+        self.setWindowIcon(app_icon())
+        self.resize(*DEFAULT_SIZE)
+        self.setMinimumSize(960, 640)
+        self.setFocusPolicy(Qt.StrongFocus)
+        pal = self.palette()
+        pal.setColor(QPalette.Window, QColor(T.CANVAS))
+        self.setPalette(pal)
+        self.setAutoFillBackground(True)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.topbar = TopBar(self)
+        lay.addWidget(self.topbar)
+        self.desk = OfficeView(self)
+        lay.addWidget(self.desk, 1)
+        self.desk.load_camera(save.get("camera"))
+
+        for name, code in self._saved_scripts(save):
+            self._add_script(name, code)
+        self.panels["output"] = Panel(self, "output", "Вывод", CODE_W, OUTPUT_H, key="O")
+        self.panels["shop"] = Panel(self, "shop", "Магазин", 600, 760, key="M")
+        self.panels["quests"] = Panel(self, "quests", "Задания", 460, 700, key="Q")
+        self.panels["career"] = Panel(self, "career", "Карьера", 460, 820, key="K")
+        self.panels["help"] = Panel(self, "help", "Справка", 860, 720, key="H")
+        self._build_output()
+        self.tree, self.lbl_shop_money = build_shop(self.panels["shop"], self.world, self.buy)
+        self.quests_page = QuestsPage()
+        self.panels["quests"].body_layout.addWidget(self.quests_page)
+        self.panels["quests"].body_layout.setContentsMargins(0, 0, 0, 10)
+        self.career = CareerPage(self.toggle_infinite_money, self.reset_progress)
+        self.panels["career"].body_layout.addWidget(self.career)
+        self.panels["career"].body_layout.setContentsMargins(0, 0, 0, 10)
+        self.help = HelpPage(self.select_help)
+        hp = self.panels["help"]
+        hp.body_layout.addWidget(self.help)
+        hp.body_layout.setContentsMargins(0, 0, 0, 12)
+        hp.on_show = self._help_on_show
+
+        for seq, fn in (("Ctrl+S", self.save_cmd), ("Ctrl+N", self.new_script),
+                        ("F6", lambda: (self.debugger.toggle(), self.refresh_debug())),
+                        ("F10", lambda: (self.debugger.step(), self.refresh_debug()))):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+
+        self.log("Добро пожаловать в Бот-Офис!", "rank")
+        self.log("«Запустить» в заголовке окна кода запускает его код, квадрат рядом останавливает. "
+                 "«Новое окно» или Ctrl+N: ещё одно окно кода.", "info")
+        self.log("Окна можно таскать за заголовок и растягивать за любой край.", "info")
+        self.log("Офис двигается мышью, колёсико приближает, F — вписать в окно.", "info")
+        self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
+
+        layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
+        self._to_open = [n for n, p in self.panels.items() if n in layout and p.restore(layout[n])]
+        if not layout:
+            self._to_open = ["output", "code"]
+
+        QApplication.instance().installEventFilter(self)
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self.loop)
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.timeout.connect(self.autosave)
+
+    # ------------------------------------------------------------ запуск
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._ready:
+            self._ready = True
+            QTimer.singleShot(0, self._open_initial)
+
+    def _open_initial(self):
+        anim = Panel.animate
+        Panel.animate = False           # окна из сохранения появляются сразу, без анимации
+        for name in self._to_open:
+            self.panels[name].show(focus=False)
+        Panel.animate = anim
+        self.desk.relayout()
+        self.refresh_all()
+        self.setFocus()
+        self.last_time = time.perf_counter()
+        self.timer.start(self._frame_ms)
+        self.autosave_timer.start(20_000)
+
+    @property
+    def editor(self):
+        return self.scripts[MAIN_SCRIPT].editor
+
+    # ------------------------------------------------------------ сохранение
+    def _load_save(self):
+        try:
+            with open(self.save_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _saved_scripts(save):
+        out, seen = [], set()
+        for item in save.get("scripts", []) or []:
+            try:
+                name, code = item
+            except (TypeError, ValueError):
+                continue
+            if isinstance(name, str) and name.isidentifier() and name not in seen and isinstance(code, str):
+                out.append((name, code))
+                seen.add(name)
+        if MAIN_SCRIPT not in seen:
+            out.insert(0, (MAIN_SCRIPT, save.get("code", DEFAULT_CODE)))
+        return out
+
+    def save(self):
+        data = self.world.to_save()
+        data["code"] = self.editor.get()
+        data["scripts"] = [[n, cw.editor.get()] for n, cw in self.scripts.items()]
+        data["layout"] = {n: p.layout_data() for n, p in self.panels.items() if p.placed}
+        data["camera"] = self.desk.camera_data()
+        data["help_seen"] = sorted(self.help_seen)
+        tmp = self.save_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.save_path)
+
+    def save_cmd(self):
+        try:
+            self.save()
+            self.log("Игра сохранена", "info")
+        except OSError as e:
+            self.log(f"Не удалось сохранить: {e}", "error")
+
+    def autosave(self):
+        try:
+            self.save()
+        except OSError:
+            pass
+
+    def closeEvent(self, e):
+        self.shutdown()
+        super().closeEvent(e)
+
+    def shutdown(self):
+        if self._closing:
+            return
+        self._closing = True
+        self.timer.stop()
+        self.autosave_timer.stop()
+        QApplication.instance().removeEventFilter(self)
+        self.runner.stop(quiet=True)
+        try:
+            self.save()
+        except OSError:
+            pass
+
+    def ask(self, title, text, ok_text="Да", danger=False):
+        return ConfirmDialog(self, title, text, ok_text, danger).exec() == QDialog.Accepted
+
+    def reset_progress(self):
+        if not self.ask("Сброс прогресса", "Начать игру заново? Деньги, улучшения и ранг пропадут. "
+                        "Ваш код останется.", "Сбросить", danger=True):
+            return
+        self.runner.stop(quiet=True)
+        self.world = World(None, log=self.log)
+        self.runner = ScriptRunner(self.world, self.log)
+        self.debugger.runner, self.debugger.world = self.runner, self.world
+        self.debugger.selected_bot = None
+        self.tree.set_world(self.world)
+        self._quests_seen = None
+        self.save()
+        self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
+        self.refresh_all()
+
+    # ------------------------------------------------------------------ лог
+    def log(self, text, kind="info", line=None, script=None):
+        self.logq.put((text, kind, line, script))
+
+    def _build_output(self):
+        p = self.panels["output"]
+        b = p.add_bar_right(Button("Очистить", "clear", "ghost", height=28, tip="Очистить вывод"))
+        b.clicked.connect(self.clear_consoles)
+        con = Console()
+        self.consoles.append(con)
+        p.body_layout.addWidget(con)
+        p.body_layout.setContentsMargins(0, 0, 0, 10)
+        self.console = con
+
+    def drain_log(self):
+        items = []
+        while True:
+            try:
+                items.append(self.logq.get_nowait())
+            except queue.Empty:
+                break
+        if not items:
+            return
+        for con in self.consoles:
+            con.add([(t, k) for t, k, _, _ in items])
+        for text, kind, line, script in items:
+            if kind != "error":
+                continue
+            cw = self.scripts.get(script) or self.scripts.get(self.running_script)
+            if line and cw:
+                cw.editor.mark_error(line)
+                if not cw.visible:
+                    cw.show(focus=False)
+            if not self.panels["output"].visible:
+                self.panels["output"].show(focus=False)
+
+    def clear_consoles(self):
+        for con in self.consoles:
+            con.clear()
+
+    # ------------------------------------------------------------ окна
+    def workspace_size(self):
+        return max(200, self.desk.width()), max(200, self.desk.height())
+
+    def on_desk_resized(self):
+        for p in self.panels.values():
+            p._apply()
+
+    def panels_changed(self, moved=False):
+        if not self.panels or "help" not in self.panels:
+            return
+        self.refresh_menu()
+        self.desk.relayout()
+
+    def desk_clicked(self):
+        self.setFocus()
+        if self.active_panel is not None:
+            self.active_panel.set_active(False)
+            self.active_panel = None
+
+    def default_rect(self, panel, w, h):
+        ww, wh = self.workspace_size()
+        code_w = min(CODE_W, max(Panel.MIN_W, ww // 2 - 2 * GAP))
+        if panel.name == "code":
+            return GAP, GAP, code_w, max(Panel.MIN_H, wh - OUTPUT_H - 3 * GAP)
+        if panel.name == "output":
+            return GAP, max(GAP, wh - OUTPUT_H - GAP), code_w, OUTPUT_H
+        if isinstance(panel, CodeWindow):
+            w, h = min(540, ww - 2 * GAP), min(560, wh - 2 * GAP)
+            x, y = self._free_spot(w, h, panel)
+            return x, y, w, h
+        w, h = min(w, ww - 2 * GAP), min(h, wh - 2 * GAP)
+        x, y = ww - w - GAP, GAP
+        # справа уже открыто окно в том же углу: лесенкой, чтобы заголовки не закрывали друг друга
+        taken = {(p.x + p.w, p.y) for p in self.panels.values() if p.visible and p is not panel}
+        while (x + w, y) in taken and y < wh // 3:
+            x, y = x - 36, y + 36
+        return x, y, w, min(h, wh - y - GAP)
+
+    def _free_spot(self, w, h, exclude=None):
+        ww, wh = self.workspace_size()
+        sx, sy = self.desk.stats.card_pos()
+        busy = [(p.x, p.y, p.w, p.h, 1) for p in self.panels.values() if p.visible and p is not exclude]
+        busy.append((sx, sy, self.desk.stats.cw, self.desk.stats.ch, 2))
+
+        def overlap(x, y):
+            s = 0
+            for bx, by, bw, bh, k in busy:
+                ox = min(x + w, bx + bw) - max(x, bx)
+                oy = min(y + h, by + bh) - max(y, by)
+                if ox > 0 and oy > 0:
+                    s += ox * oy * k
+            return s
+
+        best = None
+        for y in range(GAP, max(GAP, wh - h - GAP) + 1, 24):
+            for x in range(GAP, max(GAP, ww - w - GAP) + 1, 24):
+                s = overlap(x, y)
+                if best is None or s < best[0]:
+                    best = (s, x, y)
+                    if s == 0:
+                        return x, y
+        return best[1], best[2]
+
+    def set_active(self, panel):
+        if self.active_panel is not panel:
+            if self.active_panel is not None and self.active_panel in self.panels.values():
+                self.active_panel.set_active(False)
+            self.active_panel = panel
+            panel.set_active(True)
+        if isinstance(panel, CodeWindow):
+            self.active_code = panel
+
+    def set_active_code(self, cw):
+        self.active_code = cw
+        if cw.visible:
+            cw.raise_()
+
+    def toggle_panel(self, name):
+        self.panels[name].toggle()
+
+    def panel_of(self, widget):
+        while widget is not None:
+            if isinstance(widget, Panel):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def close_all(self):
+        for p in self.panels.values():
+            if p.visible:
+                p.hide()
+        self.setFocus()
+        self.refresh_menu()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == ev.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self:
+            p = self.panel_of(obj)
+            if p is not None and p.visible and obj is not p:
+                p.raise_()
+        elif t == ev.Type.MouseMove and isinstance(obj, QWidget) and obj is not self.desk \
+                and self.desk.hover_cell is not None and not ev.buttons():
+            p = self.panel_of(obj)
+            if p is not None and obj is not p:
+                self.desk.clear_hover()
+        return False
+
+    # ------------------------------------------------------------ клавиши
+    def keyPressEvent(self, e):
+        if not self.handle_key(e.key(), e.text(), e.nativeVirtualKey(), e.modifiers()):
+            super().keyPressEvent(e)
+
+    def handle_key(self, key, text="", vk=0, mods=Qt.NoModifier):
+        """Горячие клавиши окна. Сюда доходят только клавиши, которые не забрал редактор."""
+        if key == Qt.Key_Escape:
+            p = self.panel_of(QApplication.focusWidget())
+            if p is not None and p.visible:
+                p.hide()
+            else:
+                self.close_all()
+            return True
+        if mods & (Qt.ControlModifier | Qt.AltModifier):
+            return False
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) or (isinstance(fw, CodeEditor) and not fw.isReadOnly()):
+            return False
+        ch = (text or "").lower()
+        for name, (_, _, code, chars) in PANELS.items():
+            if (vk and vk == code) or (ch and ch in chars):
+                self.panels[name].toggle()
+                return True
+        if (vk and vk == FIT_KEY[0]) or (ch and ch in FIT_KEY[1]) or key == Qt.Key_Home:
+            self.desk.fit_view()
+            return True
+        if key in (Qt.Key_Plus, Qt.Key_Equal):
+            self.desk.zoom_by(1.15)
+            return True
+        if key == Qt.Key_Minus:
+            self.desk.zoom_by(1 / 1.15)
+            return True
+        return False
+
+    # ------------------------------------------------------------ окна кода
+    def _add_script(self, name, code):
+        cw = CodeWindow(self, name, code)
+        self.scripts[name] = cw
+        self.panels[cw.name] = cw
+        return cw
+
+    def show_windows_menu(self):
+        m = QMenu(self)
+        for name, cw in self.scripts.items():
+            running = self.running_script == name and self.runner.running
+            text = name + ("   · открыто" if cw.visible else "")
+            act = m.addAction(icons.icon("dot" if running else "code", T.GOOD if running else T.MUTED), text)
+            act.triggered.connect(lambda _=False, c=cw: c.show())
+        m.addSeparator()
+        act = m.addAction(icons.icon("plus", T.ACCENT), "Новое окно кода")
+        act.setShortcut(QKeySequence("Ctrl+N"))
+        act.triggered.connect(self.new_script)
+        b = self.topbar.btn_windows
+        m.exec(b.mapToGlobal(QPoint(0, b.height() + 6)))
+
+    def new_script(self):
+        n = 2
+        while f"код{n}" in self.scripts:
+            n += 1
+        name = f"код{n}"
+        cw = self._add_script(name, NEW_SCRIPT_CODE.format(name=name))
+        cw.show()
+        self.log(f"Новое окно кода «{name}»", "info")
+        return cw
+
+    def rename_script(self, cw, new):
+        if new == cw.script:
+            return None
+        if not new.isidentifier() or keyword.iskeyword(new):
+            return f"«{new}» не подходит: имя окна должно быть именем Python (буквы, цифры, _)."
+        if new in self.scripts or new in ("bot", "office", MAIN_SCRIPT):
+            return f"Имя «{new}» уже занято."
+        old_key = cw.name
+        self.scripts = {(new if k == cw.script else k): v for k, v in self.scripts.items()}
+        if self.running_script == cw.script:
+            self.running_script = new
+        cw.script = new
+        cw.name = f"code:{new}"
+        self.panels = {(cw.name if k == old_key else k): v for k, v in self.panels.items()}
+        cw.set_title(new)
+        cw.update_hint()
+        return None
+
+    def delete_script(self, cw):
+        if cw.script == MAIN_SCRIPT:
+            return
+        if not self.ask("Удалить окно", f"Удалить окно кода «{cw.script}» вместе с кодом?", "Удалить",
+                        danger=True):
+            return
+        if self.running_script == cw.script:
+            self.stop_code()
+        del self.scripts[cw.script]
+        del self.panels[cw.name]
+        if self.active_code is cw:
+            self.active_code = None
+        if self.active_panel is cw:
+            self.active_panel = None
+        cw.destroy_panel()
+        self.setFocus()
+        self.panels_changed()
+
+    def restore_example(self):
+        if self.ask("Пример кода", "Заменить код окна «main» стартовым примером?", "Заменить"):
+            self.editor.set(DEFAULT_CODE)
+
+    # ------------------------------------------------------------ магазин
+    def buy(self, key):
+        ok, msg, new_bot = self.world.buy(key)
+        self.log(msg, "buy" if ok else "warn")
+        if new_bot is not None:
+            self.runner.bot_added(new_bot)
+        self.refresh_shop()
+        self.refresh_menu()
+
+    def refresh_shop(self):
+        w = self.world
+        self.lbl_shop_money.setText("∞" if w.infinite_money else S.money_str(w.money))
+        self.tree.refresh()
+
+    def toggle_infinite_money(self, on=None):
+        w = self.world
+        w.infinite_money = bool(on)
+        self.log("Бесконечные деньги включены: всё в магазине бесплатно" if w.infinite_money
+                 else "Бесконечные деньги выключены", "buy")
+        self.refresh_all()
+
+    # ------------------------------------------------------------ справка
+    def _help_on_show(self):
+        fresh = D.newly_unlocked(self.world, self.help_seen)
+        sid = fresh[0] if fresh else (self.help_selected or D.SECTIONS[0]["id"])
+        self.select_help(sid)
+
+    def select_help(self, sid):
+        sec = next((s for s in D.help_sections(self.world, self.help_seen) if s["id"] == sid), None)
+        if sec is None:
+            return
+        self.help_selected = sid
+        if not sec["locked"]:
+            self.help_seen.add(sid)
+        self.help.render(sec)
+        self.refresh_help()
+        self.refresh_menu()
+
+    def refresh_help(self):
+        self.help.refresh(D.help_sections(self.world, self.help_seen), self.help_selected)
+
+    # ------------------------------------------------------------ обновления
+    def can_buy_something(self):
+        w = self.world
+        if w.infinite_money:
+            return False
+        with w.lock:
+            return any(techtree.node_state(w, u["key"])["state"] == "affordable" for u in C.UPGRADES)
+
+    def refresh_menu(self):
+        if "help" not in self.panels:
+            return
+        for name, tab in self.topbar.tabs.items():
+            is_open = self.panels[name].visible
+            dot = None
+            if name == "shop" and self.can_buy_something():
+                dot = T.GOOD
+            if name == "quests":
+                done = len(self.world.quests.done)
+                if is_open or self._quests_seen is None:
+                    self._quests_seen = done
+                elif done > self._quests_seen:
+                    dot = T.ACCENT
+            if name == "help" and D.newly_unlocked(self.world, self.help_seen):
+                dot = T.ACCENT
+            tab.set_state(is_open, dot)
+
+    def refresh_top(self):
+        w = self.world
+        with w.lock:
+            n_in = len(w.inbox)
+            ri = w.rank_index
+            bonus = int(round((w.income_mult - 1) * 100))
+            total = w.total_earned
+            money = w.money
+            income = w.income_per_minute()
+        if ri + 1 < len(C.RANKS):
+            lo, (hi, nxt) = C.RANKS[ri][0], C.RANKS[ri + 1]
+            frac = max(0.0, min(1.0, (total - lo) / (hi - lo)))
+            nxt_text = f"до «{nxt}»: {S.money_str(hi)}"
+        else:
+            frac, nxt_text = 1.0, "Вершина карьеры"
+        self.desk.stats.set_values(
+            money="∞" if w.infinite_money else S.money_str(money), income=S.money_str(income),
+            inbox=f"{n_in} / {C.INBOX_CAPACITY}", inbox_warn=n_in >= C.INBOX_CAPACITY,
+            rank=C.RANKS[ri][1], bonus=f"+{bonus}% к доходу" if bonus else "", next=nxt_text, frac=frac)
+        running = self.runner.running
+        tb = self.topbar
+        if self.debugger.paused:
+            tb.state.set("Пауза  ·  F6 продолжить" if running else "Пауза при запуске", "paused")
+        elif running:
+            name = self.running_script or ""
+            if len(name) > 14:
+                name = name[:13] + "…"
+            tb.state.set(f"Работает: {name}", "on")
+        else:
+            tb.state.set("Программа остановлена", "idle")
+        if running:
+            tb.btn_run.setText("Остановить")
+            tb.btn_run.set_icon_name("stop")
+            tb.btn_run.set_kind("stop")
+        else:
+            tb.btn_run.setText("Запустить")
+            tb.btn_run.set_icon_name("play")
+            tb.btn_run.set_kind("primary")
+        for name, cw in self.scripts.items():
+            cw.set_running(running and name == self.running_script)
+
+    def refresh_all(self):
+        self.refresh_top()
+        self.refresh_shop()
+        self.career.refresh(self.world)
+        self._refresh_quests()
+        self.refresh_help()
+        self.refresh_menu()
+
+    def _refresh_quests(self):
+        done = self.quests_page.refresh(self.world)
+        if self.panels["quests"].visible:
+            self._quests_seen = done
+
+    # ------------------------------------------------------------ управление
+    def toggle_run(self):
+        if self.runner.running:
+            self.stop_code()
+        else:
+            self.run_code()
+
+    def run_code(self, cw=None):
+        if cw is None or cw.script not in self.scripts:
+            cw = self.active_code if self.active_code and self.active_code.script in self.scripts \
+                else self.scripts[MAIN_SCRIPT]
+        for other in self.scripts.values():
+            other.editor.clear_error()
+        modules = {n: c.editor.get() for n, c in self.scripts.items()}
+        self.running_script = cw.script
+        self.runner.start(cw.editor.get(), modules, name=cw.script)
+        self.refresh_top()
+
+    def stop_code(self):
+        self.runner.stop()
+        self.refresh_top()
+
+    def refresh_debug(self):
+        st = self.debugger.poll()
+        self.debugger.apply(st, {name: cw.editor for name, cw in self.scripts.items()})
+        self.debug_bar.refresh(st)
+        if getattr(self, "_paused_shown", None) != st.paused:
+            self._paused_shown = st.paused
+            self.refresh_top()
+
+    # ------------------------------------------------------------ игровой цикл
+    def tick_world(self):
+        """Прокрутить мир на накопленное время. Возвращает долю пути до следующего тика."""
+        now = time.perf_counter()
+        self.acc += min(250.0, (now - self.last_time) * 1000)
+        self.last_time = now
+        frozen = False
+        while self.acc >= C.TICK_MS:
+            if self.debugger.world_should_tick():
+                self.world.step()
+            else:
+                frozen = True
+            self.acc -= C.TICK_MS
+        if frozen or not self.debugger.world_should_tick():
+            return 1.0
+        return min(1.0, self.acc / C.TICK_MS)
+
+    def loop(self):
+        if self._closing:
+            return
+        self.desk.frac = self.tick_world()
+        self.desk.request_frame()
+        self.drain_log()
+        self.frame_no += 1
+        n = self.frame_no
+        if n % 2 == 0:
+            self.refresh_debug()
+        if n % 4 == 0:
+            self.refresh_top()
+        if n % 12 == 0:
+            if self.panels["shop"].visible:
+                self.refresh_shop()
+            if self.panels["career"].visible:
+                self.career.refresh(self.world)
+            if self.panels["quests"].visible:
+                self._refresh_quests()
+            if self.panels["help"].visible:
+                self.refresh_help()
+            self.refresh_menu()
+            if self.desk.hover_cell:
+                self.desk.update_hover()
+        self._fps_count += 1
+        now = time.perf_counter()
+        if now - self._fps_t >= 1.0:
+            self.fps = self._fps_count / (now - self._fps_t)
+            self._fps_count, self._fps_t = 0, now
+            # дорогая отрисовка (слабая видеокарта, 4K): 30 кадров вместо 60
+            times = self.desk.paint_times[-30:]
+            if times:
+                avg = sum(times) / len(times)
+                want = 33 if avg > 10 else FRAME_MS
+                if want != self._frame_ms:
+                    self._frame_ms = want
+                    self.timer.setInterval(want)
+
+
+# ------------------------------------------------------------------ запуск
+def app_icon():
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(S.qc(T.ACCENT))
+    p.drawRoundedRect(QRectF(2, 2, 60, 60), 16, 16)
+    icons.draw(p, "bot", QRectF(10, 10, 44, 44), T.ON_ACCENT, stroke=1.6)
+    p.end()
+    return QIcon(pm)
+
+
+def setup_qapp(argv=None):
+    if QApplication.instance() is None:
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    qapp = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
+    qapp.setStyle("Fusion")
+    qapp.setFont(S.font(10))
+    pal = QPalette()
+    for role, col in ((QPalette.Window, T.CANVAS), (QPalette.WindowText, T.TEXT), (QPalette.Base, T.SURFACE_2),
+                      (QPalette.AlternateBase, T.SURFACE), (QPalette.Text, T.TEXT), (QPalette.Button, T.SURFACE_2),
+                      (QPalette.ButtonText, T.TEXT), (QPalette.Highlight, T.ACCENT_SOFT),
+                      (QPalette.HighlightedText, T.TEXT), (QPalette.ToolTipBase, T.HEADER),
+                      (QPalette.ToolTipText, T.TEXT), (QPalette.PlaceholderText, T.FAINT),
+                      (QPalette.Link, T.ACCENT)):
+        pal.setColor(role, QColor(col))
+    qapp.setPalette(pal)
+    qapp.setStyleSheet(S.stylesheet())
+    S.shadows()
+    return qapp
+
+
+def run(argv=None):
+    qapp = setup_qapp(argv)
+    win = App()
+    win.showMaximized()
+    return qapp.exec()

@@ -1,0 +1,1619 @@
+"""Векторная отрисовка офиса через QPainter.
+
+Офис — уютная иллюстрация «сверху и чуть спереди»: стена с окнами вверху, пол по клеткам,
+столы, лотки, кофемашина и роботы. Свет падает из окон сверху-слева, тени мягкие и холодные.
+
+Скорость: всё неподвижное (комната, пол, стена, декор, пустые места под столы) рисуется один раз
+в QPixmap в разрешении текущего масштаба; спрайты (столы, лотки, корпус робота, подписи) тоже
+кешируются в этом разрешении. Каждый кадр рисуется только то, что меняется: экраны, глаза,
+лампочки, пар, прогресс, монеты. Когда масштаб меняется больше чем на 15 % (или застыл на новом
+значении), кеши перерисовываются, поэтому картинка остаётся чёткой при любом приближении.
+"""
+
+import math
+import random
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
+
+from .. import config as C
+from . import theme as T
+
+# ------------------------------------------------------------------ геометрия
+CELL = C.CELL
+LEFT = 30                   # поле под номера строк
+TOP = 10                    # отступ комнаты сверху
+RIM = 6                     # толщина «срезанных» стен комнаты
+WALL = 66                   # стена с окнами (вместе с верхней кромкой)
+STRIP = 20                  # плинтус с номерами столбцов
+OX = LEFT
+OY = TOP + WALL + STRIP
+FLOOR_W = C.GRID_W * CELL
+FLOOR_H = C.GRID_H * CELL
+WORLD_W = OX + FLOOR_W + RIM + 10
+WORLD_H = OY + FLOOR_H + RIM + 12
+ROOM_R = 16
+WORK_DY = 7                 # бот за столом сидит ниже, чтобы монитор был виден
+
+SHORT = {"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"}
+
+# ------------------------------------------------------------------ цвета офиса
+# Цвета, которых нет в theme.py: только для иллюстрации офиса.
+INK = "#252c39"             # визоры, мониторы, тёмные детали
+INK_2 = "#3a4353"
+STEEL = "#8b95a5"           # металл: стойки, ножки
+STEEL_LIGHT = "#b9c1cc"
+PAPER = "#eef1f4"           # «белые» вещи: не чисто белые, чтобы не резать глаз
+PAPER_SHADE = "#cdd4de"
+OUTLINE = "#a9b2bf"         # контур светлых предметов
+SHADE = (16, 22, 34)        # цвет теней: холодный сине-чёрный
+LABEL_INK = "#364052"       # текст на светлых подписях внутри офиса
+PILL_BG = "#eef1f5"
+PILL_BORDER = "#c2cad5"
+EYE = "#8ef0ff"
+EYE_TIRED = "#8b98ab"
+EYE_ERR = "#ff6b6b"
+LIGHT_IDLE = "#5aa9ff"      # лампочка на антенне
+LIGHT_WORK = "#3ddc84"
+LIGHT_DRINK = "#f5a623"
+COFFEE = "#7a4e34"
+CARDBOARD = "#c9a170"
+LEAF, LEAF_DARK = "#62b365", "#3d8a4d"
+WHEEL = "#3c4454"
+SUNLIGHT = "#fff3d6"        # пятна света из окон на полу
+STICKY = ["#ffe27a", "#ffb8d2", "#a9e2ff", "#c4f0a8"]
+# Цвета надписей движка рассчитаны на тёмный фон; на светлых «пилюлях» берём темнее.
+FLOATER_COLORS = {"#ffd84d": "#a66f00", "#7dff9b": "#23865a", "#ff9a7a": "#c4473d"}
+
+
+# ------------------------------------------------------------------ темы
+# Каждая следующая богаче: пол, стена, окна, город за окном, ковёр, декор.
+SKY = ("#7fbfe8", "#d9eef9")
+THEMES = [
+    {"name": "garage", "floor": "concrete", "fa": "#b9b4aa", "fb": "#aea99e",
+     "wall": ("#b5806b", "#a4705c"), "wall_kind": "brick", "strip": "#cbbfb0", "rim": "#6b5850",
+     "accent": "#d08b4e", "desk": "#d4b88f", "windows": 2, "win_w": 92, "sky": SKY, "city": 0,
+     "rug": None, "decor": ["boxes", "clock", "lamp"]},
+    {"name": "startup", "floor": "tiles", "fa": "#cdd4dc", "fb": "#c2cad4",
+     "wall": ("#d5dce5", "#c7cfda"), "wall_kind": "paint", "strip": "#e0e5ec", "rim": "#5b687b",
+     "accent": T.ACCENT, "desk": "#e2e6eb", "windows": 2, "win_w": 118, "sky": SKY, "city": 0,
+     "rug": None, "decor": ["plant", "board", "clock"]},
+    {"name": "small", "floor": "wood", "fa": "#d3b48d", "fb": "#c6a47c",
+     "wall": ("#e4dacb", "#d6c9b5"), "wall_kind": "paint", "strip": "#ece4d6", "rim": "#76624e",
+     "accent": "#b9875a", "desk": "#e6dccb", "windows": 3, "win_w": 108, "sky": SKY, "city": 1,
+     "rug": "#9cb597", "decor": ["plant", "clock", "board", "plant"]},
+    {"name": "company", "floor": "parquet", "fa": "#c9a37b", "fb": "#bb936a",
+     "wall": ("#d3dbe5", "#c3cdda"), "wall_kind": "wainscot", "strip": "#e0e6ee", "rim": "#536176",
+     "accent": "#5b84c4", "desk": "#e8e4dc", "windows": 3, "win_w": 116, "sky": SKY, "city": 2,
+     "rug": "#7f9bc6", "decor": ["plant", "logo", "clock", "plant"]},
+    {"name": "corp", "floor": "carpet", "fa": "#a9b2c0", "fb": "#a0a9b8",
+     "wall": ("#d2dae4", "#bfc9d6"), "wall_kind": "glass", "strip": "#dde3eb", "rim": "#48556a",
+     "accent": "#4f6fa3", "desk": "#ebedf0", "windows": 4, "win_w": 110, "sky": SKY, "city": 3,
+     "rug": "#998cc0", "decor": ["plant", "logo", "clock", "tv", "plant"]},
+    {"name": "tech", "floor": "tech", "fa": "#d0dadd", "fb": "#c7d2d6",
+     "wall": ("#d6e3e6", "#c3d5d9"), "wall_kind": "glass", "strip": "#e2ecee", "rim": "#3c5860",
+     "accent": "#2fb5a8", "desk": "#edf1f2", "windows": 4, "win_w": 112,
+     "sky": ("#6fc9e4", "#dcf5f2"), "city": 4, "rug": None,
+     "decor": ["plant", "logo", "clock", "tv", "plant"]},
+    {"name": "top", "floor": "marble", "fa": "#e2ddd4", "fb": "#d7d1c6",
+     "wall": ("#e9e1d3", "#d9cdb9"), "wall_kind": "luxe", "strip": "#efe8db", "rim": "#5e4f38",
+     "accent": "#d4a937", "desk": "#efe9de", "windows": 4, "win_w": 112,
+     "sky": ("#8fc2ea", "#fbd9a8"), "city": 4, "rug": "#c9ad6a",
+     "decor": ["trophy", "logo", "clock", "tv", "trophy"]},
+]
+
+
+# ------------------------------------------------------------------ утилиты
+def cx(x):
+    return OX + x * CELL
+
+
+def cy(y):
+    return OY + y * CELL
+
+
+def cell_at(px_, py_):
+    if px_ < OX or py_ < OY:
+        return None
+    x = int((px_ - OX) // CELL)
+    y = int((py_ - OY) // CELL)
+    if 0 <= x < C.GRID_W and 0 <= y < C.GRID_H:
+        return x, y
+    return None
+
+
+def _rgb(h):
+    h = h.lstrip("#")
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def mix(a, b, t):
+    ca, cb = _rgb(a), _rgb(b)
+    return "#%02x%02x%02x" % tuple(int(round(ca[i] + (cb[i] - ca[i]) * t)) for i in range(3))
+
+
+def lighten(c, t):
+    return mix(c, "#ffffff", t)
+
+
+def darken(c, t):
+    return mix(c, "#000000", t)
+
+
+def qc(c, a=1.0):
+    """QColor из '#rrggbb' или (r, g, b); a — непрозрачность 0..1."""
+    q = QColor(*c) if isinstance(c, tuple) else QColor(c)
+    q.setAlphaF(max(0.0, min(1.0, a)))
+    return q
+
+
+def shade(a):
+    return qc(SHADE, a)
+
+
+def bot_color(c):
+    """Цвета ботов в сохранении — из config; рисуем парные цвета из дизайн-системы."""
+    if c in C.BOT_COLORS:
+        return T.BOT_COLORS[C.BOT_COLORS.index(c) % len(T.BOT_COLORS)]
+    return c
+
+
+def task_soft(kind):
+    return mix(T.TASK[kind], PAPER, 0.72)
+
+
+_FONTS = {}
+
+
+def font(px, weight=QFont.DemiBold):
+    key = (px, weight)
+    f = _FONTS.get(key)
+    if f is None:
+        f = QFont(T.FAMILY)
+        f.setPixelSize(px)
+        f.setWeight(weight)
+        f.setHintingPreference(QFont.PreferNoHinting)
+        f.setStyleStrategy(QFont.PreferAntialias)
+        _FONTS[key] = f
+    return f
+
+
+def text_w(f, text):
+    return QFontMetricsF(f).horizontalAdvance(text)
+
+
+def rrect(p, x, y, w, h, r, brush, pen=None):
+    p.setPen(pen if pen is not None else Qt.NoPen)
+    p.setBrush(brush)
+    p.drawRoundedRect(QRectF(x, y, w, h), r, r)
+
+
+def ellipse(p, x, y, w, h, brush, pen=None):
+    p.setPen(pen if pen is not None else Qt.NoPen)
+    p.setBrush(brush)
+    p.drawEllipse(QRectF(x, y, w, h))
+
+
+def vgrad(y0, y1, *stops):
+    g = QLinearGradient(0, y0, 0, y1)
+    n = len(stops)
+    for i, s in enumerate(stops):
+        g.setColorAt(i / max(1, n - 1), s if isinstance(s, QColor) else qc(s))
+    return QBrush(g)
+
+
+def lgrad(x0, y0, x1, y1, *stops):
+    g = QLinearGradient(x0, y0, x1, y1)
+    n = len(stops)
+    for i, s in enumerate(stops):
+        g.setColorAt(i / max(1, n - 1), s if isinstance(s, QColor) else qc(s))
+    return QBrush(g)
+
+
+def rgrad(x, y, r, inner, outer):
+    g = QRadialGradient(x, y, r)
+    g.setColorAt(0, inner)
+    g.setColorAt(1, outer)
+    return QBrush(g)
+
+
+def pen(c, w=1.0, a=1.0, cap=Qt.RoundCap):
+    pn = QPen(c if isinstance(c, QColor) else qc(c, a), w)
+    pn.setCapStyle(cap)
+    pn.setJoinStyle(Qt.RoundJoin)
+    return pn
+
+
+def soft_shadow(p, rect, radius, blur, alpha, ellipse_=False):
+    """Мягкая тень из нескольких полупрозрачных слоёв (рисуется только в кеши)."""
+    n = 7
+    a_layer = 1 - (1 - alpha) ** (1 / n)
+    p.setPen(Qt.NoPen)
+    for i in range(n):
+        g = blur * (1 - i / (n - 1)) - blur / 2
+        r = QRectF(rect).adjusted(-g, -g, g, g)
+        p.setBrush(shade(a_layer))
+        if ellipse_:
+            p.drawEllipse(r)
+        else:
+            rr = max(0.0, radius + g)
+            p.drawRoundedRect(r, rr, rr)
+
+
+def poly(*pts):
+    return QPolygonF([QPointF(pts[i], pts[i + 1]) for i in range(0, len(pts), 2)])
+
+
+def wall_layout(th):
+    """Окна и простенки стены: [(x, w)], [(item, center_x, gap)]."""
+    n, ww = th["windows"], th["win_w"]
+    gap = (FLOOR_W - n * ww) / (n + 1)
+    windows = [(OX + gap + i * (ww + gap), ww) for i in range(n)]
+    gaps = [OX + gap / 2 + i * (ww + gap) for i in range(n + 1)]
+    return windows, [(item, gx, gap) for item, gx in zip(th["decor"], gaps)]
+
+
+WALL_Y0 = TOP + RIM                 # верх внутренней стены
+WALL_Y1 = TOP + WALL                # низ стены, начало плинтуса
+CLOCK_R = 13
+
+
+# ================================================================== РЕНДЕР
+class OfficeRenderer:
+    WORLD_W = WORLD_W
+    WORLD_H = WORLD_H
+
+    def __init__(self):
+        self._rs = None             # масштаб (пикселей устройства на единицу), в котором живут кеши
+        self._pending = None        # (масштаб, t) — новый масштаб, который ждёт, пока застынет
+        self._static = None
+        self._static_key = None
+        self._sprites = {}
+        self._banner_seen = None    # (баннер, тик появления)
+
+    # --- публичное -------------------------------------------------------
+    @staticmethod
+    def cell_at(x, y):
+        return cell_at(x, y)
+
+    @staticmethod
+    def cell_center(x, y):
+        return cx(x) + CELL / 2, cy(y) + CELL / 2
+
+    def paint(self, p, world, frac, t, hover=None):
+        p.save()
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        self._update_scale(p, t)
+        ti = max(0, min(world.rank_index, len(THEMES) - 1))
+        th = THEMES[ti]
+        tick = world.tick + frac
+
+        self._draw_static(p, ti, tuple(C.DESK_SLOTS[len(world.desks):]))
+        self._clock(p, th, world, frac)
+        if hover:
+            self._hover(p, th, hover)
+
+        items = [(C.INBOX_POS[1] + 0.5, 0, lambda: self._inbox(p, world, t)),
+                 (C.OUTBOX_POS[1] + 0.5, 0, lambda: self._outbox(p, world, tick, t)),
+                 (C.COFFEE_POS[1] + 0.5, 0, lambda: self._coffee(p, world, t))]
+        for desk in world.desks:
+            items.append((desk.y + 0.5, 0, lambda d=desk: self._desk(p, ti, d, t)))
+        positions = {}
+        for bot in world.bots:
+            bx, by, dirv, prog = self._bot_pos(bot, frac)
+            positions[bot.id] = (bx, by)
+            items.append((by + 0.6, 1, lambda b=bot, bx=bx, by=by, dv=dirv, pr=prog:
+                          self._bot(p, world, b, bx, by, dv, pr, t)))
+        items.sort(key=lambda it: (it[0], it[1]))
+        for _, _, fn in items:
+            fn()
+
+        self._labels(p, world)
+        for bot in world.bots:
+            if bot.speech and bot.speech_until > world.tick:
+                bx, by = positions[bot.id]
+                self._bubble(p, bot, bx, by)
+        self._floaters(p, world, tick)
+        self._banner(p, world, tick)
+        p.restore()
+
+    # --- масштаб и кеши ---------------------------------------------------
+    def _update_scale(self, p, t):
+        tr = p.deviceTransform()
+        s = math.hypot(tr.m11(), tr.m12()) or 1.0
+        s = max(0.25, min(s, 8.0))
+        if self._rs is None or abs(s / self._rs - 1) > 0.15:
+            self._set_scale(s)
+            self._pending = None
+        elif abs(s - self._rs) > 1e-3:
+            # масштаб немного другой: рисуем старый кеш с пересчётом, а когда зум застынет — обновляем
+            if self._pending is None or abs(self._pending[0] - s) > 1e-3:
+                self._pending = (s, t)
+            elif t - self._pending[1] > 0.25:
+                self._set_scale(s)
+                self._pending = None
+        else:
+            self._pending = None
+
+    def _set_scale(self, s):
+        self._rs = s
+        self._static = None
+        self._static_key = None
+        self._sprites.clear()
+
+    def _image(self, w, h):
+        img = QImage(max(1, math.ceil(w * self._rs)), max(1, math.ceil(h * self._rs)),
+                     QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        return img
+
+    @staticmethod
+    def _begin(img, scale, ox=0.0, oy=0.0):
+        q = QPainter(img)
+        q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        q.scale(scale, scale)
+        q.translate(-ox, -oy)
+        return q
+
+    def _sprite(self, p, key, rect, fn, x, y):
+        """Нарисовать закешированный спрайт: fn(q) рисует его в локальных координатах,
+        rect — его границы в тех же координатах; (x, y) — где на офисе локальный (0, 0)."""
+        hit = self._sprites.get(key)
+        if hit is None:
+            rect = QRectF(*rect)
+            img = self._image(rect.width(), rect.height())
+            q = self._begin(img, self._rs, rect.x(), rect.y())
+            fn(q)
+            q.end()
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(self._rs)
+            hit = (pm, rect.x(), rect.y())
+            self._sprites[key] = hit
+            if len(self._sprites) > 600:
+                self._sprites.pop(next(iter(self._sprites)))
+        pm, ox, oy = hit
+        p.drawPixmap(self._snap(p, x + ox, y + oy), pm)
+
+    @staticmethod
+    def _snap(p, x, y):
+        """Точка, выровненная по пикселю устройства: спрайты копируются без размытия."""
+        tr = p.deviceTransform()
+        if tr.m12() or tr.m21():
+            return QPointF(x, y)
+        dx = round(tr.m11() * x + tr.dx())
+        dy = round(tr.m22() * y + tr.dy())
+        return QPointF((dx - tr.dx()) / tr.m11(), (dy - tr.dy()) / tr.m22())
+
+    # ================================================================ СТАТИКА
+    def _draw_static(self, p, ti, empty):
+        key = (ti, empty)
+        if self._static is None or self._static_key != key:
+            img = self._image(WORLD_W, WORLD_H)
+            q = self._begin(img, self._rs)
+            self._paint_static(q, THEMES[ti], empty)
+            q.end()
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(self._rs)
+            self._static, self._static_key = pm, key
+        p.drawPixmap(self._snap(p, 0, 0), self._static)
+
+    def _paint_static(self, p, th, empty):
+        outer = QRectF(OX - RIM, TOP, FLOOR_W + 2 * RIM, OY + FLOOR_H + RIM - TOP)
+        inner = QRectF(OX, WALL_Y0, FLOOR_W, OY + FLOOR_H - WALL_Y0)
+        # тень комнаты на холсте
+        soft_shadow(p, outer.translated(0, 7), ROOM_R + 2, 18, 0.55)
+        soft_shadow(p, outer.translated(0, 2), ROOM_R, 4, 0.35)
+        # кромка стен (комната в разрезе)
+        rim = th["rim"]
+        rrect(p, outer.x(), outer.y(), outer.width(), outer.height(), ROOM_R,
+              vgrad(outer.top(), outer.bottom(), lighten(rim, 0.12), rim, darken(rim, 0.12)))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(lighten(rim, 0.35), 1, 0.9))
+        p.drawRoundedRect(outer.adjusted(0.5, 0.5, -0.5, -0.5), ROOM_R, ROOM_R)
+
+        clip = QPainterPath()
+        clip.addRoundedRect(inner, ROOM_R - RIM + 2, ROOM_R - RIM + 2)
+        p.save()
+        p.setClipPath(clip)
+        rnd = random.Random(sum(map(ord, th["name"])))
+        self._floor(p, th, rnd)
+        if th["rug"]:
+            self._rug(p, th)
+        self._sun_pools(p, th)
+        self._floor_ao(p)
+        self._wall(p, th, rnd)
+        self._strip(p, th)
+        self._slots(p, empty)
+        p.restore()
+        # тонкая тёмная линия по краю пола: комната читается чётко
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(darken(rim, 0.3), 1, 0.6))
+        p.drawRoundedRect(inner, ROOM_R - RIM + 2, ROOM_R - RIM + 2)
+        # номера строк слева, на холсте
+        f = font(10)
+        p.setFont(f)
+        p.setPen(qc(T.MUTED))
+        for j in range(C.GRID_H):
+            p.drawText(QRectF(0, cy(j), OX - RIM - 2, CELL), Qt.AlignCenter, str(j))
+
+    # --- пол ---
+    def _floor(self, p, th, rnd):
+        kind, fa, fb = th["floor"], th["fa"], th["fb"]
+        x0, y0 = OX, OY
+        p.fillRect(QRectF(x0, y0, FLOOR_W, FLOOR_H), qc(fa))
+
+        def cells():
+            for yy in range(C.GRID_H):
+                for xx in range(C.GRID_W):
+                    yield xx, yy, cx(xx), cy(yy)
+
+        def speckle(n, light_a, dark_a, r=0.55):
+            p.setPen(Qt.NoPen)
+            for _ in range(n):
+                sx, sy = rnd.uniform(x0, x0 + FLOOR_W), rnd.uniform(y0, y0 + FLOOR_H)
+                p.setBrush(qc("#ffffff", light_a) if rnd.random() < 0.5 else shade(dark_a))
+                rr_ = r * rnd.uniform(0.6, 1.4)
+                p.drawEllipse(QPointF(sx, sy), rr_, rr_)
+
+        if kind == "concrete":
+            for xx, yy, px_, py_ in cells():
+                p.fillRect(QRectF(px_, py_, CELL, CELL), qc(mix(fa, fb, rnd.random() * 0.8)))
+            for _ in range(18):          # пятна и потёртости
+                sx, sy = rnd.uniform(x0, x0 + FLOOR_W), rnd.uniform(y0, y0 + FLOOR_H)
+                r = rnd.uniform(14, 38)
+                p.setPen(Qt.NoPen)
+                p.setBrush(rgrad(sx, sy, r, qc("#6b6252", rnd.uniform(0.06, 0.12)), qc("#6b6252", 0)))
+                p.drawEllipse(QPointF(sx, sy), r, r * 0.65)
+            speckle(1800, 0.25, 0.10)
+            self._seams(p, shade(0.16), qc("#ffffff", 0.28))
+        elif kind == "tiles":
+            for xx, yy, px_, py_ in cells():
+                c = fa if (xx + yy) % 2 else fb
+                p.fillRect(QRectF(px_, py_, CELL, CELL), vgrad(py_, py_ + CELL, lighten(c, 0.06), c))
+            self._seams(p, shade(0.16), qc("#ffffff", 0.55), wide=True)
+        elif kind == "wood":
+            ph = CELL / 3
+            seam = darken(fb, 0.16)
+            for row in range(C.GRID_H * 3):
+                py_ = y0 + row * ph
+                xx = x0 - rnd.uniform(0, 120)
+                while xx < x0 + FLOOR_W:
+                    L = rnd.uniform(90, 170)
+                    col = mix(fa, fb, rnd.random())
+                    a, b = max(xx, x0), min(xx + L, x0 + FLOOR_W)
+                    if b - a > 1:
+                        p.fillRect(QRectF(a, py_, b - a, ph), vgrad(py_, py_ + ph, lighten(col, 0.05), col))
+                        p.setPen(pen(darken(col, 0.07), 0.6, 0.8))
+                        for _ in range(2):
+                            gy = py_ + rnd.uniform(3, ph - 3)
+                            path = QPainterPath(QPointF(a + 3, gy))
+                            path.cubicTo(a + (b - a) * 0.3, gy + rnd.uniform(-1.2, 1.2),
+                                         a + (b - a) * 0.7, gy + rnd.uniform(-1.2, 1.2), b - 3, gy)
+                            p.setBrush(Qt.NoBrush)
+                            p.drawPath(path)
+                        p.setPen(pen(seam, 0.8, 0.9, Qt.FlatCap))
+                        p.drawLine(QPointF(b, py_), QPointF(b, py_ + ph))
+                    xx += L
+                p.setPen(pen(seam, 0.8, 0.8, Qt.FlatCap))
+                p.drawLine(QPointF(x0, py_), QPointF(x0 + FLOOR_W, py_))
+            self._seams(p, shade(0.10), None)
+        elif kind == "parquet":
+            q = CELL / 2
+            line = darken(fb, 0.14)
+            p.setPen(pen(line, 0.6, 0.9, Qt.FlatCap))
+            for row in range(C.GRID_H * 2):
+                for col in range(C.GRID_W * 2):
+                    px_, py_ = x0 + col * q, y0 + row * q
+                    vertical = (row + col) % 2 == 0
+                    for i in range(3):
+                        c = mix(fa, fb, rnd.random())
+                        if vertical:
+                            r = QRectF(px_ + i * q / 3, py_, q / 3, q)
+                            p.setBrush(lgrad(r.left(), 0, r.right(), 0, lighten(c, 0.05), c))
+                        else:
+                            r = QRectF(px_, py_ + i * q / 3, q, q / 3)
+                            p.setBrush(vgrad(r.top(), r.bottom(), lighten(c, 0.05), c))
+                        p.drawRect(r)
+            p.fillRect(QRectF(x0, y0, FLOOR_W, FLOOR_H), qc("#fff6e8", 0.10))
+            self._seams(p, shade(0.16), None)
+        elif kind == "carpet":
+            # ковровая плитка: соседние плитки повёрнуты на 90°, как в настоящих офисах
+            for xx, yy, px_, py_ in cells():
+                p.fillRect(QRectF(px_, py_, CELL, CELL), qc(fa if (xx + yy) % 2 else fb))
+                p.setPen(pen("#ffffff", 0.7, 0.10, Qt.FlatCap))
+                for k in range(3, CELL, 3):
+                    if (xx + yy) % 2:
+                        p.drawLine(QPointF(px_ + k, py_ + 1), QPointF(px_ + k, py_ + CELL - 1))
+                    else:
+                        p.drawLine(QPointF(px_ + 1, py_ + k), QPointF(px_ + CELL - 1, py_ + k))
+            speckle(2600, 0.16, 0.10, 0.45)
+            self._seams(p, shade(0.14), None)
+        elif kind == "tech":
+            acc = th["accent"]
+            for xx, yy, px_, py_ in cells():
+                c = fa if (xx + yy) % 2 else fb
+                p.fillRect(QRectF(px_, py_, CELL, CELL), vgrad(py_, py_ + CELL, lighten(c, 0.08), c))
+            self._seams(p, qc(darken(acc, 0.1), 0.30), qc("#ffffff", 0.7))
+            p.setPen(Qt.NoPen)
+            for i in range(1, C.GRID_W):
+                for j in range(1, C.GRID_H):
+                    px_, py_ = cx(i), cy(j)
+                    p.setBrush(rgrad(px_, py_, 7, qc(acc, 0.45), qc(acc, 0)))
+                    p.drawEllipse(QPointF(px_, py_), 7, 7)
+                    p.setBrush(qc(lighten(acc, 0.35)))
+                    p.drawEllipse(QPointF(px_, py_), 1.5, 1.5)
+        elif kind == "marble":
+            for xx, yy, px_, py_ in cells():
+                c = mix(fa, fb, rnd.random() * 0.8)
+                p.fillRect(QRectF(px_, py_, CELL, CELL),
+                           lgrad(px_, py_, px_ + CELL, py_ + CELL, lighten(c, 0.08), c))
+            p.setBrush(Qt.NoBrush)
+            for _ in range(34):
+                path = QPainterPath(QPointF(rnd.uniform(x0, x0 + FLOOR_W), rnd.uniform(y0, y0 + FLOOR_H)))
+                ang = rnd.uniform(0, math.pi)
+                for _ in range(6):
+                    ang += rnd.uniform(-0.6, 0.6)
+                    cur = path.currentPosition()
+                    L = rnd.uniform(12, 22)
+                    path.quadTo(cur.x() + math.cos(ang + 0.4) * L * 0.6, cur.y() + math.sin(ang + 0.4) * L * 0.6,
+                                cur.x() + math.cos(ang) * L, cur.y() + math.sin(ang) * L)
+                p.setPen(pen("#8a8378", rnd.uniform(0.5, 1.1), rnd.uniform(0.10, 0.22)))
+                p.drawPath(path)
+            self._seams(p, qc(th["accent"], 0.50), qc("#ffffff", 0.5))
+
+    def _seams(self, p, dark, light, wide=False):
+        """Швы между клетками: по ним игроку легко считать координаты."""
+        if light is not None:
+            p.setPen(QPen(light, 1.6 if wide else 0.9))
+            for i in range(1, C.GRID_W):
+                p.drawLine(QPointF(cx(i) + 0.7, OY), QPointF(cx(i) + 0.7, OY + FLOOR_H))
+            for j in range(1, C.GRID_H):
+                p.drawLine(QPointF(OX, cy(j) + 0.7), QPointF(OX + FLOOR_W, cy(j) + 0.7))
+        p.setPen(QPen(dark, 0.8))
+        for i in range(1, C.GRID_W):
+            p.drawLine(QPointF(cx(i), OY), QPointF(cx(i), OY + FLOOR_H))
+        for j in range(1, C.GRID_H):
+            p.drawLine(QPointF(OX, cy(j)), QPointF(OX + FLOOR_W, cy(j)))
+
+    def _rug(self, p, th):
+        r = th["rug"]
+        box = QRectF(cx(2) + 10, cy(3) + 12, cx(12) - cx(2) - 20, cy(6) - cy(3) - 24)
+        soft_shadow(p, box.translated(0, 2), 10, 4, 0.30)
+        rrect(p, box.x(), box.y(), box.width(), box.height(), 10, vgrad(box.top(), box.bottom(), lighten(r, 0.12), r))
+        # ворс
+        rnd = random.Random(7)
+        p.setPen(Qt.NoPen)
+        for _ in range(900):
+            p.setBrush(qc("#ffffff", 0.08) if rnd.random() < 0.5 else shade(0.06))
+            p.drawEllipse(QPointF(rnd.uniform(box.left() + 3, box.right() - 3),
+                                  rnd.uniform(box.top() + 3, box.bottom() - 3)), 0.5, 0.5)
+        edge = th["accent"] if th["name"] == "top" else darken(r, 0.18)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(edge, 2.2))
+        p.drawRoundedRect(box.adjusted(7, 7, -7, -7), 6, 6)
+        p.setPen(pen(lighten(r, 0.4), 1))
+        p.drawRoundedRect(box.adjusted(12, 12, -12, -12), 4, 4)
+        mx, my = box.center().x(), box.center().y()
+        p.setPen(pen(edge, 1.4))
+        p.drawPolygon(poly(mx - 44, my, mx, my - 19, mx + 44, my, mx, my + 19))
+        p.setBrush(qc(lighten(r, 0.3)))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(poly(mx - 14, my, mx, my - 6, mx + 14, my, mx, my + 6))
+        # бахрома по коротким краям
+        p.setPen(pen(lighten(r, 0.45), 0.8, 0.9))
+        for k in range(int(box.top()) + 4, int(box.bottom()) - 3, 3):
+            p.drawLine(QPointF(box.left() - 3, k), QPointF(box.left(), k))
+            p.drawLine(QPointF(box.right(), k), QPointF(box.right() + 3, k))
+
+    def _sun_pools(self, p, th):
+        """Тёплые пятна света от окон на полу: свет падает сверху-слева."""
+        windows, _ = wall_layout(th)
+        p.setPen(Qt.NoPen)
+        depth = 190
+        for wx, ww in windows:
+            p.setBrush(vgrad(OY, OY + depth, qc(SUNLIGHT, 0.20), qc(SUNLIGHT, 0.07), qc(SUNLIGHT, 0)))
+            p.drawPolygon(poly(wx + 6, OY, wx + ww - 6, OY, wx + ww + 52, OY + depth, wx + 46, OY + depth))
+
+    def _floor_ao(self, p):
+        """Затенение пола у стен."""
+        p.fillRect(QRectF(OX, OY, FLOOR_W, 16), vgrad(OY, OY + 16, shade(0.26), shade(0)))
+        p.fillRect(QRectF(OX, OY, 12, FLOOR_H), lgrad(OX, 0, OX + 12, 0, shade(0.16), shade(0)))
+        p.fillRect(QRectF(OX + FLOOR_W - 12, OY, 12, FLOOR_H),
+                   lgrad(OX + FLOOR_W - 12, 0, OX + FLOOR_W, 0, shade(0), shade(0.16)))
+        p.fillRect(QRectF(OX, OY + FLOOR_H - 12, FLOOR_W, 12),
+                   vgrad(OY + FLOOR_H - 12, OY + FLOOR_H, shade(0), shade(0.16)))
+
+    # --- стена ---
+    def _wall(self, p, th, rnd):
+        x0, x1 = OX, OX + FLOOR_W
+        y0, y1 = WALL_Y0, WALL_Y1
+        h = y1 - y0
+        p.fillRect(QRectF(x0, y0, FLOOR_W, h), vgrad(y0, y1, th["wall"][0], th["wall"][1]))
+        kind = th["wall_kind"]
+        if kind == "brick":
+            bh, bw = 8, 24
+            for row in range(int(h / bh) + 1):
+                yy = y0 + row * bh
+                xx = x0 - (row % 2) * bw / 2
+                while xx < x1:
+                    c = mix(th["wall"][0], th["wall"][1], rnd.random())
+                    if rnd.random() < 0.2:
+                        c = lighten(c, 0.08)
+                    rrect(p, xx + 0.6, yy + 0.6, bw - 1.2, bh - 1.2, 1.2,
+                          vgrad(yy, yy + bh, lighten(c, 0.06), darken(c, 0.04)))
+                    xx += bw
+            p.fillRect(QRectF(x0, y0, FLOOR_W, h), qc("#e8d6c6", 0.08))
+        elif kind == "wainscot":
+            wy = y1 - 18
+            p.fillRect(QRectF(x0, wy, FLOOR_W, 18), vgrad(wy, y1, darken(th["wall"][1], 0.06),
+                                                           darken(th["wall"][1], 0.12)))
+            p.setPen(pen(lighten(th["wall"][0], 0.5), 1.2, 0.9, Qt.FlatCap))
+            p.drawLine(QPointF(x0, wy), QPointF(x1, wy))
+            p.setPen(pen(darken(th["wall"][1], 0.2), 0.8, 0.7, Qt.FlatCap))
+            for k in range(int(x0) + 26, int(x1), 52):
+                p.drawLine(QPointF(k, wy + 3), QPointF(k, y1 - 3))
+        elif kind == "glass":
+            acc = th["accent"]
+            # стеклянные панели и профили
+            for i, k in enumerate(range(int(x0), int(x1), 52)):
+                p.fillRect(QRectF(k, y0, 52, h), lgrad(k, y0, k + 52, y1, qc("#ffffff", 0.10), qc("#ffffff", 0.0),
+                                                       qc("#ffffff", 0.06)))
+                p.setPen(pen(darken(acc, 0.1), 1, 0.30, Qt.FlatCap))
+                p.drawLine(QPointF(k, y0), QPointF(k, y1))
+            if th["name"] == "tech":
+                p.fillRect(QRectF(x0, y1 - 4, FLOOR_W, 2), qc(acc, 0.65))
+                p.fillRect(QRectF(x0, y1 - 10, FLOOR_W, 8), vgrad(y1 - 10, y1 - 2, qc(acc, 0), qc(acc, 0.22)))
+        elif kind == "luxe":
+            p.setPen(pen(darken(th["wall"][1], 0.06), 0.8, 0.6, Qt.FlatCap))
+            for k in range(int(x0) + 6, int(x1), 12):
+                p.drawLine(QPointF(k, y0), QPointF(k, y1))
+            p.fillRect(QRectF(x0, y0, FLOOR_W, 3), qc(th["accent"], 0.9))
+            p.fillRect(QRectF(x0, y1 - 6, FLOOR_W, 1.4), qc(th["accent"], 0.8))
+        # свет от потолка
+        p.fillRect(QRectF(x0, y0, FLOOR_W, 10), vgrad(y0, y0 + 10, shade(0.18), shade(0)))
+
+        windows, decor = wall_layout(th)
+        for wx, ww in windows:
+            self._window(p, th, wx, y0 + 8, ww, h - 19)
+        for item, gx, gap in decor:
+            self._decor(p, th, item, gx, gap)
+
+    def _window(self, p, th, x, y, w, h):
+        rnd = random.Random(int(x) * 7 + len(th["name"]))
+        frame = mix(PAPER, th["wall"][0], 0.25)
+        soft_shadow(p, QRectF(x - 3, y - 1, w + 6, h + 6), 4, 4, 0.30)
+        rrect(p, x - 4, y - 4, w + 8, h + 8, 4, vgrad(y - 4, y + h + 4, lighten(frame, 0.3), frame),
+              pen(darken(frame, 0.18), 0.8))
+        sky = th["sky"]
+        p.fillRect(QRectF(x, y, w, h), vgrad(y, y + h, sky[0], sky[1]))
+        if th["name"] == "top":          # закатное солнце
+            sx, sy = x + w * 0.7, y + h * 0.78
+            p.setPen(Qt.NoPen)
+            p.setBrush(rgrad(sx, sy, 22, qc("#fff2c2", 0.95), qc("#ffd27a", 0)))
+            p.drawEllipse(QPointF(sx, sy), 22, 22)
+        p.setPen(Qt.NoPen)
+        for _ in range(2):              # облака
+            ccx, ccy = rnd.uniform(x + 10, x + w - 22), rnd.uniform(y + 5, y + h * 0.42)
+            p.setBrush(qc("#ffffff", 0.85))
+            for k in range(4):
+                r = rnd.uniform(3, 5.5)
+                p.drawEllipse(QPointF(ccx + k * 4, ccy + (1 if k in (0, 3) else 0)), r, r * 0.72)
+        city = th["city"]
+        if city:
+            layers = [(0.55, "#b9cbe0", 0.0), (0.85, "#9cb1cb", 0.25)] if city >= 2 else [(0.8, "#b4c6dc", 0.0)]
+            for depth, base, lit in layers:
+                xx = x
+                while xx < x + w:
+                    bw = rnd.uniform(7, 15)
+                    bh = rnd.uniform(0.25, 0.38 + 0.1 * city) * h * depth
+                    r = QRectF(xx, y + h - bh, min(bw, x + w - xx), bh)
+                    p.fillRect(r, vgrad(r.top(), r.bottom(), lighten(base, 0.1), base))
+                    if city >= 3 and lit:
+                        p.setBrush(qc("#fff4cf", 0.85))
+                        for wy in range(int(r.top() + 3), int(r.bottom() - 2), 4):
+                            for wx2 in range(int(r.left() + 2), int(r.right() - 1), 3):
+                                if rnd.random() < 0.35:
+                                    p.drawRect(QRectF(wx2, wy, 1.2, 1.6))
+                    if city >= 4 and bh > h * 0.5 and rnd.random() < 0.5:
+                        p.fillRect(QRectF(r.center().x() - 0.4, r.top() - 4, 0.8, 4), qc(base))
+                    xx += bw + rnd.uniform(0, 2.5)
+        # блик и переплёт
+        p.setBrush(qc("#ffffff", 0.22))
+        p.drawPolygon(poly(x + w * 0.14, y, x + w * 0.30, y, x + w * 0.12, y + h, x - 0.1, y + h))
+        p.setBrush(qc("#ffffff", 0.12))
+        p.drawPolygon(poly(x + w * 0.36, y, x + w * 0.41, y, x + w * 0.23, y + h, x + w * 0.18, y + h))
+        p.fillRect(QRectF(x + w / 2 - 1.2, y, 2.4, h), qc(frame))
+        p.setPen(pen(darken(frame, 0.2), 0.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(x, y, w, h))
+        rrect(p, x - 7, y + h + 2, w + 14, 4, 1.5, vgrad(y + h + 2, y + h + 6, lighten(frame, 0.35), frame),
+              pen(darken(frame, 0.2), 0.6))
+
+    def _decor(self, p, th, item, x, gap):
+        y0, y1 = WALL_Y0, WALL_Y1
+        acc = th["accent"]
+        if item == "clock":
+            c = QPointF(x, y0 + 24)
+            soft_shadow(p, QRectF(c.x() - CLOCK_R, c.y() - CLOCK_R + 2, 2 * CLOCK_R, 2 * CLOCK_R), 0, 3, 0.35,
+                        ellipse_=True)
+            p.setPen(Qt.NoPen)
+            p.setBrush(vgrad(c.y() - CLOCK_R, c.y() + CLOCK_R, lighten(acc, 0.2), darken(acc, 0.15)))
+            p.drawEllipse(c, CLOCK_R, CLOCK_R)
+            p.setBrush(rgrad(c.x() - 3, c.y() - 4, CLOCK_R * 1.3, qc("#f7f8fa"), qc("#dde2e9")))
+            p.drawEllipse(c, CLOCK_R - 2, CLOCK_R - 2)
+            for i in range(12):
+                a = i * math.pi / 6
+                r1 = 7.6 if i % 3 == 0 else 8.8
+                p.setPen(pen(LABEL_INK if i % 3 == 0 else "#8792a3", 1.1 if i % 3 == 0 else 0.7))
+                p.drawLine(QPointF(c.x() + r1 * math.cos(a), c.y() + r1 * math.sin(a)),
+                           QPointF(c.x() + 9.8 * math.cos(a), c.y() + 9.8 * math.sin(a)))
+        elif item == "plant":
+            self._plant(p, th, x, y1 + 2, 1.0)
+        elif item == "lamp":
+            p.setPen(pen(INK_2, 1))
+            p.drawLine(QPointF(x, y0), QPointF(x, y0 + 16))
+            p.setPen(Qt.NoPen)
+            p.setBrush(rgrad(x, y0 + 26, 30, qc("#ffe9b0", 0.55), qc("#ffe9b0", 0)))
+            p.drawEllipse(QPointF(x, y0 + 30), 30, 22)
+            p.setBrush(vgrad(y0 + 15, y0 + 25, lighten(acc, 0.15), darken(acc, 0.1)))
+            p.drawPolygon(poly(x - 10, y0 + 25, x + 10, y0 + 25, x + 5, y0 + 15, x - 5, y0 + 15))
+            p.setBrush(qc("#fff7dc"))
+            p.drawEllipse(QPointF(x, y0 + 26), 3.6, 2.2)
+        elif item == "boxes":
+            base = y1 + 2
+            for bx, bw, bh, by in [(-18, 19, 16, 0), (1, 17, 13, 0), (-10, 16, 12, 16)]:
+                r = QRectF(x + bx, base - by - bh, bw, bh)
+                if by == 0:
+                    soft_shadow(p, r.translated(1, 2), 1, 3, 0.25)
+                rrect(p, r.x(), r.y(), r.width(), r.height(), 1.2,
+                      vgrad(r.top(), r.bottom(), lighten(CARDBOARD, 0.12), darken(CARDBOARD, 0.06)),
+                      pen(darken(CARDBOARD, 0.22), 0.7))
+                p.fillRect(QRectF(r.center().x() - 1.6, r.top(), 3.2, r.height()), qc("#ead2a8", 0.9))
+        elif item == "board":
+            w = min(gap - 12, 62)
+            r = QRectF(x - w / 2, y0 + 7, w, 32)
+            soft_shadow(p, r.translated(0, 2), 3, 3, 0.30)
+            rrect(p, r.x() - 2, r.y() - 2, r.width() + 4, r.height() + 4, 3, qc(STEEL_LIGHT))
+            rrect(p, r.x(), r.y(), r.width(), r.height(), 2, vgrad(r.top(), r.bottom(), "#f4f6f8", "#e3e8ee"))
+            rnd = random.Random(int(x))
+            for i, col in enumerate([T.TASK["doc"], T.BAD, T.TASK["code"]]):
+                yy = r.top() + 7 + i * 6
+                p.setPen(pen(col, 1.2))
+                p.drawLine(QPointF(r.left() + 5, yy), QPointF(r.left() + 5 + rnd.uniform(12, w * 0.55), yy))
+            for i, col in enumerate(STICKY[:3]):
+                sx = r.right() - 11 - i * 9
+                p.save()
+                p.translate(sx + 3.5, r.bottom() - 8)
+                p.rotate((-1) ** i * 6)
+                rrect(p, -3.5, -3.5, 7, 7, 0.6, qc(col), pen(darken(col, 0.15), 0.4))
+                p.restore()
+            p.fillRect(QRectF(r.left() + 4, r.bottom() + 1.5, w - 8, 2), qc(STEEL))
+        elif item == "logo":
+            w = min(gap - 8, 74)
+            compact = w < 56
+            if compact:
+                w = 30
+            r = QRectF(x - w / 2, y0 + 10, w, 28)
+            soft_shadow(p, r.translated(0, 2), 7, 3, 0.30)
+            if th["name"] == "tech":
+                p.setPen(Qt.NoPen)
+                p.setBrush(rgrad(x, r.center().y(), w * 0.8, qc(acc, 0.35), qc(acc, 0)))
+                p.drawEllipse(r.center(), w * 0.8, 24)
+            rrect(p, r.x(), r.y(), r.width(), r.height(), 7, vgrad(r.top(), r.bottom(), "#f4f6f9", "#dfe4eb"),
+                  pen(lighten(acc, 0.3), 1))
+            ix = x - 6.5 if compact else r.left() + 6
+            rrect(p, ix, r.top() + 6, 13, 15, 4, vgrad(r.top() + 6, r.top() + 21, lighten(acc, 0.2), acc))
+            p.setBrush(qc("#ffffff"))
+            p.drawEllipse(QPointF(ix + 4.3, r.top() + 13), 1.6, 1.9)
+            p.drawEllipse(QPointF(ix + 8.7, r.top() + 13), 1.6, 1.9)
+            p.setPen(pen(acc, 1))
+            p.drawLine(QPointF(ix + 6.5, r.top() + 6), QPointF(ix + 6.5, r.top() + 3))
+            if not compact:
+                tx = QRectF(ix + 14, r.top() + 4, r.right() - ix - 16, 12)
+                p.setFont(font(9, QFont.Bold))
+                p.setPen(qc(LABEL_INK))
+                p.drawText(tx, Qt.AlignCenter, "Бот")
+                p.setFont(font(7, QFont.DemiBold))
+                p.setPen(qc(darken(acc, 0.15)))
+                p.drawText(tx.translated(0, 10), Qt.AlignCenter, "офис")
+        elif item == "tv":
+            w = min(gap - 8, 48)
+            r = QRectF(x - w / 2, y0 + 9, w, 30)
+            soft_shadow(p, r.translated(0, 2), 3, 3, 0.35)
+            rrect(p, r.x(), r.y(), r.width(), r.height(), 3, qc(INK))
+            s = r.adjusted(2, 2, -2, -2)
+            p.fillRect(s, vgrad(s.top(), s.bottom(), "#203445", "#152230"))
+            # график дохода на экране
+            path = QPainterPath(QPointF(s.left() + 2, s.bottom() - 4))
+            vals = [0.2, 0.35, 0.3, 0.5, 0.45, 0.7, 0.85]
+            for i, v in enumerate(vals):
+                path.lineTo(s.left() + 2 + i * (s.width() - 4) / (len(vals) - 1), s.bottom() - 4 - v * (s.height() - 9))
+            fill = QPainterPath(path)
+            fill.lineTo(s.right() - 2, s.bottom() - 2)
+            fill.lineTo(s.left() + 2, s.bottom() - 2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(vgrad(s.top(), s.bottom(), qc(T.MONEY, 0.45), qc(T.MONEY, 0.02)))
+            p.drawPath(fill)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(T.MONEY, 1.1))
+            p.drawPath(path)
+            p.setPen(pen(acc, 1.0, 0.9))
+            p.drawLine(QPointF(s.left() + 3, s.top() + 3), QPointF(s.left() + 12, s.top() + 3))
+        elif item == "trophy":
+            gold = acc
+            # полка
+            rrect(p, x - 14, y0 + 38, 28, 3, 1, vgrad(y0 + 38, y0 + 41, lighten(gold, 0.3), darken(gold, 0.2)))
+            soft_shadow(p, QRectF(x - 9, y0 + 35, 18, 5), 2, 2, 0.3, ellipse_=True)
+            p.setPen(pen(darken(gold, 0.05), 2.0))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QRectF(x - 14, y0 + 12, 10, 10), 90 * 16, 180 * 16)
+            p.drawArc(QRectF(x + 4, y0 + 12, 10, 10), -90 * 16, 180 * 16)
+            path = QPainterPath(QPointF(x - 9, y0 + 9))
+            path.lineTo(x + 9, y0 + 9)
+            path.cubicTo(x + 9, y0 + 22, x + 4, y0 + 26, x, y0 + 26)
+            path.cubicTo(x - 4, y0 + 26, x - 9, y0 + 22, x - 9, y0 + 9)
+            p.setPen(Qt.NoPen)
+            p.setBrush(lgrad(x - 9, 0, x + 9, 0, "#fff0b8", gold, darken(gold, 0.15)))
+            p.drawPath(path)
+            p.fillRect(QRectF(x - 1.6, y0 + 25, 3.2, 6), qc(darken(gold, 0.1)))
+            rrect(p, x - 8, y0 + 31, 16, 6, 1.5, vgrad(y0 + 31, y0 + 37, "#4a3f30", "#2f281f"))
+            p.setFont(font(8, QFont.Bold))
+            p.setPen(qc("#7a5400"))
+            p.drawText(QRectF(x - 6, y0 + 10, 12, 12), Qt.AlignCenter, "1")
+
+    def _plant(self, p, th, x, base, k):
+        rnd = random.Random(int(x) * 3 + 1)
+        soft_shadow(p, QRectF(x - 10 * k, base - 4 * k, 20 * k, 6 * k), 0, 3, 0.35, ellipse_=True)
+        for i in range(11):
+            a = -math.pi / 2 + rnd.uniform(-1.15, 1.15)
+            L = rnd.uniform(11, 19) * k
+            sx, sy = x, base - 12 * k
+            ex, ey = sx + math.cos(a) * L, sy + math.sin(a) * L
+            p.setPen(pen(LEAF_DARK, 1.0 * k))
+            p.drawLine(QPointF(sx, sy), QPointF(ex, ey))
+            col = LEAF if i % 2 else LEAF_DARK
+            p.save()
+            p.translate(ex, ey)
+            p.rotate(math.degrees(a))
+            p.setPen(Qt.NoPen)
+            p.setBrush(lgrad(0, -3, 0, 3, lighten(col, 0.25), col))
+            leaf = QPainterPath(QPointF(-5 * k, 0))
+            leaf.quadTo(0, -4 * k, 6 * k, 0)
+            leaf.quadTo(0, 4 * k, -5 * k, 0)
+            p.drawPath(leaf)
+            p.restore()
+        pot = {"startup": "#e9edf1", "tech": "#e9edf1", "corp": "#dfe3e8", "top": th["accent"]}.get(th["name"],
+                                                                                                    "#d9a77e")
+        path = QPainterPath(QPointF(x - 7.5 * k, base - 14 * k))
+        path.lineTo(x + 7.5 * k, base - 14 * k)
+        path.lineTo(x + 5.5 * k, base)
+        path.lineTo(x - 5.5 * k, base)
+        path.closeSubpath()
+        p.setPen(pen(darken(pot, 0.2), 0.6))
+        p.setBrush(lgrad(x - 7 * k, 0, x + 7 * k, 0, lighten(pot, 0.15), darken(pot, 0.1)))
+        p.drawPath(path)
+        rrect(p, x - 8.5 * k, base - 15 * k, 17 * k, 3 * k, 1.2, qc(lighten(pot, 0.1)), pen(darken(pot, 0.2), 0.6))
+
+    def _strip(self, p, th):
+        y0 = WALL_Y1
+        s = th["strip"]
+        p.fillRect(QRectF(OX, y0, FLOOR_W, STRIP), vgrad(y0, y0 + STRIP, lighten(s, 0.12), s, darken(s, 0.06)))
+        p.fillRect(QRectF(OX, y0, FLOOR_W, 2), qc(th["accent"]))
+        p.fillRect(QRectF(OX, y0 + 2, FLOOR_W, 1), qc("#ffffff", 0.35))
+        p.fillRect(QRectF(OX, y0 + STRIP - 1, FLOOR_W, 1), shade(0.25))
+        p.setFont(font(10))
+        p.setPen(qc(mix(s, INK, 0.62)))
+        for i in range(C.GRID_W):
+            p.drawText(QRectF(cx(i), y0 + 2, CELL, STRIP - 2), Qt.AlignCenter, str(i))
+
+    def _slots(self, p, empty):
+        for (x, y) in empty:
+            r = QRectF(cx(x) + 8, cy(y) + 8, CELL - 16, CELL - 16)
+            pn = QPen(shade(0.38), 1.2)
+            pn.setDashPattern([3, 3])
+            pn.setCapStyle(Qt.RoundCap)
+            p.setPen(pn)
+            p.setBrush(qc("#ffffff", 0.18))
+            p.drawRoundedRect(r, 7, 7)
+            c = r.center()
+            p.setPen(pen(shade(0.40), 1.8))
+            p.drawLine(QPointF(c.x() - 5, c.y()), QPointF(c.x() + 5, c.y()))
+            p.drawLine(QPointF(c.x(), c.y() - 5), QPointF(c.x(), c.y() + 5))
+
+    # ================================================================ ДИНАМИКА
+    def _clock(self, p, th, world, frac):
+        _, decor = wall_layout(th)
+        for item, gx, _ in decor:
+            if item != "clock":
+                continue
+            c = QPointF(gx, WALL_Y0 + 24)
+            secs = (world.tick + frac) / C.TICKS_PER_SEC
+            m_ang = secs / 60 * 2 * math.pi - math.pi / 2
+            h_ang = secs / 720 * 2 * math.pi - math.pi / 2
+            p.setPen(pen(LABEL_INK, 1.8))
+            p.drawLine(c, QPointF(c.x() + math.cos(h_ang) * 5.5, c.y() + math.sin(h_ang) * 5.5))
+            p.setPen(pen(LABEL_INK, 1.1))
+            p.drawLine(c, QPointF(c.x() + math.cos(m_ang) * 8.5, c.y() + math.sin(m_ang) * 8.5))
+            p.setPen(Qt.NoPen)
+            p.setBrush(qc(T.BAD))
+            p.drawEllipse(c, 1.5, 1.5)
+
+    def _hover(self, p, th, hover):
+        hx, hy = hover
+        r = QRectF(cx(hx) + 2, cy(hy) + 2, CELL - 4, CELL - 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(qc(T.ACCENT, 0.16))
+        p.drawRoundedRect(r, 9, 9)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(T.ACCENT, 2))
+        p.drawRoundedRect(r, 9, 9)
+        # уголки-скобки для чёткости
+        p.setPen(pen("#ffffff", 1.2, 0.8))
+        p.drawRoundedRect(r.adjusted(2.5, 2.5, -2.5, -2.5), 7, 7)
+        # подсветка номера столбца и строки
+        f = font(10, QFont.Bold)
+        p.setFont(f)
+        col = QRectF(cx(hx) + CELL / 2 - 11, WALL_Y1 + 3.5, 22, 15)
+        rrect(p, col.x(), col.y(), col.width(), col.height(), 7.5, qc(T.ACCENT))
+        p.setPen(qc(T.ON_ACCENT))
+        p.drawText(col, Qt.AlignCenter, str(hx))
+        row = QRectF((OX - RIM - 2) / 2 - 10, cy(hy) + CELL / 2 - 7.5, 20, 15)
+        rrect(p, row.x(), row.y(), row.width(), row.height(), 7.5, qc(T.ACCENT))
+        p.setPen(qc(T.ON_ACCENT))
+        p.drawText(row, Qt.AlignCenter, str(hy))
+
+    # --- подписи («пилюли») ---
+    def _pill(self, p, x, y, text, fg, bg=PILL_BG, border=PILL_BORDER, dot=None, px=10, align="c"):
+        f = font(px)
+        tw = text_w(f, text)
+        h = px + 8
+        w = tw + 16 + (9 if dot else 0)
+
+        def draw(q):
+            body = QRectF(0, 0, w, h)
+            soft_shadow(q, body.translated(0, 1.5), h / 2, 3, 0.30)
+            rrect(q, 0, 0, w, h, h / 2, vgrad(0, h, lighten(bg, 0.25), bg), pen(border, 1))
+            tx = 8
+            if dot:
+                q.setPen(Qt.NoPen)
+                q.setBrush(qc(dot))
+                q.drawEllipse(QPointF(tx + 3, h / 2), 3, 3)
+                tx += 9
+            q.setFont(f)
+            q.setPen(qc(fg))
+            q.drawText(QRectF(tx, 0, w, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+        ax = {"c": w / 2, "l": 0, "r": w}[align]
+        self._sprite(p, ("pill", text, fg, bg, border, dot, px), (-3, -2, w + 6, h + 6), draw, x - ax, y - h / 2)
+        return w
+
+    def _labels(self, p, world):
+        ix, iy = C.INBOX_POS
+        self._pill(p, max(OX + 4, cx(ix) + 4), cy(iy) - 7, "Входящие", darken(T.ACCENT, 0.42), dot=T.ACCENT,
+                   align="l")
+        ox_, oy_ = C.OUTBOX_POS
+        self._pill(p, min(OX + FLOOR_W - 4, cx(ox_) + CELL - 4), cy(oy_) - 7, "Отправка",
+                   darken(T.GOOD, 0.45), dot=T.GOOD, align="r")
+        full = len(world.inbox) >= C.INBOX_CAPACITY
+        txt = f"{len(world.inbox)}/{C.INBOX_CAPACITY}"
+        if full:
+            self._pill(p, cx(ix) + CELL / 2, cy(iy) + CELL + 4, txt, "#ffffff", bg=T.BAD,
+                       border=darken(T.BAD, 0.2), px=9)
+        else:
+            self._pill(p, cx(ix) + CELL / 2, cy(iy) + CELL + 4, txt, LABEL_INK, px=9)
+
+    # --- лотки ---
+    def _tray_sprite(self, kind):
+        acc = T.ACCENT if kind == "in" else T.GOOD
+
+        def draw(q):
+            soft_shadow(q, QRectF(4, 8, 44, 42), 10, 6, 0.40)
+            rrect(q, 3, 5, 46, 44, 11, vgrad(5, 49, acc, darken(acc, 0.25)))
+            rrect(q, 3, 2, 46, 43, 11, vgrad(2, 45, "#f3f5f8", PAPER_SHADE), pen(mix(acc, PAPER, 0.35), 1))
+            q.setPen(pen("#ffffff", 1, 0.7))
+            q.setBrush(Qt.NoBrush)
+            q.drawRoundedRect(QRectF(4, 3, 44, 41), 10, 10)
+            well = QRectF(8, 7, 36, 33)
+            rrect(q, well.x(), well.y(), well.width(), well.height(), 7,
+                  vgrad(well.top(), well.bottom(), mix(acc, INK, 0.25), mix(acc, PAPER, 0.45)))
+            q.fillRect(QRectF(well.x() + 2, well.y(), well.width() - 4, 5),
+                       vgrad(well.top(), well.top() + 5, shade(0.25), shade(0)))
+            if kind == "out":
+                c = QPointF(26, 23)
+                soft_shadow(q, QRectF(c.x() - 10, c.y() - 8, 20, 20), 0, 3, 0.35, ellipse_=True)
+                q.setPen(pen(darken(T.GOLD, 0.25), 1))
+                q.setBrush(rgrad(c.x() - 3, c.y() - 4, 14, qc("#fff1b0"), qc(T.GOLD)))
+                q.drawEllipse(c, 10, 10)
+                q.setPen(pen("#fff6d0", 1, 0.9))
+                q.setBrush(Qt.NoBrush)
+                q.drawEllipse(c, 7.6, 7.6)
+                q.setFont(font(12, QFont.Bold))
+                q.setPen(qc("#86580a"))
+                q.drawText(QRectF(c.x() - 10, c.y() - 10, 20, 20), Qt.AlignCenter, "$")
+            else:
+                q.setPen(pen(mix(acc, PAPER, 0.3), 1.6, 0.8))
+                q.drawLine(QPointF(26, 15), QPointF(26, 31))
+                q.drawLine(QPointF(20, 25), QPointF(26, 31))
+                q.drawLine(QPointF(32, 25), QPointF(26, 31))
+        return draw
+
+    def _folder(self, p, kind, x, y, big=False):
+        w, h = (13, 10) if big else (8, 6.5)
+
+        def draw(q):
+            col = T.TASK[kind]
+            q.setPen(Qt.NoPen)
+            q.setBrush(shade(0.25))
+            q.drawRoundedRect(QRectF(0.4, 1.0, w, h), 1.4, 1.4)
+            rrect(q, 0, 0, w * 0.45, 2.6, 1, qc(darken(col, 0.15)))
+            rrect(q, 1.2, 0.8, w - 2.4, h - 2, 0.6, qc(PAPER))
+            rrect(q, 0, 1.8, w, h - 1.8, 1.4, vgrad(1.8, h, lighten(col, 0.22), col), pen(darken(col, 0.3), 0.5))
+        self._sprite(p, ("folder", kind, big), (-1, -1, w + 3, h + 3), draw, x, y)
+
+    def _inbox(self, p, world, t):
+        x, y = C.INBOX_POS
+        X, Y = cx(x), cy(y)
+        self._sprite(p, ("tray", "in"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("in"), X, Y)
+        for i, task in enumerate(world.inbox[:16]):
+            col, row = i % 4, i // 4
+            self._folder(p, task.kind, X + 9.5 + col * 8.5, Y + 32 - row * 6.5)
+        if len(world.inbox) >= C.INBOX_CAPACITY:
+            a = 0.45 + 0.45 * math.sin(t * 6)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(T.BAD, 2.2, a))
+            p.drawRoundedRect(QRectF(X + 1.5, Y + 0.5, CELL - 3, CELL - 4), 12, 12)
+
+    def _outbox(self, p, world, tick, t):
+        x, y = C.OUTBOX_POS
+        X, Y = cx(x), cy(y)
+        c = QPointF(X + 26, Y + 23)
+        recent = [f for f in world.floaters if tick - f["born"] < 16]
+        if recent:
+            age = max(0.0, (tick - recent[-1]["born"]) / 16)
+            for k, delay in ((0, 0.0), (1, 0.25)):
+                a_ = max(0.0, age - delay) / (1 - delay)
+                if 0 < a_ < 1:
+                    r = 16 + a_ * 26
+                    p.setBrush(Qt.NoBrush)
+                    p.setPen(pen(T.GOLD, 3 - 2 * a_, 0.85 * (1 - a_)))
+                    p.drawEllipse(c, r, r * 0.92)
+        self._sprite(p, ("tray", "out"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("out"), X, Y)
+        # блик-звёздочка на монете
+        ph = (t * 0.6) % 1.0
+        if ph < 0.35:
+            k = math.sin(ph / 0.35 * math.pi)
+            self._sparkle(p, c.x() + 5, c.y() - 6, 4.5 * k, 0.95 * k, t)
+
+    @staticmethod
+    def _sparkle(p, x, y, r, a, t):
+        if r <= 0.2:
+            return
+        p.save()
+        p.translate(x, y)
+        p.rotate(t * 90)
+        p.setPen(Qt.NoPen)
+        p.setBrush(qc("#ffffff", a))
+        s = r * 0.22
+        p.drawPolygon(poly(0, -r, s, -s, r, 0, s, s, 0, r, -s, s, -r, 0, -s, -s))
+        p.restore()
+
+    # --- кофе ---
+    def _coffee_sprite(self, q):
+        soft_shadow(q, QRectF(9, 28, 36, 20), 8, 6, 0.45)
+        # рисуем в масштабе 0.8, чтобы машина не закрывала номер столбца на плинтусе
+        q.translate(26 * 0.2, -2 + 14 * 0.8)
+        q.scale(0.8, 0.8)
+        # корпус из нержавейки
+        rrect(q, 9, -14, 34, 60, 8, lgrad(9, 0, 43, 0, "#c9d0d9", "#eef1f5", "#b3bcc8"),
+              pen("#8f99a8", 0.8))
+        rrect(q, 12, -11, 28, 11, 4, vgrad(-11, 0, lighten(COFFEE, 0.12), darken(COFFEE, 0.1)))
+        q.setFont(font(7, QFont.Bold))
+        q.setPen(qc("#fbeee0"))
+        q.drawText(QRectF(12, -11, 28, 11), Qt.AlignCenter, "Кофе")
+        # кнопки
+        for i, col in enumerate((T.GOOD, LIGHT_DRINK)):
+            q.setPen(Qt.NoPen)
+            q.setBrush(rgrad(16 + i * 6, 4, 3, qc(lighten(col, 0.4)), qc(col)))
+            q.drawEllipse(QPointF(17 + i * 6, 5), 2.2, 2.2)
+        rrect(q, 29, 3, 8, 4, 1.2, qc(INK))
+        q.fillRect(QRectF(30, 4, 4, 2), qc(T.ACCENT, 0.8))
+        # ниша с чашкой
+        rrect(q, 14, 11, 24, 28, 5, vgrad(11, 39, "#1e242f", INK_2))
+        rrect(q, 22, 11, 8, 5, 1.5, qc(STEEL))
+        rrect(q, 20.5, 27, 11, 10, 2.5, vgrad(27, 37, "#f4f6f8", PAPER_SHADE))
+        ellipse(q, 21, 26, 10, 3.4, qc(COFFEE))
+        q.setBrush(Qt.NoBrush)
+        q.setPen(pen(PAPER_SHADE, 1.3))
+        q.drawArc(QRectF(29, 29, 5, 5), -90 * 16, 180 * 16)
+        rrect(q, 13, 38, 26, 4, 1.5, vgrad(38, 42, STEEL_LIGHT, STEEL))
+        # блик
+        q.fillRect(QRectF(11.5, -10, 2.2, 52), qc("#ffffff", 0.45))
+
+    def _coffee(self, p, world, t):
+        x, y = C.COFFEE_POS
+        X, Y = cx(x), cy(y)
+        self._sprite(p, ("coffee",), (2, -18, 48, 72), self._coffee_sprite, X, Y)
+        drinking = any(b.cmd is not None and b.cmd.name == "drink" and b.cmd.result is None for b in world.bots)
+        n, alpha = (6, 0.75) if drinking else (3, 0.42)
+        p.setPen(Qt.NoPen)
+        for i in range(n):
+            ph = (t * 0.55 + i / n) % 1.0
+            sx = X + 26 + math.sin(ph * 5 + i * 1.3) * 3.2
+            sy = Y + 27 - ph * 28
+            r = 2.2 + ph * 4.5
+            p.setBrush(qc("#e4ebf3", alpha * (1 - ph) * min(1, ph * 5)))
+            p.drawEllipse(QPointF(sx, sy), r, r)
+
+    # --- столы ---
+    def _desk_sprite(self, ti, kind):
+        th = THEMES[ti]
+        col = T.TASK[kind]
+        desk = th["desk"]
+
+        def draw(q):
+            soft_shadow(q, QRectF(3, 7, 46, 27), 6, 7, 0.42)
+            # кресло (видно спереди, бот садится на него)
+            seat = mix(col, INK_2, 0.5)
+            ellipse(q, 17, 42, 18, 6, shade(0.25))
+            rrect(q, 15, 31, 22, 13, 6, vgrad(31, 44, lighten(seat, 0.15), seat))
+            rrect(q, 14, 40, 24, 6, 3, vgrad(40, 46, seat, darken(seat, 0.2)))
+            # столешница с торцом
+            rrect(q, 3, 5, 46, 27, 5, vgrad(5, 32, darken(desk, 0.22), darken(desk, 0.32)))
+            rrect(q, 3, 1, 46, 26, 5, vgrad(1, 27, lighten(desk, 0.14), desk))
+            q.fillRect(QRectF(7, 28.6, 38, 1.8), qc(col))
+            q.setPen(pen("#ffffff", 0.8, 0.55))
+            q.drawLine(QPointF(7, 1.8), QPointF(45, 1.8))
+            if th["name"] == "tech":
+                q.fillRect(QRectF(5, 30.6, 42, 1), qc(th["accent"], 0.8))
+            # тень монитора и подставка
+            ellipse(q, 14, 3, 24, 6, shade(0.22))
+            rrect(q, 24, -1, 4, 6, 1, vgrad(-1, 5, STEEL_LIGHT, STEEL))
+            rrect(q, 19, 3.5, 14, 3.6, 1.6, vgrad(3.5, 7, STEEL_LIGHT, STEEL))
+            # монитор (экран рисуется каждый кадр поверх)
+            rrect(q, 10.5, -10, 31, 17, 3, vgrad(-10, 7, INK_2, INK))
+            # клавиатура и мышь
+            rrect(q, 15, 12, 20, 7, 1.6, vgrad(12, 19, "#f6f7f9", PAPER_SHADE), pen(OUTLINE, 0.5))
+            q.setPen(Qt.NoPen)
+            q.setBrush(qc(STEEL_LIGHT))
+            for i in range(6):
+                for j in range(2):
+                    q.drawRoundedRect(QRectF(16.5 + i * 3, 13.6 + j * 2.4, 2.2, 1.6), 0.4, 0.4)
+            if kind != "design":
+                ellipse(q, 38, 13, 4.6, 6.4, vgrad(13, 19.4, "#f6f7f9", PAPER_SHADE), pen(OUTLINE, 0.5))
+            # предметы по типу задач
+            if kind == "doc":
+                for i, (dx, rot) in enumerate(((0, -6), (1.2, 4))):
+                    q.save()
+                    q.translate(8.5 + dx, 13)
+                    q.rotate(rot)
+                    rrect(q, -4, -5.5, 8, 11, 0.6, qc("#f6f7f9"), pen(OUTLINE, 0.5))
+                    q.restore()
+                q.setPen(pen(lighten(col, 0.1), 0.7))
+                for i in range(3):
+                    q.drawLine(QPointF(7, 10 + i * 2.2), QPointF(11.5, 10 + i * 2.2))
+                q.setPen(pen(T.BAD, 1))
+                q.drawLine(QPointF(4.5, 21.5), QPointF(10, 19.5))
+            elif kind == "code":
+                ellipse(q, 5, 10, 7.5, 7.5, vgrad(10, 17.5, "#f6f7f9", PAPER_SHADE), pen(OUTLINE, 0.5))
+                ellipse(q, 6.4, 11.4, 4.7, 4.7, qc(COFFEE))
+                q.setBrush(Qt.NoBrush)
+                q.setPen(pen(OUTLINE, 1))
+                q.drawArc(QRectF(10.5, 11.5, 4, 4), -90 * 16, 180 * 16)
+                q.save()
+                q.translate(39.5, -7)
+                q.rotate(8)
+                rrect(q, -3, -3, 6, 6, 0.6, qc(STICKY[0]))
+                q.restore()
+            elif kind == "design":
+                rrect(q, 36, 9, 10, 13, 1.6, vgrad(9, 22, INK_2, INK))
+                q.setPen(pen(lighten(col, 0.2), 0.9))
+                path = QPainterPath(QPointF(38, 18))
+                path.cubicTo(40, 12, 42, 20, 44, 13)
+                q.setBrush(Qt.NoBrush)
+                q.drawPath(path)
+                for i, sw in enumerate((T.BAD, T.WARN, T.TASK["doc"])):
+                    ellipse(q, 5 + i * 0.6, 8 + i * 4.4, 5, 5, qc(sw), pen("#ffffff", 0.6, 0.7))
+            elif kind == "ai":
+                rrect(q, 4, 5, 9, 18, 2, vgrad(5, 23, INK_2, INK))
+                for i in range(4):
+                    q.fillRect(QRectF(5.5, 7.5 + i * 3.6, 6, 1.4), qc("#4a5568"))
+                ellipse(q, 33.5, 22, 4, 4, qc(lighten(col, 0.3)))
+        return draw
+
+    def _desk(self, p, ti, desk, t):
+        X, Y = cx(desk.x), cy(desk.y)
+        self._sprite(p, ("desk", ti, desk.kind), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
+                     X, Y)
+        col = T.TASK[desk.kind]
+        scr = QRectF(X + 12.5, Y - 8, 27, 13)
+        user = desk.user
+        working = user is not None and user.cmd is not None and user.cmd.name == "work" and user.cmd.result is None
+        p.setPen(Qt.NoPen)
+        if working:
+            # свечение экрана на столе и вокруг
+            p.setBrush(rgrad(scr.center().x(), scr.center().y() + 4, 26, qc(col, 0.38), qc(col, 0)))
+            p.drawEllipse(QPointF(scr.center().x(), scr.center().y() + 4), 26, 18)
+            p.setBrush(vgrad(scr.top(), scr.bottom(), lighten(col, 0.25), darken(col, 0.05)))
+            p.drawRoundedRect(scr, 1.6, 1.6)
+            # строчки «кода» бегут вверх
+            p.save()
+            p.setClipRect(scr.adjusted(1, 1, -1, -4))
+            off = (t * 6 + desk.x * 3) % 2.6
+            seed = int(t * 6 / 2.6 + desk.x * 7)
+            p.setBrush(qc("#ffffff", 0.85))
+            for i in range(5):
+                rnd = random.Random((seed + i) * 131 + desk.y)
+                ly = scr.top() + 2 + i * 2.6 - off
+                ind = rnd.choice((0, 0, 2, 4))
+                lw = rnd.uniform(5, 15)
+                p.drawRoundedRect(QRectF(scr.left() + 2.5 + ind, ly, min(lw, scr.width() - 6 - ind), 1.1), 0.5, 0.5)
+            p.restore()
+            c = user.cmd
+            pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
+            bar = QRectF(scr.left() + 2, scr.bottom() - 3, scr.width() - 4, 1.8)
+            p.setBrush(qc(darken(col, 0.4), 0.7))
+            p.drawRoundedRect(bar, 0.9, 0.9)
+            p.setBrush(qc("#ffffff"))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(1.8, bar.width() * pr), bar.height()), 0.9, 0.9)
+        else:
+            p.setBrush(vgrad(scr.top(), scr.bottom(), mix(col, INK, 0.62), mix(col, INK, 0.78)))
+            p.drawRoundedRect(scr, 1.6, 1.6)
+            p.setFont(font(7, QFont.Bold))
+            p.setPen(qc(lighten(col, 0.25)))
+            p.drawText(scr, Qt.AlignCenter, SHORT[desk.kind])
+            if desk.claimed_by is not None:
+                p.setPen(Qt.NoPen)
+                p.setBrush(qc(T.WARN))
+                p.drawEllipse(QPointF(scr.right() - 2.5, scr.top() + 2.5), 1.4, 1.4)
+        # отражение на стекле
+        p.setPen(Qt.NoPen)
+        p.setBrush(qc("#ffffff", 0.10))
+        p.drawPolygon(poly(scr.left(), scr.top(), scr.left() + 9, scr.top(), scr.left() + 4, scr.bottom(),
+                           scr.left(), scr.bottom()))
+        if desk.kind == "ai":
+            # мигающие огоньки сервера
+            for i in range(4):
+                on = working and (int(t * 8) + i * 3) % 5 < 3 or (not working and i == 0)
+                p.setBrush(qc(lighten(col, 0.3) if on else "#59647a", 1 if on else 0.8))
+                p.drawEllipse(QPointF(X + 11, Y + 8.2 + i * 3.6), 0.8, 0.8)
+
+    # --- боты ---
+    @staticmethod
+    def _bot_pos(b, frac):
+        c = b.cmd
+        if c is not None and c.result is None:
+            if c.name == "move" and c.data:
+                fx, fy, tx, ty = c.data
+                p = min(1.0, max(0.0, (c.total - c.left + frac) / c.total))
+                return fx + (tx - fx) * p, fy + (ty - fy) * p, (tx - fx, ty - fy), p
+            if c.name == "work":
+                return float(b.x), float(b.y), (0, -1), None
+        return float(b.x), float(b.y), (0, 0), None
+
+    def _bot_body(self, color, error, back, num):
+        def draw(q):
+            edge = T.BAD if error else darken(color, 0.38)
+            # колёса
+            for x0 in (-12.5, 4.5):
+                rrect(q, x0, -10, 8, 10, 3.6, vgrad(-10, 0, lighten(WHEEL, 0.15), darken(WHEEL, 0.2)))
+                rrect(q, x0 + 1.6, -8.5, 1.6, 6, 0.8, qc("#ffffff", 0.18))
+            # руки
+            arm = darken(color, 0.06)
+            for x0 in (-20.5, 14.5):
+                rrect(q, x0, -29, 6, 13, 3, lgrad(x0, 0, x0 + 6, 0, lighten(arm, 0.2), darken(arm, 0.12)),
+                      pen(darken(color, 0.35), 0.7))
+            # антенна (лампочка рисуется каждый кадр)
+            q.setPen(pen(STEEL, 1.6))
+            q.drawLine(QPointF(0, -42), QPointF(0, -49))
+            ellipse(q, -3.2, -44, 6.4, 3.2, qc(darken(color, 0.15)))
+            # корпус
+            body = QRectF(-15.5, -43, 31, 36)
+            rrect(q, body.x() - 1.1, body.y() - 1.1, body.width() + 2.2, body.height() + 2.2, 14.1, qc(edge))
+            rrect(q, body.x(), body.y(), body.width(), body.height(), 13,
+                  lgrad(body.left(), body.top(), body.right() * 0.6, body.bottom(), "#f6f8fa", "#e3e8ee", "#bfc8d4"))
+            clip = QPainterPath()
+            clip.addRoundedRect(body, 13, 13)
+            q.save()
+            q.setClipPath(clip)
+            helm = -24 if back else -31
+            q.fillRect(QRectF(body.left(), body.top(), body.width(), helm - body.top()),
+                       lgrad(body.left(), body.top(), body.right(), helm, lighten(color, 0.3), color,
+                             darken(color, 0.1)))
+            q.fillRect(QRectF(body.left(), helm - 0.6, body.width(), 1.2), qc(darken(color, 0.2)))
+            # затенение снизу и справа (свет сверху-слева)
+            q.fillRect(QRectF(body.left(), body.bottom() - 7, body.width(), 7),
+                       vgrad(body.bottom() - 7, body.bottom(), shade(0), shade(0.14)))
+            q.restore()
+            # блик
+            q.setPen(Qt.NoPen)
+            q.setBrush(qc("#ffffff", 0.55))
+            q.drawRoundedRect(QRectF(-10, -41.4, 10, 2.4), 1.2, 1.2)
+            if back:
+                # спина: панель с решёткой
+                rrect(q, -9, -21, 18, 10, 3.5, vgrad(-21, -11, "#d5dbe3", "#c1c9d4"), pen("#aab3c0", 0.6))
+                q.setPen(pen("#9aa4b3", 1))
+                for i in range(3):
+                    q.drawLine(QPointF(-5, -18.5 + i * 2.6), QPointF(5, -18.5 + i * 2.6))
+            else:
+                # визор (глаза рисуются каждый кадр)
+                rrect(q, -11.5, -37, 23, 14, 5.5, vgrad(-37, -23, "#323b4b", "#1a202a"))
+                q.setPen(pen("#ffffff", 0.8, 0.18))
+                q.setBrush(Qt.NoBrush)
+                q.drawArc(QRectF(-10, -36, 14, 10), 100 * 16, 70 * 16)
+                # нагрудная плашка с номером
+                rrect(q, -6.5, -20.5, 13, 9, 3, vgrad(-20.5, -11.5, lighten(color, 0.1), darken(color, 0.08)))
+                q.setFont(font(7, QFont.Bold))
+                q.setPen(qc(darken(color, 0.62)))
+                q.drawText(QRectF(-6.5, -20.5, 13, 9), Qt.AlignCenter, str(num))
+        return draw
+
+    def _bot_shadow(self, q):
+        soft_shadow(q, QRectF(-14, -5, 28, 8), 0, 4, 0.45, ellipse_=True)
+
+    def _bot(self, p, world, b, bx, by, dirv, prog, t):
+        c = b.cmd
+        active = c is not None and c.result is None
+        working = active and c.name == "work"
+        drinking = active and c.name == "drink"
+        tired = b.energy <= 0
+        X = cx(bx) + CELL / 2
+        Y = cy(by) + CELL - 5 + (WORK_DY if working else 0)
+        if prog is not None:
+            bob = -abs(math.sin(prog * math.pi * 2)) * 2.6
+        elif working:
+            bob = math.sin(t * 14 + b.id) * 0.45
+        elif tired:
+            bob = 0.0
+        else:
+            bob = math.sin(t * 2.2 + b.id * 1.7) * 0.7
+        back = tuple(dirv) == (0, -1)
+        color = bot_color(b.color)
+
+        self._sprite(p, ("bshadow",), (-22, -12, 44, 22), self._bot_shadow, X, Y)
+        # ошибка: красное пульсирующее свечение
+        if b.error:
+            a = 0.25 + 0.2 * math.sin(t * 6)
+            p.setPen(Qt.NoPen)
+            p.setBrush(rgrad(X, Y - 24, 32, qc(T.BAD, a), qc(T.BAD, 0)))
+            p.drawEllipse(QPointF(X, Y - 24), 32, 32)
+
+        tilt = dirv[0] * 5 if prog is not None else 0
+        p.save()
+        p.translate(X, Y + bob)
+        if tilt:
+            p.rotate(tilt * math.sin(prog * math.pi))
+        self._sprite(p, ("bot", color, bool(b.error), back, b.id), (-24, -48, 48, 52),
+                     self._bot_body(color, b.error, back, b.id), 0, 0)
+        # лампочка на антенне
+        if b.error:
+            light = T.BAD
+        elif working:
+            light = LIGHT_WORK
+        elif drinking:
+            light = LIGHT_DRINK
+        else:
+            light = LIGHT_IDLE
+        pulse = 0.5 + 0.5 * math.sin(t * (5 if working else 2.4) + b.id)
+        if tired:
+            pulse = 0.1
+            light = EYE_TIRED
+        p.setPen(Qt.NoPen)
+        p.setBrush(rgrad(0, -51, 8, qc(light, 0.25 + 0.35 * pulse), qc(light, 0)))
+        p.drawEllipse(QPointF(0, -51), 8, 8)
+        p.setBrush(rgrad(-0.8, -52, 3.6, qc(lighten(light, 0.6)), qc(light)))
+        p.setPen(pen(darken(light, 0.25), 0.6))
+        p.drawEllipse(QPointF(0, -51), 3, 3)
+        if not back:
+            self._eyes(p, b, dirv, t, tired)
+        p.restore()
+
+        Yb = Y + bob
+        # задача в руках
+        if b.task is not None:
+            fx, fy = X + 9, Yb - 25
+            self._folder(p, b.task.kind, fx, fy, big=True)
+            if b.task.done:
+                p.setPen(pen("#ffffff", 1.2))
+                p.setBrush(qc(T.GOOD))
+                p.drawEllipse(QPointF(fx + 12, fy), 4.4, 4.4)
+                p.setPen(pen("#ffffff", 1.4))
+                p.setBrush(Qt.NoBrush)
+                path = QPainterPath(QPointF(fx + 10, fy + 0.2))
+                path.lineTo(fx + 11.6, fy + 1.8)
+                path.lineTo(fx + 14.2, fy - 1.4)
+                p.drawPath(path)
+        if drinking:
+            mx, my = X + 15, Yb - 22
+            rrect(p, mx - 3.5, my - 3, 7, 7.5, 1.6, vgrad(my - 3, my + 4.5, "#f6f7f9", PAPER_SHADE),
+                  pen(OUTLINE, 0.5))
+            ellipse(p, mx - 2.8, my - 3.4, 5.6, 2, qc(COFFEE))
+            for i in range(2):
+                ph = (t * 0.9 + i * 0.5) % 1
+                p.setPen(Qt.NoPen)
+                p.setBrush(qc("#e4ebf3", 0.7 * (1 - ph)))
+                p.drawEllipse(QPointF(mx + math.sin(ph * 6 + i) * 1.5, my - 5 - ph * 10), 1.4 + ph * 2, 1.4 + ph * 2)
+        # энергия
+        mxe = world.max_energy
+        e = max(0.0, min(1.0, b.energy / mxe)) if mxe else 0
+        col = T.GOOD if e > 0.5 else (LIGHT_DRINK if e > 0.2 else T.BAD)
+        bar = QRectF(X - 12, Y + 3, 24, 3.6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(shade(0.35))
+        p.drawRoundedRect(bar.adjusted(-0.8, -0.8, 0.8, 0.8), 2.6, 2.6)
+        if e > 0:
+            p.setBrush(vgrad(bar.top(), bar.bottom(), lighten(col, 0.25), col))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(3.6, bar.width() * e), bar.height()), 1.8, 1.8)
+        if tired:
+            p.setFont(font(10, QFont.Bold))
+            for i, s in enumerate(("z", "Z")):
+                ph = (t * 0.5 + i * 0.5) % 1
+                a = math.sin(ph * math.pi)
+                p.setPen(qc("#dfe8ff", a))
+                p.save()
+                p.translate(X - 14 - ph * 5, Y - 44 - ph * 14)
+                p.scale(0.8 + i * 0.25, 0.8 + i * 0.25)
+                p.drawText(QRectF(-6, -6, 12, 12), Qt.AlignCenter, s)
+                p.restore()
+        if working and int(t * 1.5) % 3 != 2:
+            # облачко «печатает…»
+            bx_, by_ = X + 17, Yb - 46
+            rrect(p, bx_ - 9, by_ - 5, 18, 10, 5, qc(PILL_BG), pen(PILL_BORDER, 0.7))
+            for k in range(3):
+                a = 0.4 + 0.6 * max(0.0, math.sin(t * 8 - k * 0.9))
+                p.setPen(Qt.NoPen)
+                p.setBrush(qc(LABEL_INK, a))
+                p.drawEllipse(QPointF(bx_ - 4.5 + k * 4.5, by_), 1.3, 1.3)
+        if b.error:
+            bx_, by_ = X + 14, Yb - 44
+            p.setPen(pen("#ffffff", 1.2))
+            p.setBrush(qc(T.BAD))
+            p.drawEllipse(QPointF(bx_, by_), 6, 6)
+            p.setFont(font(9, QFont.Black))
+            p.setPen(qc("#ffffff"))
+            p.drawText(QRectF(bx_ - 6, by_ - 6.5, 12, 12), Qt.AlignCenter, "!")
+
+    def _eyes(self, p, b, dirv, t, tired):
+        if b.error:
+            eye = EYE_ERR
+        elif tired:
+            eye = EYE_TIRED
+        else:
+            eye = EYE
+        if dirv != (0, 0):
+            lx, ly = dirv[0] * 2.4, dirv[1] * 1.6
+        else:
+            lx = math.sin(t * 0.45 + b.id * 2.1) * 1.4
+            lx = max(-1.2, min(1.2, lx * 1.6))
+            ly = 0.0
+        blink = (t + b.id * 0.83) % 4.3 < 0.13
+        p.setPen(Qt.NoPen)
+        for ex in (-5.2, 5.2):
+            x, y = ex + lx, -30 + ly
+            if blink or tired:
+                p.setBrush(qc(eye))
+                h = 1.2 if blink else 2.2
+                p.drawRoundedRect(QRectF(x - 2.2, y + (0.5 if blink else 0.8), 4.4, h), 0.6, 0.6)
+                continue
+            if b.error:
+                p.setPen(pen(eye, 1.3))
+                p.drawLine(QPointF(x - 1.8, y - 1.8), QPointF(x + 1.8, y + 1.8))
+                p.drawLine(QPointF(x - 1.8, y + 1.8), QPointF(x + 1.8, y - 1.8))
+                p.setPen(Qt.NoPen)
+                continue
+            p.setBrush(rgrad(x, y, 5, qc(eye, 0.45), qc(eye, 0)))
+            p.drawEllipse(QPointF(x, y), 5, 5)
+            p.setBrush(qc(eye))
+            p.drawRoundedRect(QRectF(x - 2, y - 3.2, 4, 6.4), 2, 2)
+            p.setBrush(qc("#ffffff", 0.95))
+            p.drawEllipse(QPointF(x - 0.7, y - 1.7), 0.8, 0.8)
+
+    # --- облачка, монеты, баннер ---
+    def _bubble(self, p, bot, bx, by):
+        text = bot.speech
+        f = font(11)
+        tw = text_w(f, text)
+        w, h = tw + 20, 22
+
+        def draw(q):
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0, 0, w, h), 10, 10)
+            tail = QPainterPath(QPointF(w / 2 - 6, h - 1))
+            tail.lineTo(w / 2, h + 6)
+            tail.lineTo(w / 2 + 6, h - 1)
+            tail.closeSubpath()
+            path = path.united(tail)
+            soft_shadow(q, QRectF(0, 2, w, h), 10, 4, 0.30)
+            q.setPen(pen(PILL_BORDER, 1))
+            q.setBrush(vgrad(0, h, "#f7f9fb", "#e6ebf1"))
+            q.drawPath(path)
+            q.setFont(f)
+            q.setPen(qc(LABEL_INK))
+            q.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, text)
+
+        x = cx(bx) + CELL / 2 - w / 2
+        x = max(2, min(WORLD_W - w - 2, x))
+        y = cy(by) + CELL - 5 - 58 - h - 6
+        self._sprite(p, ("bubble", text), (-4, -3, w + 8, h + 14), draw, x, y)
+
+    def _floaters(self, p, world, tick):
+        for f in world.floaters:
+            age = tick - f["born"]
+            k = age / 40
+            if k >= 1 or age < 0:
+                continue
+            X = cx(f["x"]) + CELL / 2
+            Y = cy(f["y"])
+            if age < 22:
+                rnd = random.Random(f["born"])
+                for _ in range(7):
+                    ang = rnd.uniform(-math.pi * 0.92, -math.pi * 0.08)
+                    sp = rnd.uniform(1.0, 2.0)
+                    px_ = X + math.cos(ang) * sp * age * 1.3
+                    py_ = Y + 22 + math.sin(ang) * sp * age * 1.7 + 0.11 * age * age
+                    a = 1 - max(0, age - 14) / 8
+                    p.setOpacity(a)
+                    self._coin(p, px_, py_, age + rnd.random() * 6)
+                p.setOpacity(1)
+            alpha = 1 - max(0.0, k - 0.6) / 0.4
+            col = FLOATER_COLORS.get(f["color"].lower(), LABEL_INK)
+            rise = 1 - (1 - min(1.0, age / 20)) ** 2
+            p.setOpacity(alpha * min(1.0, age / 3 + 0.2))
+            self._pill(p, min(X + 6, OX + FLOOR_W - 2), Y - 14 - rise * 22, f["text"], col, px=12, align="r")
+            p.setOpacity(1)
+
+    def _coin(self, p, x, y, spin):
+        w = abs(math.cos(spin * 0.35))
+        p.setPen(pen(darken(T.GOLD, 0.3), 0.6))
+        p.setBrush(lgrad(x - 4, y - 4, x + 4, y + 4, "#fff1b0", T.GOLD, darken(T.GOLD, 0.15)))
+        p.drawEllipse(QPointF(x, y), max(0.8, 4 * w), 4)
+
+    def _banner(self, p, world, tick):
+        bn = world.banner
+        if not bn or bn[1] <= world.tick:
+            self._banner_seen = None
+            return
+        if self._banner_seen is None or self._banner_seen[0] != bn:
+            self._banner_seen = (bn, tick)
+        age = tick - self._banner_seen[1]
+        left = bn[1] - tick
+        a_in = min(1.0, age / 8)
+        a_out = min(1.0, left / 12)
+        ease = 1 - (1 - a_in) ** 3
+        text = bn[0]
+        f = font(18)
+        tw = text_w(f, text)
+        w, h = tw + 84, 54
+
+        def draw(q):
+            soft_shadow(q, QRectF(0, 6, w, h), 16, 16, 0.55)
+            rrect(q, 0, 0, w, h, 16, vgrad(0, h, T.SURFACE_2, T.SURFACE), pen(T.BORDER, 1))
+            q.setPen(pen("#ffffff", 1, 0.12))
+            q.setBrush(Qt.NoBrush)
+            q.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 15, 15)
+            c = QPointF(30, h / 2)
+            q.setPen(Qt.NoPen)
+            q.setBrush(rgrad(c.x(), c.y(), 24, qc(T.GOLD, 0.35), qc(T.GOLD, 0)))
+            q.drawEllipse(c, 24, 24)
+            q.setBrush(rgrad(c.x() - 4, c.y() - 5, 20, qc("#fff1b0"), qc(T.GOLD)))
+            q.setPen(pen(darken(T.GOLD, 0.25), 1))
+            q.drawEllipse(c, 15, 15)
+            pts = []
+            for i in range(10):
+                ang = -math.pi / 2 + i * math.pi / 5
+                r = 8.5 if i % 2 == 0 else 3.8
+                pts += [c.x() + r * math.cos(ang), c.y() + 0.6 + r * math.sin(ang)]
+            q.setPen(Qt.NoPen)
+            q.setBrush(qc("#ffffff"))
+            q.drawPolygon(poly(*pts))
+            q.setFont(f)
+            q.setPen(qc(T.TEXT))
+            q.drawText(QRectF(56, 0, w - 64, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+        x = (WORLD_W - w) / 2
+        y = OY + 26 - (1 - ease) * 26
+        p.setOpacity(min(ease, a_out))
+        self._sprite(p, ("banner", text), (-20, -12, w + 40, h + 40), draw, x, y)
+        p.setOpacity(1)
