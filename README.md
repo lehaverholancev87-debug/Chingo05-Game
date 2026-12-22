@@ -124,11 +124,3 @@ bot.take()
 | <kbd>+</kbd> / <kbd>−</kbd> | масштаб |
 | <kbd>Esc</kbd> | закрыть окно или открыть меню |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | сохранить |
-
-<br>
-
-## Разработчикам
-
-Баланс игры лежит в `office_game/config.py`, интерфейс в `office_game/qt/`.
-
-Тесты: `python -m unittest`
