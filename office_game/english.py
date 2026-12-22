@@ -581,7 +581,70 @@ TEXTS = {
     "●  Остановлена": "●  Stopped",
 
     # --- main.py
-    "Qt недоступен ({e}), запускаю версию на Tkinter. Установите: pip install PySide6-Essentials":
-        "Qt is not available ({e}), starting the Tkinter version. To install it: pip install "
-        "PySide6-Essentials",
+
+    # --- startup.py, main.py
+    "Python слишком старый: {have}, а нужен {need} или новее":
+        "Python is too old: {have}, but {need} or newer is needed",
+    "Установите новый Python: {url}":
+        "Install a newer Python: {url}",
+    "Удалите папку .venv рядом с игрой, если она есть: в ней остался старый Python":
+        "Delete the .venv folder next to the game if there is one: it still has the old Python",
+    "Запустите игру ещё раз":
+        "Start the game again",
+    "Не хватает файлов игры":
+        "Some game files are missing",
+    "Распакуйте архив целиком: main.py и папка office_game должны лежать рядом":
+        "Unpack the whole archive: main.py and the office_game folder must be side by side",
+    "Запускайте игру из распакованной папки, а не из архива":
+        "Start the game from the unpacked folder, not from the archive",
+    "Не установлен ни PySide6, ни Tkinter":
+        "Neither PySide6 nor Tkinter is installed",
+    "Поставьте библиотеки: {command}":
+        "Install the libraries: {command}",
+    "Windows не смогла загрузить библиотеку игры":
+        "Windows could not load a library the game needs",
+    "Установите Visual C++ для x64: {url}":
+        "Install Visual C++ for x64: {url}",
+    "Проверьте, что Python 64-битный":
+        "Check that your Python is 64-bit",
+    "Поставьте библиотеки заново: {command}":
+        "Reinstall the libraries: {command}",
+    "В Linux не хватает системной библиотеки":
+        "A Linux system library is missing",
+    "Для Ubuntu и Debian: {command}":
+        "On Ubuntu and Debian: {command}",
+    "Не хватает библиотеки {name}":
+        "The {name} library is missing",
+    "Если не помогло, удалите папку .venv рядом с игрой и запустите run.bat ещё раз":
+        "If that did not help, delete the .venv folder next to the game and start run.bat again",
+    "Если pip отказывает, сначала создайте окружение: python3 -m venv .venv":
+        "If pip refuses, create an environment first: python3 -m venv .venv",
+    "Нет доступа к файлу: {path}":
+        "No access to the file: {path}",
+    "Перенесите папку игры туда, где можно писать, например в «Документы»":
+        "Move the game folder to a writable place, such as Documents",
+    "Проверьте, что игра не запущена второй раз":
+        "Check that the game is not already running",
+    "Не найден экран":
+        "No screen found",
+    "Запускайте игру на рабочем столе, а не через удалённую консоль":
+        "Start the game on a desktop, not through a remote console",
+    "Игра не запустилась":
+        "The game did not start",
+    "Попробуйте плоский офис: python main.py --2d":
+        "Try the flat office: python main.py --2d",
+    "Обновите драйвер видеокарты":
+        "Update your video card driver",
+    "Если окно не появится: {command}":
+        "If no window appears: {command}",
+    "Не получилось запустить Бот-Офис":
+        "Bot Office could not start",
+    "Что сделать:":
+        "What to do:",
+    "Подробности для разработчика: {path}":
+        "Details for the developer: {path}",
+    "Нажмите Enter, чтобы закрыть":
+        "Press Enter to close",
+    "А пока запускаю упрощённую версию на Tkinter.":
+        "Starting the simpler Tkinter version for now.",
 }

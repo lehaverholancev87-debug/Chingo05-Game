@@ -29,7 +29,10 @@ CYRILLIC = re.compile("[А-Яа-яЁё«»]")
 # Русское и в английской игре: слова направлений, буквы раскладки, названия языков,
 # шаблон, который игрок заменяет своим кодом, и склейка фразы в русской справке.
 ALLOWED = {"вверх", "вниз", "влево", "вправо", "cс", "oщ", "mь", "qй", "kл", "hр", "fа",
-           "Русский", "Язык / Language", "<ваш код>", "Откроется", "Открывается"}
+           "Русский", "Язык / Language", "<ваш код>",
+           # main.py без папки игры: переводчика ещё нет, поэтому сразу на двух языках
+           "Нужны папка office_game рядом с main.py и Python 3.10 или новее.\n"
+           "The office_game folder must be next to main.py, and Python must be 3.10 or newer.", "Откроется", "Открывается"}
 DOCS_DATA = {"SECTIONS", "HINTS", "STARTER_CODE", "DEFAULT_CODE"}       # перевод в docs_en.py
 
 
@@ -321,8 +324,7 @@ sys.argv = ["main.py"]
 import main
 main.main()
 from office_game import docs
-assert i18n.language() == "en"
-i18n.apply("ru")
+assert i18n.language() == "ru"
 text = str(docs.SECTIONS)
 assert '"doc" — Документы' in text and "— Documents" not in text
 """
