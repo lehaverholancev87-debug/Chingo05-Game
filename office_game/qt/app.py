@@ -8,7 +8,6 @@ import keyword
 import math
 import os
 import queue
-import shutil
 import sys
 import time
 
@@ -26,6 +25,7 @@ from ..debugger import Debugger
 from ..docs import start_code
 from ..engine import World
 from ..i18n import tr
+from ..saves import Saves
 from ..scripting import ScriptRunner
 from . import glview, icons
 from . import style as S
@@ -75,7 +75,7 @@ REST_MS, REST_SHARE = 1, 0.25   # после кадра интерфейс от�
 HIDDEN_MS = 16                  # офис не виден, кадров нет: так часто идёт игровой цикл
 LOST_MS = 50                    # кадр заказан, но так и не показан: дольше не ждём
 SWITCH_S = 0.001        # как быстро боты уступают интерпретатор: обычные 5 мс — треть кадра
-BACKUP_NAME = "save.backup.json"
+BACKUP_NAME = "save.backup.json"      # сюда старые версии копировали игру перед «Новой игрой»
 
 
 # ------------------------------------------------------------------ окна кода
@@ -451,6 +451,8 @@ class App(QWidget):
         self._menu_paused_runner = False
         self.logq = queue.Queue()
         self.consoles = []
+        self.saves = Saves(self.save_path)
+        self.saves.adopt(BACKUP_NAME)
         save = self._load_save() or {}
         self.world = World(save or None, log=self.log)
         self.runner = ScriptRunner(self.world, self.log)
@@ -502,13 +504,7 @@ class App(QWidget):
         lay.addWidget(self.codebar)
         self.desk.load_camera(save.get("camera"))
 
-        bots = save.get("script_bots")
-        bots = bots if isinstance(bots, dict) else {}
-        for name, code in self._saved_scripts(save):
-            bot_id = bots.get(name)
-            if type(bot_id) is not int or name == MAIN_SCRIPT or bot_id in self.own_scripts():
-                bot_id = None
-            self._add_script(name, code, bot_id)
+        self._add_saved_scripts(save)
         self.panels["output"] = Panel(self, "output", tr("Вывод"), CODE_W, OUTPUT_H, key="O")
         self.panels["shop"] = Panel(self, "shop", tr("Магазин"), SHOP_W, 760, key="M")
         self.panels["quests"] = Panel(self, "quests", tr("Задания"), 460, 700, key="Q")
@@ -546,17 +542,7 @@ class App(QWidget):
         if self._save_problem:
             self.log(self._save_problem, "error")
 
-        layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
-        self._to_open = [n for n, p in self.panels.items()
-                         if n in layout and p.restore(layout[n]) and n != "hint"]
-        if not save.get("wide_shop"):       # старые сохранения: окно магазина было уже дерева
-            shop = self.panels["shop"]
-            shop.w = max(shop.w, SHOP_W)
-        if not layout:
-            self._to_open = ["output"]
-        # окна кода на экране всегда; main последним, чтобы лежал сверху
-        self._to_open = [n for n in self._to_open if not isinstance(self.panels[n], CodeWindow)]
-        self._to_open += [cw.name for cw in reversed(list(self.scripts.values()))]
+        self._to_open = self._restore_layout(save)
 
         QApplication.instance().installEventFilter(self)
         self.timer = QTimer(self)
@@ -593,11 +579,43 @@ class App(QWidget):
             self._ready = True
             QTimer.singleShot(0, self._open_initial)
 
+    def _add_saved_scripts(self, save):
+        bots = save.get("script_bots")
+        bots = bots if isinstance(bots, dict) else {}
+        for name, code in self._saved_scripts(save):
+            if name in self.scripts:            # main уже на экране: открыли другую игру
+                self.scripts[name].editor.set(code)
+                continue
+            bot_id = bots.get(name)
+            if type(bot_id) is not int or name == MAIN_SCRIPT or bot_id in self.own_scripts():
+                bot_id = None
+            self._add_script(name, code, bot_id)
+
+    def _restore_layout(self, save):
+        """Расставить окна как в сохранении. Возвращает имена тех, что надо показать."""
+        layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
+        to_open = [n for n, p in self.panels.items()
+                         if n in layout and p.restore(layout[n]) and n != "hint"]
+        if not save.get("wide_shop"):       # старые сохранения: окно магазина было уже дерева
+            shop = self.panels["shop"]
+            shop.w = max(shop.w, SHOP_W)
+        if not layout:
+            to_open = ["output"]
+        # окна кода на экране всегда; main последним, чтобы лежал сверху
+        to_open = [n for n in to_open if not isinstance(self.panels[n], CodeWindow)]
+        to_open += [cw.name for cw in reversed(list(self.scripts.values()))]
+        return to_open
+
+    def _open_panels(self):
+        for name in self._to_open:
+            p = self.panels[name]
+            Panel.show(p, focus=False)      # свёрнутое окно кода так и остаётся свёрнутым
+            p._apply()                      # окно могло уже быть на экране, но в другом месте
+
     def _open_initial(self):
         anim = Panel.animate
         Panel.animate = False           # окна из сохранения появляются сразу, без анимации
-        for name in self._to_open:
-            Panel.show(self.panels[name], focus=False)      # свёрнутое окно кода так и остаётся свёрнутым
+        self._open_panels()
         Panel.animate = anim
         self.desk.relayout()
         self.refresh_all()
@@ -670,7 +688,7 @@ class App(QWidget):
     def save_info(self):
         """Подпись под «Продолжить»: ранг · баланс · когда сохранено. None — продолжать нечего."""
         exists = os.path.exists(self.save_path)
-        if not exists and not self._played:
+        if not self.has_game():
             return None
         w = self.world
         with w.lock:
@@ -684,23 +702,45 @@ class App(QWidget):
                 pass
         return "  ·  ".join(parts)
 
+    def has_game(self):
+        """Есть ли что сохранять: игра уже начата сейчас или раньше."""
+        return self._played or os.path.exists(self.save_path)
+
+    def _save_played(self):
+        if self._played:                # иначе в файле и так то же самое, что на экране
+            self.save()
+
+    def add_save(self):
+        """Копия открытой игры в список сохранений. OSError, если не вышло."""
+        self._save_played()
+        return self.saves.add()
+
+    def open_save(self, sid):
+        """Открыть игру из списка. Текущая занимает в списке её место. OSError, если не вышло."""
+        self._save_played()
+        self.saves.open(sid)
+        self._start_game(self._load_save() or {})
+        self.log(tr("Сохранение открыто"), "rank")
+        if self._save_problem:
+            self.log(self._save_problem, "error")
+        self.resume_game()
+
     def new_game(self):
-        """Новая игра: прежнее сохранение копируется в save.backup.json, мир, код и окна — с нуля."""
-        exists = os.path.exists(self.save_path)
-        if exists or self._played:
-            text = tr("Начать заново? Деньги, улучшения, ранг и код в окнах будут сброшены. "
-                      "Копия прежней игры останется в файле {file}.", file=BACKUP_NAME)
-            if not self.ask(tr("Новая игра"), text, tr("Начать заново"), danger=True):
-                return
-        if exists:
-            try:
-                shutil.copy2(self.save_path, os.path.join(os.path.dirname(os.path.abspath(self.save_path)),
-                                                          BACKUP_NAME))
-            except OSError as e:
-                self.log(tr("Не удалось сделать копию сохранения: {e}", e=e), "error")
-                return
+        """Новая игра: прежняя уходит в список сохранений, мир, код и окна — с нуля. OSError, если
+        прежнюю не удалось сохранить: тогда всё остаётся как было."""
+        self.add_save()
+        self._start_game(None)
+        self.log(tr("Новая игра. Начинаем с гаража!"), "rank")
+        try:
+            self.save()
+        except OSError as e:
+            self.log(tr("Не удалось сохранить: {e}", e=e), "error")
+        self.resume_game()
+
+    def _start_game(self, save):
+        """Заменить всё на экране игрой из сохранения (None — новой игрой)."""
         self._menu_paused_runner = False
-        self._reset_world()
+        self._reset_world(save)
         for name, cw in list(self.scripts.items()):
             if name == MAIN_SCRIPT:
                 continue
@@ -711,10 +751,9 @@ class App(QWidget):
         self.active_panel = None
         self.running_script = None
         self.running_own = {}
-        self.scripts[MAIN_SCRIPT].update_hint()
-        self.editor.set(start_code(self.world))
-        self.editor.clear_error()
-        self.help_seen = set()
+        self.help_seen = set((save or {}).get("help_seen", []))
+        if self.world.older_save:
+            self.help_seen |= D.LESSON_SECTIONS
         self.help_selected = None
         self.clear_consoles()
         anim = Panel.animate
@@ -723,17 +762,22 @@ class App(QWidget):
             if p.visible:
                 p.hide()
             p.placed = False
-        for name in ("output", "code"):
-            self.panels[name].show(focus=False)
+        self.scripts[MAIN_SCRIPT]._set_rolled(False)
+        if save is None:
+            self.editor.set(start_code(self.world))
+            self._to_open = ["output", "code"]
+        else:
+            self._add_saved_scripts(save)
+            self._to_open = self._restore_layout(save)
+        self.editor.clear_error()
+        for cw in self.scripts.values():
+            cw.update_hint()
+        self._open_panels()
         Panel.animate = anim
         self.desk.fit_view()
-        self.log(tr("Новая игра. Начинаем с гаража!"), "rank")
-        try:
-            self.save()
-        except OSError as e:
-            self.log(tr("Не удалось сохранить: {e}", e=e), "error")
+        if save is not None:
+            self.desk.load_camera(save.get("camera"))
         self.refresh_all()
-        self.resume_game()
 
     def quit_game(self):
         self.close()
@@ -878,18 +922,23 @@ class App(QWidget):
         return ConfirmDialog(self, title, text, ok_text or tr("Да"), danger).exec() == QDialog.Accepted
 
     def reset_progress(self):
-        text = tr("Начать игру заново? Деньги, улучшения и ранг пропадут. "
-                  "Ваш код останется, но команды для него придётся открыть заново.")
+        text = tr("Начать игру заново? Ваш код останется, но команды для него придётся открыть заново. "
+                  "Прежняя игра останется в сохранениях.")
         if not self.ask(tr("Сброс прогресса"), text, tr("Сбросить"), danger=True):
+            return
+        try:
+            self.add_save()
+        except OSError as e:
+            self.log(tr("Не удалось сохранить: {e}", e=e), "error")
             return
         self._reset_world()
         self.save()
         self.log(tr("Прогресс сброшен. Начинаем с гаража!"), "rank")
         self.refresh_all()
 
-    def _reset_world(self):
+    def _reset_world(self, save=None):
         self.runner.stop(quiet=True)
-        self.world = World(None, log=self.log)
+        self.world = World(save, log=self.log)
         self.runner = ScriptRunner(self.world, self.log)
         self.debugger.runner, self.debugger.world = self.runner, self.world
         self.debugger.selected_bot = None

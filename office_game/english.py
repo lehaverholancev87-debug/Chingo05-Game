@@ -299,20 +299,20 @@ TEXTS = {
     "Добро пожаловать в Бот-Офис!": "Welcome to Bot Office!",
     "Не удалось сохранить: {e}": "Could not save: {e}",
     "сохранено {when}": "saved {when}",
-    "Начать заново? Деньги, улучшения, ранг и код в окнах будут сброшены. Копия прежней игры "
-    "останется в файле {file}.":
-        "Start over? Your money, upgrades, rank and the code in all windows will be reset. A copy of the "
-        "old game will stay in the file {file}.",
+    "Начать": "Start",
+    "Или вернитесь к прежней игре. Текущая останется в списке.":
+        "Or go back to an earlier game. The current one stays in the list.",
+    "Начать с нуля": "Start from scratch",
+    "Гараж, один бот и чистый код": "A garage, one bot and clean code",
+    "Сохранение открыто": "Save loaded",
     "Новая игра": "New game",
-    "Начать заново": "Start over",
-    "Не удалось сделать копию сохранения: {e}": "Could not back up the save file: {e}",
     "Новая игра. Начинаем с гаража!": "New game. It all starts in a garage!",
     "Игра сохранена": "Game saved",
     "Да": "Yes",
-    "Начать игру заново? Деньги, улучшения и ранг пропадут. Ваш код останется, но команды для него "
-    "придётся открыть заново.":
-        "Start the game over? Your money, upgrades and rank will be lost. Your code will stay, but you "
-        "will have to unlock its commands again.",
+    "Начать игру заново? Ваш код останется, но команды для него придётся открыть заново. "
+    "Прежняя игра останется в сохранениях.":
+        "Start the game over? Your code will stay, but you will have to unlock its commands again. "
+        "The current game will stay in your saves.",
     "Сброс прогресса": "Reset progress",
     "Сбросить": "Reset",
     "Прогресс сброшен. Начинаем с гаража!": "Progress reset. It all starts in a garage!",
@@ -403,6 +403,21 @@ TEXTS = {
     "20 с": "20 s",
     "60 с": "60 s",
     "Автосохранение": "Autosave",
+    "Общие": "General",
+    "Сохранения": "Saves",
+    "Добавить сейв": "Add save",
+    "Удалить сейв": "Delete save",
+    "Удалить сейв?": "Delete save?",
+    "«{title}» удалится навсегда.": '"{title}" will be deleted forever.',
+    "Открыть": "Open",
+    "Открыта сейчас": "Open now",
+    "Игра ещё не начата": "No game yet",
+    "Ботов: {n}": "Bots: {n}",
+    "Сохранение повреждено": "Damaged save",
+    "Откроете другую игру — текущая останется в этом списке.":
+        "When you open another game, the current one stays in this list.",
+    "Других сохранений пока нет.": "No other saves yet.",
+    "Не получилось: {e}": "It did not work: {e}",
     "Как часто игра сохраняется сама": "How often the game saves itself",
     "Анимации": "Animations",
     "Плавное появление окон и переходы меню": "Smooth windows and menu transitions",

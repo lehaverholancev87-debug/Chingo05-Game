@@ -10,3 +10,4 @@ settings.json.tmp
 error.log
 save.backup.json
 save.broken*.json
+saves/
