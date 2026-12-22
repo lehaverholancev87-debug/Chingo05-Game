@@ -155,30 +155,7 @@ bot.deliver()
 
 ### Программа, которая работает сама
 
-Когда всё это открыто, программа может выглядеть так (кнопка «Пример» в окне main вставит её):
-
-```python
-def walk(x, y):
-    while bot.x < x: bot.move("right")
-    while bot.x > x: bot.move("left")
-    while bot.y < y: bot.move("down")
-    while bot.y > y: bot.move("up")
-
-while True:
-    walk(*office.inbox)                 # 📥 к «Входящим»
-    if not bot.take():
-        bot.wait(0.5)                   # задач нет, ждём
-        continue
-
-    walk(*office.desks(bot.task)[0])    # 🖥️ к столу
-    while not bot.work():               # стол занят, ждём
-        bot.wait(0.3)
-
-    walk(*office.outbox)                # 📤 сдаём
-    print("Заработал", bot.deliver())
-```
-
-Программа рабочая, но простая: все боты толпятся у первого стола и не пьют кофе.
+Когда весь код открыт, кнопка «Пример» в окне `main` вставит готовую простую программу.
 
 ### Программа посильнее
 
