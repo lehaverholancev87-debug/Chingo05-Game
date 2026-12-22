@@ -200,14 +200,21 @@ class Office3DRenderer(IsoOfficeRenderer):
     @staticmethod
     def _sun_proj():
         """Матрица солнца: карта теней плотно накрывает остров вместе с декором."""
-        v = QMatrix4x4()
-        v.lookAt(QVector3D(*(CENTER[i] + SUN[i] * 20 for i in range(3))), QVector3D(*CENTER), QVector3D(0, 1, 0))
         x0, y0, x1, y1 = M.EDGE
-        pts = [v.map(QVector3D(x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (-0.6, 2.0)]
-        xs, ys = [p.x() for p in pts], [p.y() for p in pts]
-        m = QMatrix4x4()
-        m.ortho(min(xs), max(xs), min(ys), max(ys), 1, 40)
-        return m * v
+        pts = [QVector3D(x, y, z) for x, y, _, _ in M.contour(x0, y0, x1, y1, M.CORNER, 4) for z in (-0.6, 0.2)]
+        pts += [QVector3D(x, y, 1.75) for x, y in ((x0, y0), (x1, y0), (x1, y1 - 0.6), (x0, y1))]
+        best = None
+        for i in range(90):                             # поворот карты, при котором остров займёт её плотнее всего
+            a, v, m = i * math.pi / 90, QMatrix4x4(), QMatrix4x4()
+            v.lookAt(QVector3D(*(CENTER[i] + SUN[i] * 20 for i in range(3))), QVector3D(*CENTER),
+                     QVector3D(math.sin(a), math.cos(a), 0))
+            on = [v.map(p) for p in pts]
+            xs, ys, zs = [p.x() for p in on], [p.y() for p in on], [-p.z() for p in on]
+            area = (max(xs) - min(xs)) * (max(ys) - min(ys))
+            if best is None or area < best[0]:
+                m.ortho(min(xs), max(xs), min(ys), max(ys), min(zs) - 1, max(zs) + 1)
+                best = area, m * v
+        return best[1]
 
     # --- кадр ---
     def paint(self, p, world, frac, t, hover=None):
@@ -286,7 +293,7 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _scene(self, world, frac, t, tick, hover):
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
         shape, still = self._shape, self._keep(("still", ti), lambda: self._still(ti))
-        solid, clear, lights = list(still), [], []
+        solid, clear, lights = [], [], []
         for x, y in C.DESK_SLOTS[len(world.desks):]:
             clear.append(self._keep(("slot", ti, x, y), lambda: Draw(
                 shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0)))
@@ -305,6 +312,7 @@ class Office3DRenderer(IsoOfficeRenderer):
             heads[b.id] = self._add_bot(solid, clear, lights, b, frac, t, cells)
         for i in self._facing.keys() - heads.keys():
             del self._facing[i]
+        solid += still                                  # остров последним: закрытое предметами не раскрашивается зря
         if hover:
             clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
             clear.append(Draw(shape("border"), place(*hover), _tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
