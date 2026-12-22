@@ -12,7 +12,7 @@ import sys
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
+from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
                            QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
@@ -31,12 +31,9 @@ GAP = T.SP4
 @functools.lru_cache(maxsize=1)
 def grain(size=128):
     """Едва заметное зерно: без него на тёмном градиенте видны полосы."""
-    img = QImage(size, size, QImage.Format_ARGB32)
     rnd = random.Random(1)
-    for y in range(size):
-        for x in range(size):
-            img.setPixelColor(x, y, QColor(255, 255, 255, rnd.randrange(4)))
-    return img
+    data = b"".join(b"\xff\xff\xff" + bytes((rnd.randrange(4),)) for _ in range(size * size))
+    return QImage(data, size, size, 4 * size, QImage.Format_ARGB32).copy()
 
 
 def make_renderer():
@@ -86,12 +83,22 @@ class Floating(QWidget):
         return self.x() + self.PAD, self.y() + self.PAD
 
     def paint_card(self, p, fill=T.SURFACE, border=T.BORDER):
-        S.shadows()[2].paint(p, self.card())
+        self.paint_shadow(p)
         r = QRectF(self.card()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(S.qc(border), 1))
         p.setBrush(S.qc(fill))
         p.drawRoundedRect(r, self.radius, self.radius)
         return r
+
+    def paint_shadow(self, p):
+        S.shadows()[2].paint(p, self.card())
+
+    def only_shadow(self, e):
+        """Офис обновил только место под тенью: саму карточку рисовать не надо."""
+        if e.rect().intersects(self.card()):
+            return False
+        self.paint_shadow(QPainter(self))
+        return True
 
     def _outside(self, e):
         return not self.card().contains(e.position().toPoint())
@@ -135,7 +142,9 @@ class StatsCard(Floating):
             self.v.update(kw)
             self.update()
 
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
+        if self.only_shadow(e):
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = self.paint_card(p)
@@ -270,7 +279,9 @@ class ZoomBar(Floating):
             self.pct = t
             self.lbl.update()
 
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
+        if self.only_shadow(e):
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.paint_card(p)
@@ -292,6 +303,7 @@ class OfficeView(QWidget):
         self.t0 = time.perf_counter()
         self.paint_ms = 0.0
         self.paint_times = []
+        self._live = QRect()            # где в прошлом кадре что-то двигалось
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -597,19 +609,58 @@ class OfficeView(QWidget):
         self.zoom_by(ZOOM_STEP ** steps, at=(pos.x(), pos.y()))
 
     # ------------------------------------------------------------ кадр
+    def live_rect(self):
+        """Где на экране сейчас что-то движется (QRect). Вокруг 3D-острова пусто: пока там нет
+        реплик, монет и баннера, перерисовывать пустоту и плашки над ней незачем."""
+        w = self.app.world
+        if not self.can_orbit() or w.banner:
+            return self.world_rect()
+        project = self.renderer.project
+        l, t, r, b = self.room
+        bots = list(w.bots)
+        up = 32 if any(bot.energy <= 0 for bot in bots) else 12         # «Zz» взлетает выше значков
+        for x in (0, C.GRID_W):                 # бот на краю поля: антенна, полоска энергии, значки
+            for y in (0, C.GRID_H):
+                px, py = project(x, y, 1.45)
+                l, t, r, b = min(l, px - 32), min(t, py - up), max(r, px + 32), max(b, py)
+        for bot in bots:                        # реплики над головами
+            if bot.speech and bot.speech_until >= w.tick:
+                c, half = bot.cmd, 60 + 6 * len(bot.speech)
+                cells = [(bot.x, bot.y)] + ([c.data[2:]] if c and c.name == "move" and c.data else [])
+                for x, y in cells:
+                    px, py = project(x + 0.5, y + 0.5, 1.45)
+                    l, t, r = min(l, px - half), min(t, py - 80), max(r, px + half)
+        if w.floaters:                          # монеты и «+$» над «Отправкой»
+            px, py = project(C.OUTBOX_POS[0] + 0.5, C.OUTBOX_POS[1] + 0.5)
+            l, t, r, b = min(l, px - 130), min(t, py - 180), max(r, px + 130), max(b, py + 80)
+        ox, oy = self.origin()
+        z = self.cam_z
+        return QRectF(ox + l * z, oy + t * z, (r - l) * z, (b - t) * z).toAlignedRect().adjusted(-3, -3, 3, 3)
+
     def request_frame(self):
-        """Перерисовать офис, кроме мест, закрытых непрозрачными окнами."""
-        region = QRegion(self.world_rect().intersected(self.rect()))
-        if region.isEmpty():
+        """Перерисовать офис, кроме мест, закрытых непрозрачными окнами. Не видно совсем —
+        кадра не будет."""
+        if self.window().isMinimized():
             return
-        rad = T.RADIUS_L
-        for p in self.app.panels.values():
-            if p.opaque:
-                region -= QRegion(p.x + rad, p.y + rad, max(0, p.w - 2 * rad), max(0, p.h - 2 * rad))
+        live = self.live_rect()
+        region = QRegion(live.united(self._live).intersected(self.rect()))      # и стереть прошлый кадр
+        self._live = live
+        region -= self.covered()
         if not region.isEmpty():
             self.update(region)
 
+    def covered(self):
+        """Что закрыто непрозрачными окнами: они целиком, кроме скруглённых углов и каймы."""
+        region, rad = QRegion(), T.RADIUS_L
+        for p in self.app.panels.values():
+            if p.opaque:
+                region += QRegion(p.x + rad, p.y + 1, max(0, p.w - 2 * rad), max(0, p.h - 2))
+                region += QRegion(p.x + 1, p.y + rad, max(0, p.w - 2), max(0, p.h - 2 * rad))
+        return region
+
     def paintEvent(self, e):
+        if (e.region() - self.covered()).isEmpty():
+            return                      # обновилось окно (строка кода, вывод), офис под ним не виден
         t0 = time.perf_counter()
         p = QPainter(self)
         ox, oy = self.origin()

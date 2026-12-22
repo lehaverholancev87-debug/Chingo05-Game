@@ -17,6 +17,14 @@ def script_filename(name):
     """Имя «файла» для кода окна: по нему находим, в каком окне ошибка."""
     return CODE_FILENAME if name is None else f"<{name}>"
 
+# --- потоки ботов и интерфейс делят один интерпретатор (GIL) ---
+SLICE_S = 0.001             # столько бот считает подряд, потом отдыхает
+REST_S = 0.002              # отдых: пустой цикл не съедает процессор
+CLOCK_LINES = 16            # раз в столько строк бот смотрит на часы
+UI_WAIT_S = 0.03            # дольше этого бот не ждёт, пока интерфейс занят кадром
+TURN_WAIT_S = 0.01          # столько бот ждёт очереди считать; дольше — считает без очереди
+GRACE_S = 0.002             # столько считает, если не дождался: программа не стоит и при медленных кадрах
+
 DIRECTIONS = {
     "up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0),
     "вверх": (0, -1), "вниз": (0, 1), "влево": (-1, 0), "вправо": (1, 0),
@@ -31,6 +39,9 @@ class RunContext:
         self.world = runner.world
         self.gen = gen
         self.bot = bot
+        self.until = time.perf_counter() + SLICE_S      # до какого времени считать без отдыха
+        self.grace = 0.0            # до какого времени не обращать внимания на занятый интерфейс
+        self.has_turn = False       # держит runner._turn
 
     def alive(self):
         return self.runner.gen == self.gen
@@ -51,9 +62,11 @@ class BotAPI:
         ctx = self._ctx
         ctx.check()
         cmd = ctx.world.submit(self._bot, name, args, alive=ctx.alive)
+        ctx.runner._end_turn(ctx)
         while not cmd.event.wait(0.1):
             ctx.check()
         ctx.check()
+        ctx.until = time.perf_counter() + SLICE_S       # пока ждал команду, уже отдохнул
         return cmd.result
 
     # --- действия ---
@@ -214,6 +227,7 @@ def _make_tracer(ctx):
     lines = runner._lines
     bot_id = ctx.bot.id
     gen = ctx.gen
+    clock = time.perf_counter
     count = 0
 
     def local(frame, event, arg):
@@ -227,9 +241,11 @@ def _make_tracer(ctx):
             if back is not None and back.f_code.co_filename in filenames:
                 lines[bot_id] = back
         count += 1
-        if count >= 3000:               # не даём пустому циклу съесть процессор
+        if count >= CLOCK_LINES or runner.ui_busy:
             count = 0
-            time.sleep(0.002)
+            now = clock()
+            if now >= ctx.until or (runner.ui_busy and now >= ctx.grace):
+                runner._rest(ctx)
         return local
 
     def global_trace(frame, event, arg):
@@ -255,6 +271,9 @@ class ScriptRunner:
         self.filenames = {CODE_FILENAME: None}
         self._compiled = {}
         self._compile_lock = threading.Lock()
+        self.ui_busy = False           # см. ui_begin
+        self._ui_free = threading.Event()
+        self._turn = threading.Lock()  # чья очередь считать, см. _rest
         # --- пошаговое выполнение (см. office_game/debugger.py) ---
         self._lines = {}               # id бота -> самый глубокий кадр кода игрока
         self._dbg = threading.Condition()
@@ -263,6 +282,34 @@ class ScriptRunner:
         self._step_bot = None          # id бота, которому разрешён один шаг
         self._step_state = None        # None | "go" (ждёт старта) | "run" (выполняет строку)
         self._alive = {}               # id бота -> RunContext его живого потока
+
+    # ------------------------------------------------------ уступаем интерфейсу
+    def ui_begin(self):
+        """Интерфейс занят (рисует кадр, отвечает мыши): боты ждут на границе строк."""
+        self._ui_free.clear()
+        self.ui_busy = True
+
+    def ui_end(self):
+        """Интерфейсу нечего делать: очередь ботов."""
+        self.ui_busy = False
+        self._ui_free.set()
+
+    def _end_turn(self, ctx):
+        if ctx.has_turn:
+            ctx.has_turn = False
+            self._turn.release()
+
+    def _rest(self, ctx):
+        """Из потока бота: передышка между порциями счёта. Долгие расчёты боты ведут по очереди:
+        иначе интерфейс, проснувшись, ждал бы интерпретатор вместе со всеми."""
+        self._end_turn(ctx)
+        now = time.perf_counter
+        if not self.ui_busy:
+            time.sleep(REST_S)
+        if self.ui_busy and not self._ui_free.wait(UI_WAIT_S):
+            ctx.grace = now() + GRACE_S
+        ctx.has_turn = self._turn.acquire(timeout=TURN_WAIT_S)
+        ctx.until = now() + SLICE_S
 
     # ------------------------------------------------------ отладка: API
     def current_line(self, bot_id):
@@ -387,6 +434,7 @@ class ScriptRunner:
             self._alive.clear()
             self._lines.clear()
             self._dbg.notify_all()
+        self._ui_free.set()          # и тех, кто уступил интерфейсу
         self.world.cancel_all()
         for t in self.threads:
             t.join(0.3)
@@ -472,6 +520,7 @@ class ScriptRunner:
                 self.world.set_error(bot)
         finally:
             sys.settrace(None)
+            self._end_turn(ctx)
             with self._dbg:
                 if self._alive.get(bot.id) is ctx:
                     del self._alive[bot.id]

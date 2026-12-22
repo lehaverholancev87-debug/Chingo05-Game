@@ -12,7 +12,7 @@ import shutil
 import sys
 import time
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QAbstractEventDispatcher, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
 
@@ -66,6 +66,8 @@ SHOP_W = 720            # в эту ширину дерево улучшений
 OUTPUT_H = 210
 DEFAULT_SIZE = (1360, 860)
 FRAME_MS = 16
+SLOW_PAINT_MS, FAST_PAINT_MS = 11, 8.5      # офис рисуется дольше — 30 кадров, быстрее — снова 60
+SWITCH_S = 0.001        # как быстро боты уступают интерпретатор: обычные 5 мс — треть кадра
 BACKUP_NAME = "save.backup.json"
 
 
@@ -540,6 +542,17 @@ class App(QWidget):
         self.autosave_timer.timeout.connect(self.autosave)
         self.apply_settings()
         self.menu = MenuScreen(self)
+        # пока у интерфейса есть работа, боты ему не мешают (см. ScriptRunner.ui_begin)
+        sys.setswitchinterval(SWITCH_S)
+        self._dispatcher = QAbstractEventDispatcher.instance()
+        self._dispatcher.awake.connect(self._ui_awake)
+        self._dispatcher.aboutToBlock.connect(self._ui_idle)
+
+    def _ui_awake(self):
+        self.runner.ui_begin()
+
+    def _ui_idle(self):
+        self.runner.ui_end()
 
     # ------------------------------------------------------------ запуск
     def showEvent(self, e):
@@ -794,6 +807,9 @@ class App(QWidget):
         self.timer.stop()
         self.autosave_timer.stop()
         QApplication.instance().removeEventFilter(self)
+        self._dispatcher.awake.disconnect(self._ui_awake)
+        self._dispatcher.aboutToBlock.disconnect(self._ui_idle)
+        self.runner.ui_end()
         self.runner.stop(quiet=True)
         if not self._played:
             return                       # из меню в игру не заходили: сохранение не трогаем
@@ -1424,14 +1440,19 @@ class App(QWidget):
         if now - self._fps_t >= 1.0:
             self.fps = self._fps_count / (now - self._fps_t)
             self._fps_count, self._fps_t = 0, now
-            # дорогая отрисовка (слабая видеокарта, 4K): 30 кадров вместо 60
-            times = self.desk.paint_times[-30:]
-            if times:
-                avg = sum(times) / len(times)
-                want = 33 if avg > 10 else self._frame_base
-                if want != self._frame_ms:
-                    self._frame_ms = want
-                    self.timer.setInterval(want)
+            self._adapt_fps()
+
+    def _adapt_fps(self):
+        """Дорогая отрисовка (слабая видеокарта, 4K): 30 кадров вместо 60. Медиана и зазор между
+        порогами — чтобы частота не прыгала туда-сюда из-за одного долгого кадра."""
+        times = sorted(self.desk.paint_times[-30:])
+        if not times:
+            return
+        slow = times[len(times) // 2] > (FAST_PAINT_MS if self._frame_ms == 33 else SLOW_PAINT_MS)
+        want = 33 if slow else self._frame_base
+        if want != self._frame_ms:
+            self._frame_ms = want
+            self.timer.setInterval(want)
 
 
 # ------------------------------------------------------------------ запуск

@@ -1,4 +1,5 @@
 import threading
+import time
 import unittest
 
 from office_game import config as C
@@ -204,6 +205,62 @@ class OwnProgramTest(RunnerCase):
         self.assertFalse(self.runner.start("", {"main": "", "бот1": "if\n"}, name="main", own={1: "бот1"}))
         self.assertEqual(self.errors()[0][2:], (1, "бот1"))
         self.assertFalse(self.runner.running)
+
+
+class SharingTest(RunnerCase):
+    """Боты и интерфейс делят интерпретатор: пока интерфейс занят, боты стоят."""
+
+    LOOP = "n = 0\nwhile True:\n    n += 1\n"
+
+    def hire(self, n):
+        for _ in range(n):
+            self.world.buy("hire")
+
+    def counted(self, bot_id=1):
+        frame = self.runner._lines.get(bot_id)
+        return frame.f_globals.get("n", 0) if frame else 0
+
+    def rate(self, seconds=0.3):
+        n, t = self.counted(), time.perf_counter()
+        time.sleep(seconds)
+        return (self.counted() - n) / (time.perf_counter() - t)
+
+    def test_bots_yield_to_busy_ui(self):
+        self.runner.start(self.LOOP)
+        self.assertTrue(wait_for(lambda: self.counted() > 1000))
+        free = self.rate()
+        self.runner.ui_begin()
+        time.sleep(0.01)
+        busy = self.rate()
+        self.runner.ui_end()
+        self.assertLess(busy, free / 2)
+        self.assertGreater(busy, 0)                 # но совсем программа не замирает
+        self.assertTrue(wait_for(lambda: self.rate(0.1) > busy * 2))
+
+    def test_every_bot_gets_its_turn(self):
+        self.hire(7)
+        self.runner.start(self.LOOP)
+        self.assertTrue(wait_for(lambda: all(self.counted(i) > 3000 for i in range(1, 9))))
+
+    def test_stop_is_quick_while_ui_is_busy(self):
+        """Остановку нажимают в интерфейсе, то есть как раз когда он занят."""
+        self.hire(7)
+        for code in (self.LOOP, "while True:\n    office.tasks()\n", "while True:\n    bot.wait(5)\n"):
+            self.runner.start(code)
+            time.sleep(0.05)
+            self.runner.ui_begin()
+            time.sleep(0.05)
+            t = time.perf_counter()
+            self.runner.stop(quiet=True)
+            self.assertLess(time.perf_counter() - t, 1.0)
+            self.assertEqual(self.runner.threads, [])
+            self.runner.ui_end()
+
+    def test_turn_is_returned(self):
+        """Программа, которая кончилась или упала после долгого счёта, не держит очередь."""
+        self.runner.start("for i in range(200000):\n    pass\n1 / 0\n")
+        self.assertTrue(wait_for(lambda: self.errors(), timeout=10))
+        self.assertTrue(wait_for(lambda: not self.runner._turn.locked()))
 
 
 if __name__ == "__main__":
