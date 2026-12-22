@@ -5,6 +5,8 @@ import os
 import pathlib
 import re
 import string
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -303,6 +305,30 @@ class SwitchTest(LanguageTest):
         a.new_script()
         self.assertIn("code2", a.scripts)
         self.assertIn("def hello():", a.scripts["code2"].editor.get())
+
+    def test_tk_fallback_keeps_russian_help_russian(self):
+        """Без PySide6 и с английской Windows русская справка не должна получить английские названия."""
+        code = """
+import sys, types
+sys.modules["PySide6"] = None
+ui = types.ModuleType("office_game.ui")
+ui.run = lambda: __import__("office_game.docs") and 0
+sys.modules["office_game.ui"] = ui
+from office_game import i18n
+i18n.system_locale = lambda: "en_US"
+sys.argv = ["main.py"]
+import main
+main.main()
+from office_game import docs
+assert i18n.language() == "en"
+i18n.apply("ru")
+text = str(docs.SECTIONS)
+assert '"doc" — Документы' in text and "— Documents" not in text
+"""
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, encoding="utf-8",
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_setting(self):
         from office_game.qt.settings import Settings

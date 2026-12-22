@@ -30,7 +30,8 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
 from ..i18n import tr
 
 MAX_LIGHTS = 8
-MAX_PIXELS = 3840 * 2160            # больше точек не считаем: на огромном экране обойдёмся без запаса
+# Больше точек не считаем (по качеству): на огромном экране кадр растянется, зато слабая видеокарта успеет.
+MAX_PIXELS = (2560 * 1440, 2560 * 1440, 3840 * 2160)
 
 # Качество: 2 — всё, 1 — дешёвые тени и затенение углов, 0 — без затенения углов и ореолов.
 QUALITY = 2
@@ -698,7 +699,7 @@ class Target:
     def __init__(self, gl, w, h, quality, scale=1.0):
         fbo = self._fbo
         self.key, self.out = (w, h, quality, scale), (w, h)
-        self.size = w, h = round(w * scale), round(h * scale)
+        self.size = w, h = max(1, round(w * scale)), max(1, round(h * scale))
         self.ms = fbo(w, h, GL_RGBA8, SAMPLES[quality], True)
         self.flat = fbo(w, h, GL_RGBA8)
         self.small = self.image = None          # нужны, только если кадр читают в память
@@ -723,7 +724,8 @@ class Target:
     def shrink(self, pr):
         """Настроить SHRINK_FRAG на перенос flat в точки экрана."""
         pr.bind()
-        pr.float("uRatio", self.size[0] / self.out[0])
+        ratio = self.size[0] / self.out[0]      # кадр меньше экрана растягиваем тем же плавным фильтром
+        pr.float("uRatio", 1.0 if self.size == self.out else max(1.0001, ratio))
         pr.float("uSharp", SHARP)
 
     def read(self, dev):
@@ -950,6 +952,13 @@ class Device:
         """Включить контекст. На экране он уже включён: переключение туда-обратно стоит треть миллисекунды."""
         return self.home is not self.own or self.ctx.makeCurrent(self.surface)
 
+    def alive(self):
+        """Отвечает ли видеокарта: после сброса драйвера контекст больше не включается."""
+        ok = self.ctx.makeCurrent(self.surface)
+        if ok:
+            self.ctx.doneCurrent()
+        return ok
+
     def _shadow_map(self):
         size, home = SHADOW_SIZE[self.quality], self.home
         if self.shadow_tex is None or self.shadow_tex.width() != size:
@@ -1040,9 +1049,7 @@ class Device:
         return hit
 
     def _target(self, w, h):
-        scale = RENDER_SCALE[self.quality]
-        if scale > 1:                           # запас чёткости, но не больше MAX_PIXELS; мельче экрана не бывает
-            scale = max(1.0, min(scale, math.sqrt(MAX_PIXELS / (w * h))))
+        scale = min(RENDER_SCALE[self.quality], math.sqrt(MAX_PIXELS[self.quality] / (w * h)))
         key = (w, h, self.quality, scale)
         targets = self.home.targets
         hit = targets.pop(key, None)

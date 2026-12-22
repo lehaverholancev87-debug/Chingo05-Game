@@ -390,6 +390,11 @@ class OfficeView(QWidget):
         self.renderer.set_view(turn, pitch)
         self.room = self.renderer.room
 
+    def check_gpu(self):
+        """Кадры на экран идут без ответа видеокарты, поэтому изредка спрашиваем, жива ли она."""
+        if self.scene is not None and not self.renderer.dev.alive():
+            self._drop_3d()
+
     def _drop_3d(self):
         """Видеокарта перестала отвечать: дальше рисуем плоский офис."""
         os.environ["OFFICE_VIEW"] = "2d"

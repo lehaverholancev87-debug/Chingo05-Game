@@ -82,10 +82,10 @@ def edge_width(z):
 
 near, far = edge_width(0.1), edge_width(1.4)
 assert 0 < near * 2 < far, (near, far)
-# кадр внутри крупнее экрана, а наружу выходит нужного размера; мельче экрана не бывает никогда
+# кадр внутри крупнее экрана (или мельче, если точек слишком много), а наружу выходит нужного размера
 dev.quality = 2
-for scale, limit, inner in ((1.0, 10**9, 100), (1.5, 10**9, 150), (2.0, 10**9, 200), (1.5, 50, 100)):
-    G.RENDER_SCALE, G.MAX_PIXELS = (1.0, 1.0, scale), limit
+for scale, limit, inner in ((1.0, 10**9, 100), (1.5, 10**9, 150), (2.0, 10**9, 200), (1.0, 2000, 50)):
+    G.RENDER_SCALE, G.MAX_PIXELS = (1.0, 1.0, scale), (limit,) * 3
     img = frame(100, 80)
     assert list(dev.own.targets.values())[-1].size[0] == inner
     assert img.pixelColor(25, 40).red() > 150 > img.pixelColor(25, 40).blue(), scale
