@@ -21,6 +21,7 @@ except ImportError:
 
 from office_game import config as C
 from office_game import docs as D
+from office_game import lessons
 
 
 def pump(ms=0):
@@ -66,7 +67,8 @@ class QtUiTest(unittest.TestCase):
         return app
 
     def setUp(self):
-        self.make()
+        lessons.unlock_all(self.make().world)     # новая игра начинается почти без команд
+        self.app.help_seen |= D.LESSON_SECTIONS
 
     def tearDown(self):
         self.app.shutdown()
@@ -397,12 +399,73 @@ class QtUiTest(unittest.TestCase):
         a.drain_log()                       # ошибка в журнале открыла бы «Вывод»
         self.assertTrue(a.panels["shop"].visible)
         self.assertFalse(a.panels["output"].visible)
-        self.assertEqual(a.help_seen, {"go_to"})
+        self.assertEqual(a.help_seen, {"go_to"} | D.LESSON_SECTIONS)     # код открыт давно: не «новое»
         a.save()
         with open(self.path, encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(data["scripts"][0][0], "main")
         self.assertEqual(len(data["layout"]["shop"]), 5)
+
+    def test_new_game_opens_code_step_by_step(self):
+        self.app.shutdown()
+        self.app.close()
+        self.tmp.cleanup()
+        a = self.make()
+        self.assertEqual(a.editor.get(), D.STARTER_CODE)
+        self.assertIsNone(a.new_script())           # окна кода ещё закрыты
+        self.assertEqual(list(a.scripts), ["main"])
+        self.assertNotIn("Ctrl+N", a.scripts["main"].hint.text())
+        a.editor.set("bot.take()\nwhile True:\n    bot.work()\n")
+        a.run_code()
+        self.assertFalse(a.runner.running)
+        a.world.money = 1000
+        a.buy("loops")
+        self.assertTrue(a.panels["help"].visible)   # урок открылся сам
+        self.assertEqual(a.help_selected, "loops")
+        a.run_code()
+        self.assertTrue(a.runner.running)
+        a.stop_code()
+        for k in ("logic", "sensors", "functions", "windows"):
+            a.buy(k)
+        self.assertIn("Ctrl+N", a.scripts["main"].hint.text())
+        self.assertIsNotNone(a.new_script())
+        a.reset_progress()
+        self.assertFalse(a.world.has("loops"))
+        self.assertEqual(list(a.scripts), ["main", "код2"])     # код остаётся
+
+    def test_notices_about_purchases_and_rank(self):
+        a = self.app
+        a.animations = False
+        a.world.money = 10 ** 6
+        toast = a.toast
+        self.assertFalse(toast.isVisible())
+        a.buy("hire")
+        self.assertTrue(toast.isVisible())
+        self.assertIn("Нанять бота", toast.item[3])
+        a.buy("hire")                               # тот же товар: заменяет, а не копится
+        self.assertIn("уровень 2", toast.item[3])
+        self.assertEqual(toast.queue, [])
+        a.buy("motors")
+        a.world.total_earned = C.RANKS[1][0]
+        with a.world.lock:
+            a.world._check_rank()
+        a.tell_rank()
+        self.assertIsNone(a.world.banner)           # надпись в офисе не дублирует уведомление
+        self.assertEqual([i[0] for i in toast.queue], ["motors", "rank"])
+        toast.dismiss()
+        toast.dismiss()
+        self.assertIn(C.RANKS[1][1], toast.item[3])
+        a.tell_rank()
+        self.assertEqual(toast.queue, [])           # об одном ранге говорим один раз
+        toast.dismiss()
+        self.assertFalse(toast.isVisible())
+        a.world.money = 0
+        a.buy("hire")                               # не хватило денег: сообщать не о чем
+        self.assertFalse(toast.isVisible())
+        a.world.money = 10 ** 6
+        a.buy("hire")
+        a.open_menu()
+        self.assertFalse(toast.isVisible())
 
     def test_help_marks_seen_and_dot(self):
         a = self.app

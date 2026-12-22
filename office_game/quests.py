@@ -26,19 +26,35 @@ BURST_WINDOW = 60         # секунд для цели burst
 QUESTS = [
     {"id": "first", "kind": "deliver", "target": 1, "reward": 20,
      "title": "Первая задача",
-     "hint": "Нажмите ▶ в заголовке окна кода main: бот возьмёт задачу, выполнит и сдаст её."},
+     "hint": "Допишите программу: стол на клетке (3, 2), «Отправка» на (13, 4). "
+             "Помогут bot.move(\"right\", 3), bot.work() и bot.deliver()."},
     {"id": "hello", "kind": "say", "target": 1, "reward": 15,
      "title": "Голос бота",
      "hint": 'Добавьте в программу bot.say("Привет!"): бот скажет это над головой.'},
+    {"id": "loops", "kind": "owned", "key": "loops", "target": 1, "reward": 20,
+     "title": "Пусть сам",
+     "hint": "Купите «Циклы» в магазине (M): с while True бот повторяет работу без вас."},
     {"id": "deliver10", "kind": "deliver", "target": 10, "reward": 40,
      "title": "Конвейер",
      "hint": "Сдайте 10 задач. Программа в цикле while True работает сама."},
     {"id": "coffee1", "kind": "drink", "target": 1, "reward": 40,
      "title": "Кофе-брейк",
-     "hint": "Если bot.energy меньше 20, отправьте бота в office.coffee и вызовите bot.drink()."},
+     "hint": "Купите «Кофемашину», приведите бота на клетку (7, 0) и вызовите bot.drink()."},
+    {"id": "logic", "kind": "owned", "key": "logic", "target": 1, "reward": 30,
+     "title": "Если и когда",
+     "hint": "Купите «Условия»: if и not помогут не ходить с пустыми руками."},
+    {"id": "sensors", "kind": "owned", "key": "sensors", "target": 1, "reward": 30,
+     "title": "Где я?",
+     "hint": "Купите «Датчики бота»: while bot.x < 13 доведёт до нужной клетки откуда угодно."},
+    {"id": "functions", "kind": "owned", "key": "functions", "target": 1, "reward": 40,
+     "title": "Свои команды",
+     "hint": "Купите «Переменные и функции» и напишите def walk(x, y): дальше ходить станет просто."},
     {"id": "team2", "kind": "bots", "target": 2, "reward": 50,
      "title": "Команда",
      "hint": "Наймите второго бота в магазине. Он сразу выполняет вашу программу."},
+    {"id": "office", "kind": "owned", "key": "office", "target": 1, "reward": 50,
+     "title": "Карта офиса",
+     "hint": "Купите «Карту офиса»: office.desks(bot.task) подскажет, где нужный стол."},
     {"id": "fast5", "kind": "fast", "target": 5, "reward": 80,
      "title": "Молния",
      "hint": "Сдайте 5 задач в первую половину срока. Берите задачу и сразу несите её на стол."},
@@ -83,6 +99,7 @@ QUESTS = [
      "hint": "Доход $20 000 в минуту."},
 ]
 QUEST_BY_ID = {q["id"]: q for q in QUESTS}
+LESSON_QUESTS = [q["id"] for q in QUESTS if q["kind"] == "owned" and C.UPGRADE_BY_KEY[q["key"]].get("code")]
 
 COUNTERS = ("deliver", "fast", "streak", "drink", "say")   # растут от событий
 
@@ -146,7 +163,7 @@ class Quests:
 
     @property
     def all_done(self):
-        return len(self.done) == len(QUESTS)
+        return len(set(self.done)) == len(QUESTS)
 
     def value(self, q):
         """Текущее значение цели (сравнивается с target)."""

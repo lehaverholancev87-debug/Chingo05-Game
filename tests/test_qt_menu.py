@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 
+from office_game import lessons
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
     os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
@@ -72,7 +74,10 @@ class QtMenuTest(unittest.TestCase):
             json.dump(data, f, ensure_ascii=False)
 
     def make(self, menu=True):
+        fresh = not os.path.exists(self.path)
         app = self.A.App(save_path=self.path, settings_path=self.spath, menu=menu)
+        if fresh:
+            lessons.unlock_all(app.world)       # новая игра начинается почти без команд
         app.ask = lambda *a, **k: True
         app.resize(1400, 900)
         app.show()
@@ -148,10 +153,11 @@ class QtMenuTest(unittest.TestCase):
             self.assertEqual(json.load(f)["money"], 5000)
         self.assertFalse(a.in_menu)
         from office_game import config as C
-        from office_game.docs import DEFAULT_CODE
+        from office_game.docs import STARTER_CODE
         self.assertEqual(a.world.money, C.START_MONEY)
         self.assertEqual(list(a.scripts), ["main"])
-        self.assertEqual(a.editor.get(), DEFAULT_CODE)
+        self.assertEqual(a.editor.get(), STARTER_CODE)
+        self.assertFalse(a.world.has("loops"))
         with open(self.path, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["money"], C.START_MONEY)
 

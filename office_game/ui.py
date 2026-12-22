@@ -27,7 +27,7 @@ from . import savefile
 from . import techtree
 from . import theme as T
 from .debugger import DebugBar, Debugger
-from .docs import DEFAULT_CODE
+from .docs import STARTER_CODE, start_code
 from .editor import CodeEditor, mono_family
 from .engine import World
 from .render import Renderer
@@ -592,6 +592,8 @@ class App:
         self.runner = ScriptRunner(self.world, self.log)
         self.debugger = Debugger(self.runner, self.world)
         self.help_seen = {s for s in save.get("help_seen", []) if isinstance(s, str)}
+        if self.world.older_save:
+            self.help_seen |= D.LESSON_SECTIONS     # это игрок уже знает: разделы не «новые»
         self.help_selected = None    # id раздела справки, открытого справа
         self.last_time = time.perf_counter()
         self.acc = 0.0
@@ -708,7 +710,7 @@ class App:
                 out.append((name, code))
                 seen.add(name)
         if MAIN_SCRIPT not in seen:
-            out.insert(0, (MAIN_SCRIPT, save.get("code", DEFAULT_CODE)))
+            out.insert(0, (MAIN_SCRIPT, save.get("code", STARTER_CODE)))
         return out
 
     def save(self):
@@ -773,7 +775,7 @@ class App:
     def reset_progress(self):
         if not messagebox.askyesno("Сброс прогресса",
                                    "Начать игру заново? Деньги, улучшения и ранг пропадут.\n"
-                                   "Ваш код останется.", parent=self.root):
+                                   "Ваш код останется, но команды для него придётся открыть заново.", parent=self.root):
             return
         self.runner.stop(quiet=True)
         self.world = World(None, log=self.log)
@@ -1405,6 +1407,9 @@ class App:
         m.add_command(label="+  Новое окно кода", accelerator="Ctrl+N", command=self.new_script)
 
     def new_script(self):
+        if not self.world.has("windows"):
+            self.log("Новые окна открывает улучшение «Окна кода» в магазине (M)", "warn")
+            return None
         n = 2
         while f"код{n}" in self.scripts:
             n += 1
@@ -1452,7 +1457,7 @@ class App:
 
     def _restore_example(self):
         if messagebox.askyesno("Пример кода", "Заменить код окна «main» стартовым примером?", parent=self.root):
-            self.editor.set(DEFAULT_CODE)
+            self.editor.set(start_code(self.world))
 
     # ------------------------------------------------------------- вывод
     def _build_output(self, panel):

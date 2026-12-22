@@ -1,14 +1,17 @@
 import time
 
+from office_game import lessons
 from office_game.engine import World
 from office_game.quests import QUESTS
 
 
-def make_world(money=0, quests=False, **levels):
-    """Пустой мир. Задания выключены (все отмечены выполненными), чтобы награды
+def make_world(money=0, quests=False, code=True, **levels):
+    """Пустой мир. Весь код открыт (code=False: только стартовые команды). Задания выключены (все отмечены выполненными), чтобы награды
     не путали проверки денег; quests=True оставляет их как в новой игре."""
     w = World(None)
     w.money = money
+    if code:
+        lessons.unlock_all(w)
     if not quests:
         w.quests.done = [q["id"] for q in QUESTS]
     w.inbox.clear()

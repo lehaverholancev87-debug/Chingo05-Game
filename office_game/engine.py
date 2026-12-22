@@ -6,6 +6,7 @@ import threading
 from collections import deque
 
 from . import config as C
+from . import lessons
 from .quests import Quests
 
 
@@ -91,6 +92,10 @@ class World:
                 self.desk_order = order[: len(C.DESK_SLOTS)]
 
         self.quests = Quests(self, (save or {}).get("quests"))
+        # сохранение старше уроков?
+        self.older_save = bool(save) and not any(k in save.get("levels", {}) for k in lessons.KEYS)
+        if self.older_save:
+            lessons.unlock_all(self)        # в нём всё было открыто, так и оставляем
         for kind in self.desk_order:
             self._place_desk(kind)
         for _ in range(1 + self.levels["hire"]):
@@ -155,6 +160,12 @@ class World:
         b = Bot(i + 1, x, y, C.BOT_COLORS[i % len(C.BOT_COLORS)], self.max_energy)
         self.bots.append(b)
         return b
+
+    def bots_home(self):
+        """Поставить ботов на их места у «Входящих»."""
+        with self.lock:
+            for i, b in enumerate(self.bots):
+                b.x, b.y = C.BOT_START[i % len(C.BOT_START)]
 
     def desk_at(self, x, y):
         for d in self.desks:

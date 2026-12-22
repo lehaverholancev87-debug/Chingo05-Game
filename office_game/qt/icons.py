@@ -455,7 +455,42 @@ def _bulb(p, col):
     p.drawLine(QPointF(6.6, 13.8), QPointF(9.4, 13.8))
 
 
+def _cup(p, col):
+    p.drawRoundedRect(QRectF(3, 6, 7.5, 7), 1.8, 1.8)
+    p.drawArc(QRectF(8.8, 7.2, 4.4, 4), -90 * 16, 180 * 16)
+    for x in (5.4, 8.1):
+        p.drawLine(QPointF(x, 2.6), QPointF(x, 4.2))
+
+
+def _loop(p, col):
+    p.drawArc(QRectF(2.8, 2.8, 10.4, 10.4), 60 * 16, 285 * 16)
+    p.drawPolyline([QPointF(9.4, 6.4), QPointF(13, 6.6), QPointF(13.4, 2.9)])
+
+
+def _branch(p, col):
+    p.drawLine(QPointF(8, 13.4), QPointF(8, 9.4))
+    for x in (3.4, 12.6):
+        p.drawPolyline([QPointF(8, 9.4), QPointF(x, 6), QPointF(x, 2.8)])
+        p.drawPolyline([QPointF(x - 1.7, 4.4), QPointF(x, 2.6), QPointF(x + 1.7, 4.4)])
+
+
+def _eye(p, col):
+    path = QPainterPath(QPointF(1.6, 8))
+    path.quadTo(QPointF(8, 0.8), QPointF(14.4, 8))
+    path.quadTo(QPointF(8, 15.2), QPointF(1.6, 8))
+    p.drawPath(path)
+    p.drawEllipse(QPointF(8, 8), 1.9, 1.9)
+
+
+def _func(p, col):
+    p.drawArc(QRectF(2.4, 2.4, 6, 11.2), 100 * 16, 160 * 16)
+    p.drawArc(QRectF(7.6, 2.4, 6, 11.2), -80 * 16, 160 * 16)
+    p.drawLine(QPointF(6.4, 6.4), QPointF(9.6, 9.8))
+    p.drawLine(QPointF(9.6, 6.4), QPointF(6.4, 9.8))
+
+
 _ICONS = {
+    "cup": _cup, "loop": _loop, "branch": _branch, "eye": _eye, "func": _func,
     "terminal": _terminal, "bag": _bag, "target": _target, "trophy": _trophy, "bulb": _bulb,
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,

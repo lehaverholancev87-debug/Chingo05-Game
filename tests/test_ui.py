@@ -4,6 +4,9 @@ import os
 import tempfile
 import unittest
 
+from office_game import lessons
+from office_game.docs import LESSON_SECTIONS
+
 try:
     import tkinter as tk
     _root = tk.Tk()
@@ -35,6 +38,8 @@ class UiTest(unittest.TestCase):
             ui.SAVE_PATH = self._old_path
             self.tmp.cleanup()
             raise
+        lessons.unlock_all(self.app.world)
+        self.app.help_seen |= LESSON_SECTIONS
         self.root.update()
         self.app._close_all()   # при первом запуске окно кода открывается само
 
@@ -104,7 +109,7 @@ class UiTest(unittest.TestCase):
             a.world.bot_say(a.world.bots[0], "Привет!")
         a._refresh_quests()
         self.assertEqual(a.quest_cards[1]["title"].cget("text"), "Конвейер")
-        self.assertIn("выполнено 1 из", a.lbl_quests_count.cget("text"))
+        self.assertIn(f"выполнено {1 + len(lessons.LESSON_QUESTS)} из", a.lbl_quests_count.cget("text"))
         a._on_key(Ev("q"))
         self.assertFalse(a.panels["quests"].visible)
         a.refresh_menu()
@@ -346,7 +351,7 @@ class UiTest(unittest.TestCase):
     def test_help_seen_persists(self):
         from office_game import docs as D
         a = self.app
-        sec = next(s for s in D.SECTIONS if isinstance(s["unlock"], str) and ":" not in s["unlock"])
+        sec = next(s for s in D.SECTIONS if s["unlock"] == "gps")
         locked = {s["id"]: s["locked"] for s in D.help_sections(a.world, a.help_seen)}
         self.assertTrue(locked[sec["id"]])
         a.world.levels[sec["unlock"]] = 1
@@ -354,7 +359,7 @@ class UiTest(unittest.TestCase):
         a.refresh_menu()
         self.assertIn("•", a.menu_buttons["help"].cget("text"))
         a.panels["help"].show()            # открывает первый новый раздел и отмечает его
-        self.assertEqual(a.help_selected, D.newly_unlocked(a.world, set())[0])
+        self.assertEqual(a.help_selected, "go_to")
         for sid in D.newly_unlocked(a.world, a.help_seen):
             a.select_help(sid)
         self.assertIn(sec["id"], a.help_seen)

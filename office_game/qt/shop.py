@@ -24,7 +24,8 @@ BADGE = 34          # круглый значок с иконкой на кар�
 ICON = {
     "hire": "bot", "motors": "bolt", "battery": "battery", "gps": "pin", "scanner": "scan",
     "desk_doc": "doc", "desk_code": "code", "desk_design": "pen", "desk_ai": "spark",
-    "cpu": "chip", "contracts": "coins", "marketing": "trend",
+    "loops": "loop", "coffee": "cup", "logic": "branch", "sensors": "eye", "functions": "func",
+    "office": "office", "windows": "windows", "cpu": "chip", "contracts": "coins", "marketing": "trend",
 }
 
 STYLE = {
