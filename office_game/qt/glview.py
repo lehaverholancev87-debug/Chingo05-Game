@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QOpenGLContext, QSurfaceFormat, QTransform, QVector4D
 from PySide6.QtOpenGL import QOpenGLTexture, QOpenGLVertexArrayObject
 
+from ..i18n import tr
 from . import gl3d as G
 
 try:
@@ -134,7 +135,7 @@ if QOpenGLWidget is not None:
             try:
                 self._start()
             except G.GLError as e:
-                print(f"3D на экране не заработало ({e})", file=sys.stderr)
+                print(tr("3D на экране не заработало ({e})", e=e), file=sys.stderr)
                 self.failed = True
 
         def _start(self):

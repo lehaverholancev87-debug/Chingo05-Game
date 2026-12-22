@@ -228,10 +228,18 @@ class QtMenuTest(unittest.TestCase):
     def test_every_saved_frame_rate_is_accepted(self):
         for fps in (30, 60, 120, 0):            # 30 и 60 были и раньше
             with open(self.spath, "w", encoding="utf-8") as f:
-                json.dump({"fps": fps}, f)
+                json.dump({"fps": fps, "show_fps": False}, f)
             a = self.make(menu=False)
             self.assertEqual(a.settings["fps"], fps)
             self.assertFalse(a.settings["show_fps"])
+            self.close_app()
+
+    def test_old_default_frame_rate_becomes_unlimited(self):
+        for fps, want in ((60, 0), (30, 30)):   # в прежней версии 60 стояло у всех, 30 выбирали сами
+            with open(self.spath, "w", encoding="utf-8") as f:
+                json.dump({"fps": fps, "ui_scale": 90}, f)
+            a = self.make(menu=False)
+            self.assertEqual((a.settings["fps"], a.settings["ui_scale"]), (want, 90))
             self.close_app()
 
     def test_frame_counter_is_optional(self):

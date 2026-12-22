@@ -10,6 +10,7 @@ from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, Qt, QVariantAnim
 from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QGraphicsEffect, QHBoxLayout, QVBoxLayout, QWidget
 
+from ..i18n import tr
 from . import style as S
 from . import theme as T
 from .widgets import Button, IconTile, KeyCap, label
@@ -111,7 +112,7 @@ class Panel(QWidget):
             bl.addWidget(self.keycap)
         self._left_end = bl.count()          # сюда вставляются кнопки слева
         bl.addStretch(1)
-        self.btn_close = Button("", "close", "close", tip="Закрыть (Esc)", height=28)
+        self.btn_close = Button("", "close", "close", tip=tr("Закрыть (Esc)"), height=28)
         self.btn_close.clicked.connect(self.hide)
         bl.addWidget(self.btn_close)
         self.bar_layout = bl

@@ -4,6 +4,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
+from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
@@ -35,9 +36,9 @@ class CodeTab(QAbstractButton):
         if (bot, shown, active, running) == (self.bot, self.shown, self.active, self.running):
             return
         self.bot, self.shown, self.active, self.running = bot, shown, active, running
-        who = f"бот {bot[0]}" if bot else "все боты без своего окна"
-        self.setToolTip(f"{self.name}: {who}. " + ("Щелчок — свернуть" if active else
-                                                   "Щелчок — показать" if shown else "Щелчок — открыть"))
+        who = tr("бот {n}", n=bot[0]) if bot else tr("все боты без своего окна")
+        self.setToolTip(f"{self.name}: {who}. " + (tr("Щелчок — свернуть") if active else
+                                                   tr("Щелчок — показать") if shown else tr("Щелчок — открыть")))
         self.update()
 
     def paintEvent(self, _e):
@@ -76,7 +77,7 @@ class CodeBar(QWidget):
         self._row = QHBoxLayout()
         self._row.setSpacing(T.SP1)
         lay.addLayout(self._row)
-        self.btn_new = Button("", "plus", "ghost", height=30, tip="Новое окно кода: для всех или для одного бота")
+        self.btn_new = Button("", "plus", "ghost", height=30, tip=tr("Новое окно кода: для всех или для одного бота"))
         self.btn_new.setFocusPolicy(Qt.NoFocus)
         self.btn_new.clicked.connect(lambda: on_new())
         lay.addWidget(self.btn_new)

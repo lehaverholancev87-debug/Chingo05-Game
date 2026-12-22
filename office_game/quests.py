@@ -19,11 +19,13 @@
 from collections import deque
 
 from . import config as C
+from . import i18n
+from .i18n import tr
 
 ACTIVE_COUNT = 3          # сколько заданий открыто одновременно
 BURST_WINDOW = 60         # секунд для цели burst
 
-QUESTS = [
+QUESTS = i18n.data([
     {"id": "first", "kind": "deliver", "target": 1, "reward": 20,
      "title": "Первая задача",
      "hint": "Допишите программу: стол на клетке (3, 2), «Отправка» на (13, 4). "
@@ -97,7 +99,7 @@ QUESTS = [
     {"id": "income20000", "kind": "income", "target": 20000, "reward": 40000,
      "title": "Машина денег",
      "hint": "Доход $20 000 в минуту."},
-]
+])
 QUEST_BY_ID = {q["id"]: q for q in QUESTS}
 LESSON_QUESTS = [q["id"] for q in QUESTS if q["kind"] == "owned" and C.UPGRADE_BY_KEY[q["key"]].get("code")]
 
@@ -109,24 +111,24 @@ def describe(q):
     k, n = q["kind"], q["target"]
     if k == "deliver":
         if "task" in q:
-            return f"Сдать {n} задач «{C.TASK_TYPES[q['task']]['name']}»"
-        return f"Сдать {n} задач" if n > 1 else "Сдать задачу"
+            return tr("Сдать {n} задач «{kind}»", n=n, kind=C.TASK_TYPES[q["task"]]["name"])
+        return tr("Сдать {n} задач", n=n) if n > 1 else tr("Сдать задачу")
     if k == "fast":
-        return f"Сдать {n} задач БЫСТРО"
+        return tr("Сдать {n} задач БЫСТРО", n=n)
     if k == "streak":
-        return f"{n} задач подряд без опоздания"
+        return tr("{n} задач подряд без опоздания", n=n)
     if k == "burst":
-        return f"{n} задач за {BURST_WINDOW} секунд"
+        return tr("{n} задач за {sec} секунд", n=n, sec=BURST_WINDOW)
     if k == "drink":
-        return f"Выпить кофе {n} раз" if n > 1 else "Выпить кофе"
+        return tr("Выпить кофе {n} раз", n=n) if n > 1 else tr("Выпить кофе")
     if k == "say":
-        return "Сказать что-нибудь через bot.say()"
+        return tr("Сказать что-нибудь через bot.say()")
     if k == "bots":
-        return f"Ботов в офисе: {n}"
+        return tr("Ботов в офисе: {n}", n=n)
     if k == "owned":
-        return f"Купить «{C.UPGRADE_BY_KEY[q['key']]['title']}»"
+        return tr("Купить «{title}»", title=C.UPGRADE_BY_KEY[q["key"]]["title"])
     if k == "income":
-        return f"Доход ${n:,} в минуту".replace(",", " ")
+        return tr("Доход {money} в минуту", money=i18n.money(n))
     return q["title"]
 
 
@@ -234,9 +236,9 @@ class Quests:
         self.progress.pop(q["id"], None)
         w.money += q["reward"]
         w.floaters.append({"x": C.OUTBOX_POS[0] - 2, "y": C.OUTBOX_POS[1] - 1,
-                           "text": f"Задание! +${q['reward']}", "color": "#7dd3fc", "born": w.tick})
-        w.log(f"Задание «{q['title']}» выполнено! Награда ${q['reward']}", "quest")
+                           "text": tr("Задание! +${reward}", reward=q['reward']), "color": "#7dd3fc", "born": w.tick})
+        w.log(tr("Задание «{title}» выполнено! Награда ${reward}", title=q['title'], reward=q['reward']), "quest")
         if self.all_done:
-            w.log("Все задания выполнены. Вы настоящий программист ботов!", "quest")
+            w.log(tr("Все задания выполнены. Вы настоящий программист ботов!"), "quest")
         if w.banner is None or w.banner[1] < w.tick:   # баннер ранга важнее
-            w.banner = (f"Задание выполнено: {q['title']}", w.tick + 60)
+            w.banner = (tr("Задание выполнено: {title}", title=q['title']), w.tick + 60)

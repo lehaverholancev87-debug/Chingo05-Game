@@ -11,6 +11,7 @@ from .. import config as C
 from .. import docs as D
 from .. import quests as Q
 from ..debugger import where_text
+from ..i18n import tr
 from . import style as S
 from . import theme as T
 from .editor import tokens
@@ -168,18 +169,19 @@ class QuestsPage(ScrollPage):
     def __init__(self):
         super().__init__()
         lay = self.layout_
-        self.lbl_count = section_head(lay, "Задания", "Выполните цель, и награда сразу придёт на счёт. "
-                                      "На место выполненного задания встанет следующее.", right="muted")
+        self.lbl_count = section_head(lay, tr("Задания"), tr("Выполните цель, и награда сразу придёт на счёт. "
+                                                            "На место выполненного задания встанет следующее."),
+                                      right="muted")
         self.cards = []
         for _ in range(Q.ACTIVE_COUNT):
             c = QuestCard()
             lay.addWidget(c)
             lay.addSpacing(T.SP2)
             self.cards.append(c)
-        self.lbl_final = label("Все задания выполнены", tone="good", size=13, weight=QFont.DemiBold)
+        self.lbl_final = label(tr("Все задания выполнены"), tone="good", size=13, weight=QFont.DemiBold)
         lay.addWidget(self.lbl_final)
         lay.addSpacing(T.SP4)
-        lay.addWidget(label("Недавно выполнено", size=10.5, weight=QFont.DemiBold))
+        lay.addWidget(label(tr("Недавно выполнено"), size=10.5, weight=QFont.DemiBold))
         lay.addSpacing(T.SP2)
         self.done_rows = []
         for _ in range(3):
@@ -195,17 +197,23 @@ class QuestsPage(ScrollPage):
             rl.addWidget(rew)
             lay.addWidget(row)
             self.done_rows.append((row, name, rew))
-        self.lbl_none = label("Пока ничего: первое задание уже ждёт.", tone="muted", size=9.5)
+        self.lbl_none = label(tr("Пока ничего: первое задание уже ждёт."), tone="muted", size=9.5)
         lay.addWidget(self.lbl_none)
         lay.addStretch(1)
         self._recent = None
+
+    def retranslate(self):
+        """Забыть показанное: refresh() напишет карточки заново."""
+        self._recent = None
+        for card in self.cards:
+            card.qid = None
 
     def refresh(self, world):
         with world.lock:
             qs = world.quests
             active = [(q, qs.value(q)) for q in qs.active()]
             done_ids = list(qs.done)
-        self.lbl_count.setText(f"выполнено {len(done_ids)} из {len(Q.QUESTS)}")
+        self.lbl_count.setText(tr("выполнено {done} из {total}", done=len(done_ids), total=len(Q.QUESTS)))
         for i, card in enumerate(self.cards):
             if i >= len(active):
                 card.setVisible(False)
@@ -246,7 +254,7 @@ class CareerPage(ScrollPage):
     def __init__(self, on_reset):
         super().__init__()
         lay = self.layout_
-        section_head(lay, "Путь к вершине", "Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса.")
+        section_head(lay, tr("Путь к вершине"), tr("Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса."))
         box = Card(fill=T.SURFACE_2, border=T.BORDER_SOFT)
         bl = QVBoxLayout(box)
         bl.setContentsMargins(4, 4, 4, 4)
@@ -268,13 +276,13 @@ class CareerPage(ScrollPage):
             self.rank_rows.append((row, mark, lbl, price))
         lay.addWidget(box)
         lay.addSpacing(T.SP5)
-        lay.addWidget(label("Статистика", size=13, weight=QFont.DemiBold))
+        lay.addWidget(label(tr("Статистика"), size=13, weight=QFont.DemiBold))
         lay.addSpacing(T.SP2)
         grid = QGridLayout()
         grid.setHorizontalSpacing(T.SP4)
         grid.setVerticalSpacing(6)
-        names = ["Всего заработано", "Задач сдано", "Ботов", "Столов", "Множитель дохода",
-                 "Скорость ходьбы", "Скорость работы", "Задача каждые"]
+        names = [tr("Всего заработано"), tr("Задач сдано"), tr("Ботов"), tr("Столов"), tr("Множитель дохода"),
+                 tr("Скорость ходьбы"), tr("Скорость работы"), tr("Задача каждые")]
         self.stat_labels = []
         for i, n in enumerate(names):
             grid.addWidget(label(n, tone="muted"), i, 0)
@@ -287,7 +295,7 @@ class CareerPage(ScrollPage):
         lay.addSpacing(T.SP4)
         lay.addWidget(Divider())
         lay.addSpacing(T.SP3)
-        self.btn_reset = Button("Сбросить прогресс", "reset", "danger", height=32)
+        self.btn_reset = Button(tr("Сбросить прогресс"), "reset", "danger", height=32)
         self.btn_reset.clicked.connect(on_reset)
         row = QHBoxLayout()
         row.addWidget(self.btn_reset)
@@ -306,12 +314,14 @@ class CareerPage(ScrollPage):
             else:
                 mark.set("circle", T.FAINT)
             row.set_colors(fill=T.ACCENT_SOFT if current else T.SURFACE_2)
+            lbl.setText(C.RANKS[i][1])              # язык могли сменить
+            price.setText(S.money_str(C.RANKS[i][0]))
             set_tone(lbl, "accent" if current else None)
             set_tone(price, None if current else "muted")
         fast_pct = (w.fast_delivered / w.delivered * 100) if w.delivered else 0
-        values = [S.money_str(w.total_earned), f"{w.delivered}  (быстро {fast_pct:.0f}%)", f"{len(w.bots)}",
-                  f"{len(w.desks)} из {len(C.DESK_SLOTS)}", f"×{w.income_mult:.2f}", f"×{w.move_mult:.2f}",
-                  f"×{w.work_mult:.2f}", f"{w.spawn_interval / C.TICKS_PER_SEC:.1f} с"]
+        values = [S.money_str(w.total_earned), tr("{n}  (быстро {pct:.0f}%)", n=w.delivered, pct=fast_pct),
+                  f"{len(w.bots)}", tr("{n} из {max}", n=len(w.desks), max=len(C.DESK_SLOTS)), f"×{w.income_mult:.2f}",
+                  f"×{w.move_mult:.2f}", f"×{w.work_mult:.2f}", tr("{n:.1f} с", n=w.spawn_interval / C.TICKS_PER_SEC)]
         for lbl, v in zip(self.stat_labels, values):
             if lbl.text() != v:
                 lbl.setText(v)
@@ -330,7 +340,7 @@ class HelpRow(Clickable):
         top.setSpacing(6)
         self.lock = IconLabel("lock", T.FAINT, 14)
         self.title = label(sec["title"], size=10, weight=QFont.DemiBold)
-        self.badge = label("новое", size=8, weight=QFont.DemiBold)
+        self.badge = label(tr("новое"), size=8, weight=QFont.DemiBold)
         self.badge.setStyleSheet(f"background: {T.ACCENT}; color: {T.ON_ACCENT}; border-radius: 8px;"
                                  f"padding: 1px 7px;")
         top.addWidget(self.lock)
@@ -435,6 +445,11 @@ class HelpPage(QWidget):
         lay.addWidget(self.text, 1)
         self._sig = None
 
+    def retranslate(self):
+        for s in D.SECTIONS:
+            self.rows[s["id"]].title.setText(s["title"])
+        self._sig = None
+
     def render(self, sec):
         self.text.setHtml(section_html(sec, S.mono_family()))
         self.text.verticalScrollBar().setValue(0)
@@ -460,11 +475,11 @@ class BotChip(Clickable):
         self.color = color
         self.compact = compact
         self.selected = False
-        self.text = str(bot_id) if compact else f"Бот {bot_id}"
+        self.text = str(bot_id) if compact else tr("Бот {n}", n=bot_id)
         self.f = S.semi(9)
         w = QFontMetrics(self.f).horizontalAdvance(self.text)
         self.setFixedSize(w + (24 if compact else 30), 24)
-        self.setToolTip(f"Следить за ботом {bot_id}")
+        self.setToolTip(tr("Следить за ботом {n}", n=bot_id))
 
     def set_selected(self, on):
         if on != self.selected:
@@ -541,9 +556,9 @@ class DebugBar(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(T.SP3, 0, T.SP3, 1)
         lay.setSpacing(6)
-        self.btn_pause = Button("Пауза", "pause", "secondary", tip="Пауза / продолжить (F6)", height=28)
+        self.btn_pause = Button(tr("Пауза"), "pause", "secondary", tip=tr("Пауза / продолжить (F6)"), height=28)
         self.btn_pause.clicked.connect(self._toggle)
-        self.btn_step = Button("", "step", "secondary", tip="Шаг: выполнить одну строку (F10)", height=28)
+        self.btn_step = Button("", "step", "secondary", tip=tr("Шаг: выполнить одну строку (F10)"), height=28)
         self.btn_step.clicked.connect(self._step)
         lay.addWidget(self.btn_pause)
         lay.addWidget(self.btn_step)
@@ -591,6 +606,10 @@ class DebugBar(QWidget):
         p = QPainter(self)
         p.fillRect(QRectF(0, self.height() - 1, self.width(), 1), S.qc(T.BORDER_SOFT))
 
+    def retranslate(self):
+        self._last = None
+        self.refresh()
+
     def refresh(self, state=None):
         st = state if state is not None else self.debugger.poll()
         if st == self._last:
@@ -601,19 +620,19 @@ class DebugBar(QWidget):
         for c in self.chips:
             c.set_selected(c.bot_id == st.bot_id)
         if st.paused:
-            self.btn_pause.setText("Продолжить")
+            self.btn_pause.setText(tr("Продолжить"))
             self.btn_pause.set_icon_name("play")
             self.btn_pause.set_kind("primary")
         else:
-            self.btn_pause.setText("Пауза")
+            self.btn_pause.setText(tr("Пауза"))
             self.btn_pause.set_icon_name("pause")
             self.btn_pause.set_kind("secondary")
         self.btn_step.setEnabled(st.running and st.bot_id is not None)
         if st.paused and st.running:
-            text = "шаг…" if st.stepping else ("пауза" if st.waiting else "доделывает команду")
+            text = tr("шаг…") if st.stepping else (tr("пауза") if st.waiting else tr("доделывает команду"))
             tone = "accent" if st.waiting else "muted"
         elif st.paused:
-            text, tone = "пауза при запуске", "muted"
+            text, tone = tr("пауза при запуске"), "muted"
         else:
             text, tone = "", "muted"
         self.lbl_where.set(where_text(st), text, T.ACCENT if tone == "accent" else T.MUTED)

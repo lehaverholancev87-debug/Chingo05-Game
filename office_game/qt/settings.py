@@ -16,6 +16,7 @@ SPEC = {
     "show_fps": (False, (False, True)),
     "autosave": (20, (10, 20, 60)),
     "animations": (True, (False, True)),
+    "language": ("auto", ("auto", "ru", "en")),       # auto: язык системы
 }
 DEFAULTS = {k: v for k, (v, _) in SPEC.items()}
 
@@ -35,6 +36,8 @@ def valid(key, value):
     allowed = SPEC[key][1]
     if isinstance(SPEC[key][0], bool):
         return isinstance(value, bool)
+    if isinstance(SPEC[key][0], str):
+        return isinstance(value, str) and value in allowed
     return isinstance(value, int) and not isinstance(value, bool) and value in allowed
 
 
@@ -55,6 +58,8 @@ class Settings:
             for k, v in data.items():
                 if valid(k, v):
                     self.values[k] = v
+            if "show_fps" not in data and self.values["fps"] == 60:
+                self.values["fps"] = DEFAULTS["fps"]    # файл прежней версии: 60 было по умолчанию, а не выбором
         return self
 
     def save(self):

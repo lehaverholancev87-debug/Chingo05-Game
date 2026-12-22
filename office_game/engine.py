@@ -7,6 +7,7 @@ from collections import deque
 
 from . import config as C
 from . import lessons
+from .i18n import tr
 from .quests import Quests
 
 
@@ -236,7 +237,7 @@ class World:
             last = bot.last_fail.get(reason, -10_000)
             if not quiet and self.tick - last > 10 * C.TICKS_PER_SEC:
                 bot.last_fail[reason] = self.tick
-                self.log(f"Бот {bot.id}: {reason}", "warn")
+                self.log(tr("Бот {id}: {reason}", id=bot.id, reason=reason), "warn")
         return C.FAIL_TICKS
 
     def _begin(self, bot, c):
@@ -247,57 +248,57 @@ class World:
             dx, dy = c.args[0]
             nx, ny = bot.x + dx, bot.y + dy
             if not (0 <= nx < C.GRID_W and 0 <= ny < C.GRID_H):
-                return self._fail(bot, c, "Там стена!")
+                return self._fail(bot, c, tr("Там стена!"))
             c.data = (bot.x, bot.y, nx, ny)
             return C.MOVE_TICKS / self.move_mult
 
         if name == "take":
             if pos != C.INBOX_POS:
-                return self._fail(bot, c, f"Я не у «Входящих» {C.INBOX_POS}")
+                return self._fail(bot, c, tr("Я не у «Входящих» {pos}", pos=C.INBOX_POS))
             if bot.task is not None:
-                return self._fail(bot, c, "У меня уже есть задача")
+                return self._fail(bot, c, tr("У меня уже есть задача"))
             kind = c.args[0]
             for i, t in enumerate(self.inbox):
                 if kind is None or t.kind == kind:
                     c.data = self.inbox.pop(i)
                     return C.TAKE_TICKS
-            return self._fail(bot, c, "Задач нет", quiet=True)
+            return self._fail(bot, c, tr("Задач нет"), quiet=True)
 
         if name == "work":
             if bot.task is None:
-                return self._fail(bot, c, "Нет задачи в руках")
+                return self._fail(bot, c, tr("Нет задачи в руках"))
             if bot.task.done:
-                return self._fail(bot, c, "Задача уже готова — несите на выход")
+                return self._fail(bot, c, tr("Задача уже готова — несите на выход"))
             desk = self.desk_at(*pos)
             if desk is None:
-                return self._fail(bot, c, "Здесь нет стола")
+                return self._fail(bot, c, tr("Здесь нет стола"))
             if desk.kind != bot.task.kind:
                 need = C.TASK_TYPES[bot.task.kind]["name"]
-                return self._fail(bot, c, f"Нужен стол «{need}»")
+                return self._fail(bot, c, tr("Нужен стол «{need}»", need=need))
             if desk.user is not None and desk.user is not bot:
-                return self._fail(bot, c, "Стол занят", quiet=True)
+                return self._fail(bot, c, tr("Стол занят"), quiet=True)
             desk.user = bot
             c.data = desk
             return C.TASK_TYPES[bot.task.kind]["work"] / self.work_mult
 
         if name == "deliver":
             if pos != C.OUTBOX_POS:
-                return self._fail(bot, c, f"Я не у «Отправки» {C.OUTBOX_POS}")
+                return self._fail(bot, c, tr("Я не у «Отправки» {pos}", pos=C.OUTBOX_POS))
             if bot.task is None:
-                return self._fail(bot, c, "Нечего сдавать")
+                return self._fail(bot, c, tr("Нечего сдавать"))
             if not bot.task.done:
-                return self._fail(bot, c, "Задача ещё не сделана!")
+                return self._fail(bot, c, tr("Задача ещё не сделана!"))
             return C.DELIVER_TICKS
 
         if name == "drink":
             if pos != C.COFFEE_POS:
-                return self._fail(bot, c, f"Кофемашина в {C.COFFEE_POS}")
+                return self._fail(bot, c, tr("Кофемашина в {pos}", pos=C.COFFEE_POS))
             return C.DRINK_TICKS
 
         if name == "wait":
             return max(1, c.args[0] * C.TICKS_PER_SEC)
 
-        return self._fail(bot, c, f"Неизвестная команда {name}")
+        return self._fail(bot, c, tr("Неизвестная команда {name}", name=name))
 
     def _complete(self, bot, c):
         bot.cmd = None
@@ -324,7 +325,7 @@ class World:
             c.result = self._pay(bot)
         elif name == "drink":
             bot.energy = self.max_energy
-            self.say(bot, "Ммм, кофе!", 1.2)
+            self.say(bot, tr("Ммм, кофе!"), 1.2)
             self.quests.on_drink()
             c.result = True
         elif name == "wait":
@@ -337,17 +338,17 @@ class World:
         info = C.TASK_TYPES[task.kind]
         age = self.tick - task.created
         dl = C.deadline(task.kind)
-        label = ""
+        text = "+${amount}"
         fast = late = False
         if age <= dl * 0.5:
             fast = True
-            mult, label, color = C.FAST_BONUS, " БЫСТРО!", "#ffd84d"
+            mult, text, color = C.FAST_BONUS, "+${amount} БЫСТРО!", "#ffd84d"
             self.fast_delivered += 1
         elif age <= dl:
             mult, color = 1.0, "#7dff9b"
         else:
             mult = max(C.SLOW_MIN, 1 - 0.6 * (age - dl) / dl)
-            color, label = "#ff9a7a", " опоздание"
+            color, text = "#ff9a7a", "+${amount} опоздание"
             late = True
         amount = max(1, int(round(info["reward"] * mult * self.income_mult)))
         self.money += amount
@@ -355,7 +356,7 @@ class World:
         self.delivered += 1
         self.earn_history.append((self.tick, amount))
         self.floaters.append({"x": C.OUTBOX_POS[0], "y": C.OUTBOX_POS[1],
-                              "text": f"+${amount}{label}", "color": color, "born": self.tick})
+                              "text": tr(text, amount=amount), "color": color, "born": self.tick})
         self._check_rank()
         self.quests.on_deliver(task.kind, fast, late)
         return amount
@@ -366,11 +367,12 @@ class World:
             self.rank_index += 1
             name = C.RANKS[self.rank_index][1]
             if self.rank_index == len(C.RANKS) - 1:
-                self.banner = ("ПОБЕДА! Ваш офис — САМЫЙ КРУТОЙ!", self.tick + 200)
-                self.log("ПОБЕДА! Вы стали самой крутой компанией в мире!", "rank")
+                self.banner = (tr("ПОБЕДА! Ваш офис — САМЫЙ КРУТОЙ!"), self.tick + 200)
+                self.log(tr("ПОБЕДА! Вы стали самой крутой компанией в мире!"), "rank")
             else:
-                self.banner = (f"Новый ранг: {name}!", self.tick + 80)
-                self.log(f"Новый ранг: «{name}». Доход +{int(C.RANK_BONUS * 100)}% навсегда!", "rank")
+                self.banner = (tr("Новый ранг: {name}!", name=name), self.tick + 80)
+                self.log(tr("Новый ранг: «{name}». Доход +{bonus}% навсегда!", name=name,
+                            bonus=int(C.RANK_BONUS * 100)), "rank")
 
     @staticmethod
     def _rank_for(total):
@@ -421,7 +423,7 @@ class World:
     def set_error(self, bot):
         with self.lock:
             bot.error = True
-            self.say(bot, "Ошибка!", 3)
+            self.say(bot, tr("Ошибка!"), 3)
 
     # ---------------------------------------------------------------- сканер
     def find_desk(self, bot, kind):
@@ -462,16 +464,16 @@ class World:
             u = C.UPGRADE_BY_KEY[key]
             lvl = self.levels[key]
             if lvl >= u["max"]:
-                return False, "Уже максимальный уровень", None
+                return False, tr("Уже максимальный уровень"), None
             missing = self.missing_requirements(key)
             if missing:                      # действует и в режиме бесконечных денег
-                names = ", ".join(f"«{C.UPGRADE_BY_KEY[m]['title']}»" for m in missing)
-                return False, f"«{u['title']}» пока закрыто: сначала купите {names}", None
+                names = ", ".join(tr("«{name}»", name=C.UPGRADE_BY_KEY[m]["title"]) for m in missing)
+                return False, tr("«{title}» пока закрыто: сначала купите {names}", title=u["title"], names=names), None
             if key.startswith("desk_") and len(self.desks) >= len(C.DESK_SLOTS):
-                return False, "В офисе нет места для столов", None
+                return False, tr("В офисе нет места для столов"), None
             cost = C.upgrade_cost(key, lvl)
             if self.money < cost:
-                return False, f"Не хватает денег: нужно ${cost}", None
+                return False, tr("Не хватает денег: нужно ${cost}", cost=cost), None
             self.money -= cost
             self.levels[key] += 1
             new_bot = None
@@ -485,4 +487,4 @@ class World:
                 for b in self.bots:
                     b.energy = self.max_energy
             self.quests.check()
-            return True, f"Куплено: {u['title']} (ур. {self.levels[key]})", new_bot
+            return True, tr("Куплено: {title} (ур. {level})", title=u["title"], level=self.levels[key]), new_bot
