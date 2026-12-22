@@ -8,9 +8,10 @@ import functools
 import math
 import os
 import random
+import sys
 import time
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
                            QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QWidget
@@ -23,6 +24,7 @@ from .widgets import Button
 ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
 ZOOM_STEP = 1.15
 DRAG_SLOP = 4
+ORBIT_SPEED = 0.006         # радиан на пиксель, когда правой кнопкой крутят 3D-сцену
 GAP = T.SP4
 
 
@@ -38,7 +40,17 @@ def grain(size=128):
 
 
 def make_renderer():
-    if os.environ.get("OFFICE_VIEW") == "iso":       # прототип: офис в изометрии
+    """Рисовальщик офиса и границы комнаты на его картинке. OFFICE_VIEW: 3d (обычно), iso или 2d."""
+    view = os.environ.get("OFFICE_VIEW", "3d")
+    if view == "3d":
+        try:
+            from .office_3d import Office3DRenderer
+            r = Office3DRenderer()
+            return r, r.room
+        except (ImportError, RuntimeError) as e:     # нет видеокарты или OpenGL: играть всё равно можно
+            print(f"3D недоступно ({e}), офис будет плоским.", file=sys.stderr)
+            os.environ["OFFICE_VIEW"] = "2d"
+    if view == "iso":                                # прототип: офис в изометрии
         from .office_iso import IsoOfficeRenderer
         return IsoOfficeRenderer(), IsoOfficeRenderer.ROOM
     from . import office as O
@@ -275,6 +287,7 @@ class OfficeView(QWidget):
         self.hover_cell = None
         self.mouse_xy = None
         self._pan = None
+        self._orbit = None              # (x, y мыши, поворот, наклон) в начале вращения сцены
         self.frac = 1.0
         self.t0 = time.perf_counter()
         self.paint_ms = 0.0
@@ -312,8 +325,8 @@ class OfficeView(QWidget):
                      math.ceil(self.WH * z) + 5)
 
     def load_camera(self, cam):
-        if not isinstance(cam, dict):
-            return
+        if not isinstance(cam, dict) or cam.get("view", "2d") != self.view_name():
+            return                      # камера от другого вида: её координаты здесь ничего не значат
         try:
             z, cx, cy = float(cam["zoom"]), float(cam["cx"]), float(cam["cy"])
         except (KeyError, TypeError, ValueError):
@@ -324,10 +337,34 @@ class OfficeView(QWidget):
         self.cam_cx = max(0.0, min(self.WW, cx))
         self.cam_cy = max(0.0, min(self.WH, cy))
         self.cam_fit = bool(cam.get("fit", False))
+        turn, pitch = cam.get("turn"), cam.get("pitch")
+        if self.can_orbit() and all(isinstance(v, (int, float)) and math.isfinite(v) for v in (turn, pitch)):
+            self.orbit_to(turn, pitch)
 
     def camera_data(self):
-        return {"zoom": round(self.cam_z, 4), "cx": round(self.cam_cx, 1), "cy": round(self.cam_cy, 1),
+        data = {"zoom": round(self.cam_z, 4), "cx": round(self.cam_cx, 1), "cy": round(self.cam_cy, 1),
                 "fit": self.cam_fit}
+        if self.can_orbit():
+            data.update(view="3d", turn=round(self.renderer.turn, 4), pitch=round(self.renderer.pitch, 4))
+        return data
+
+    def can_orbit(self):
+        return hasattr(self.renderer, "set_view")
+
+    def view_name(self):
+        return "3d" if self.can_orbit() else "2d"
+
+    def orbit_to(self, turn, pitch):
+        self.renderer.set_view(turn, pitch)
+        self.room = self.renderer.room
+
+    def _drop_3d(self):
+        """Видеокарта перестала отвечать: дальше рисуем плоский офис."""
+        os.environ["OFFICE_VIEW"] = "2d"
+        self._orbit = None
+        self.renderer, self.room = make_renderer()
+        self.WW, self.WH = float(self.renderer.WORLD_W), float(self.renderer.WORLD_H)
+        self.fit_view()
 
     def edge_insets(self, band=None):
         ww, _ = self.size_wh()
@@ -387,6 +424,9 @@ class OfficeView(QWidget):
         self.update()
 
     def fit_view(self):
+        if self.can_orbit():
+            from .office_3d import PITCH, TURN
+            self.orbit_to(TURN, PITCH)
         self.cam_fit = True
         self.fit_camera()
 
@@ -507,7 +547,10 @@ class OfficeView(QWidget):
     def mousePressEvent(self, e):
         b = e.button()
         pos = e.position()
-        if b in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+        if b == Qt.RightButton and self.can_orbit():
+            self._orbit = (pos.x(), pos.y(), self.renderer.turn, self.renderer.pitch)
+            self.setCursor(Qt.SizeAllCursor)
+        elif b in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
             self._pan = (b, pos.x(), pos.y(), self.cam_cx, self.cam_cy, b != Qt.LeftButton)
             if b != Qt.LeftButton:
                 self.setCursor(Qt.ClosedHandCursor)
@@ -516,6 +559,12 @@ class OfficeView(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         self.mouse_xy = (pos.x(), pos.y())
+        if self._orbit:
+            x0, y0, turn, pitch = self._orbit
+            self.orbit_to(turn - (pos.x() - x0) * ORBIT_SPEED, pitch + (pos.y() - y0) * ORBIT_SPEED)
+            self.cam_fit = False
+            self.clamp_camera()
+            return
         if self._pan:
             b, x0, y0, cx, cy, started = self._pan
             if not started:
@@ -531,12 +580,12 @@ class OfficeView(QWidget):
         self.pick_cell(pos.x(), pos.y())
 
     def mouseReleaseEvent(self, e):
-        if self._pan:
-            self._pan = None
+        if self._pan or self._orbit:
+            self._pan = self._orbit = None
             self.unsetCursor()
 
     def leaveEvent(self, e):
-        if not self._pan:
+        if not self._pan and not self._orbit:
             self.clear_hover()
 
     def wheelEvent(self, e):
@@ -577,6 +626,8 @@ class OfficeView(QWidget):
         with w.lock:
             self.renderer.paint(p, w, self.frac, time.perf_counter() - self.t0, self.hover_cell)
         p.end()
+        if getattr(self.renderer, "lost", False):
+            QTimer.singleShot(0, self._drop_3d)
         ms = (time.perf_counter() - t0) * 1000
         self.paint_ms = ms
         self.paint_times.append(ms)

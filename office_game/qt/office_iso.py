@@ -116,6 +116,11 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         return cell if 0 <= cell[0] < GW and 0 <= cell[1] < GH else None
 
     @staticmethod
+    def at(gx, gy, z=0.0):
+        """Где на картинке точка офиса; z — высота в единицах стены. 3D подставляет свою перспективу."""
+        return iso(gx, gy, z)
+
+    @staticmethod
     def cell_center(x, y):
         return iso(x + 0.5, y + 0.5)
 
@@ -825,7 +830,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     # --- подписи, облачка, монеты ---
     def _iso_labels(self, p, world):
-        x, y = iso(C.INBOX_POS[0] + 0.3, C.INBOX_POS[1] + 0.5, 58)
+        x, y = self.at(C.INBOX_POS[0] + 0.3, C.INBOX_POS[1] + 0.5, 58)
         n = len(world.inbox)
         full = n >= C.INBOX_CAPACITY
         text = f"Входящие {n}/{C.INBOX_CAPACITY}"
@@ -833,7 +838,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             self._pill(p, x, y, text, "#ffffff", bg=T.BAD, border=darken(T.BAD, 0.2))
         else:
             self._pill(p, x, y, text, darken(T.ACCENT, 0.42), dot=T.ACCENT)
-        x, y = iso(C.OUTBOX_POS[0] + 0.67, C.OUTBOX_POS[1] + 0.5, 56)
+        x, y = self.at(C.OUTBOX_POS[0] + 0.67, C.OUTBOX_POS[1] + 0.5, 56)
         self._pill(p, x, y, "Отправка", darken(T.GOOD, 0.45), dot=T.GOOD)
 
     def _iso_bubble(self, p, bot, x, y):
@@ -851,7 +856,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             age = tick - f["born"]
             if not 0 <= age < 40:
                 continue
-            x, y = iso(f["x"] + 0.5, f["y"] + 0.5, 24)
+            x, y = self.at(f["x"] + 0.5, f["y"] + 0.5, 24)
             if age < 24:
                 rnd = random.Random(f["born"])
                 p.setOpacity(1 - max(0, age - 15) / 9)
