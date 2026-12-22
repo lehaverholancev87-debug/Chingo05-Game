@@ -5,6 +5,7 @@
 поворачивают саму сцену, поэтому «Вписать», зум к курсору и выбор клетки работают как в 2D.
 """
 
+import functools
 import math
 import random
 
@@ -13,26 +14,23 @@ from PySide6.QtGui import QFont, QImage, QMatrix4x4, QPainter, QVector3D
 
 from .. import config as C
 from . import gl3d as G
+from . import models_3d as M
 from . import office as O
 from . import theme as T
 from .gl3d import Draw, Mesh, place, tint
-from .office import (INK, INK_2, PAPER, STEEL, THEMES, bot_color, darken, font, lighten, mix, pen, poly, qc, shade)
+from .office import INK, THEMES, bot_color, darken, font, lighten, mix, pen, poly, qc, shade
 from .office_iso import SPRING_S, UNIT, IsoOfficeRenderer, ease_out_back
 
 GW, GH = C.GRID_W, C.GRID_H
-RING = 0.85                     # бортик вокруг клеток: на нём стоят растения и прочий декор
-RING_Z = 0.10
-BASE_Z = -0.75                  # низ острова
 CENTER = (GW / 2, GH / 2, 0.0)
 DIST = 34.0                     # от камеры до середины острова: дальше — слабее перспектива
 CELL_PX = 44.0                  # размер клетки в середине острова при масштабе 100%
 FOCAL = CELL_PX * DIST
-TURN, PITCH = 0.40, 0.82        # обычный вид: поворот и наклон камеры, радианы
+TURN, PITCH = 0.32, 0.76        # обычный вид: поворот и наклон камеры, радианы
 PITCH_MIN, PITCH_MAX = 0.35, 1.45
 WORLD_W, WORLD_H = 1240.0, 1120.0
-SUN = (0.42, 0.30, 0.86)        # откуда светит солнце
-TOP_Z = 0.44                    # высота столешницы
-FLAT = {"concrete": 0.02, "tiles": 0.05, "carpet": 0.0, "tech": 0.05, "marble": 0.05}    # разнобой цвета плиток
+SUN = (-0.50, 0.36, 0.86)       # откуда светит солнце: слева-спереди, тени ложатся вправо и назад
+DECOR_Z = 1.55                  # самые высокие предметы сзади и слева
 
 
 def _norm(v):
@@ -41,239 +39,83 @@ def _norm(v):
 
 
 SUN = _norm(SUN)
+# силуэт острова: края бортика, верх заднего декора и сужающееся каменное тело
+_RIM = [(x, y) for x, y, _, _ in M.contour(*M.EDGE, M.CORNER, 3)]
+OUTLINE = [(x, y, z) for x, y in _RIM for z in (M.RIM_Z, -0.6)] + \
+          [(M.MID[0] + (x - M.MID[0]) * k, M.MID[1] + (y - M.MID[1]) * k, z) for x, y in _RIM for z,
+           k in M.ROCK[1:4]] + \
+          [(x, y, DECOR_Z) for x, y in ((-0.7, -0.9), (GW + 0.2, -0.9), (-0.7, GH - 0.7))] + [(x, y, 0.8) for x,
+                                                                                              y in _RIM]
+_tint = functools.lru_cache(maxsize=1024)(tint)         # цвета повторяются из кадра в кадр
 
 
-# ------------------------------------------------------------------ модели
-def _island(ti):
-    """Остров: плитка на каждую клетку, бортик, основание и декор. Не меняется, пока не сменится ранг."""
-    th = THEMES[ti]
-    rnd = random.Random(sum(map(ord, th["name"])))
-    m = Mesh()
-    rim, acc = th["rim"], th["accent"]
-    wood = th["floor"] in ("wood", "parquet")
-    for y in range(GH):
-        for x in range(GW):
-            col = th["fa"] if (x + y) % 2 else th["fb"]
-            if th["rug"] and 1 <= x < GW - 1 and 3 <= y <= 5:
-                col = mix(col, th["rug"], 0.75)
-            if wood:                                    # три доски на клетку, через одну поперёк
-                for i in range(3):
-                    a, b = 0.035 + i * 0.31, 0.035 + (i + 1) * 0.31 - 0.006
-                    c = darken(col, rnd.uniform(0, 0.10))
-                    z = rnd.uniform(-0.012, 0)
-                    if th["floor"] == "parquet" and (x + y) % 2:
-                        m.box(x + a, y + 0.035, -0.2, x + b, y + 0.965, z, c, 0.02)
-                    else:
-                        m.box(x + 0.035, y + a, -0.2, x + 0.965, y + b, z, c, 0.02)
-            else:
-                c = darken(col, rnd.uniform(0, FLAT[th["floor"]]))
-                m.box(x + 0.02, y + 0.02, -0.2, x + 0.98, y + 0.98, 0, c, 0.045)
-    r = RING
-    m.box(-0.02, -0.02, -0.3, GW + 0.02, GH + 0.02, -0.12, darken(rim, 0.25), 0)      # тёмные швы между плитками
-    side = mix(rim, acc, 0.12)
-    for x0, y0, x1, y1 in ((-r, -r, GW + r, -0.03), (-r, GH + 0.03, GW + r, GH + r),
-                           (-r, -0.03, -0.03, GH + 0.03), (GW + 0.03, -0.03, GW + r, GH + 0.03)):
-        m.box(x0, y0, -0.34, x1, y1, RING_Z, side, 0.05)
-    m.box(-r - 0.01, -r - 0.01, -0.42, GW + r + 0.01, GH + r + 0.01, -0.36, lighten(acc, 0.15), 0.01, glow=0.75)
-    m.box(-r, -r, BASE_Z, GW + r, GH + r, -0.42, darken(rim, 0.18), 0.07)
-    _decor(m, th, rnd)
-    return m
+# ------------------------------------------------------------------ мелкие модели
+def _slot(m):
+    """Место под новый стол: уголки и плюс."""
+    for a, sa in ((0.12, 1), (0.88, -1)):
+        for b, sb in ((0.12, 1), (0.88, -1)):
+            for w, h in ((0.20, 0.045), (0.045, 0.20)):
+                x0, x1 = sorted((a, a + sa * w))
+                y0, y1 = sorted((b, b + sb * h))
+                M.slab(m, x0, y0, 0, x1, y1, 0.014, "#ffffff", 0.02, 0.004)
+    M.slab(m, 0.37, 0.472, 0, 0.63, 0.528, 0.014, "#ffffff", 0.025, 0.004)
+    M.slab(m, 0.472, 0.37, 0, 0.528, 0.63, 0.014, "#ffffff", 0.025, 0.004)
 
 
-def _decor(m, th, rnd):
-    """Предметы на бортике; клетки офиса они не занимают."""
-    mid = RING / 2
-    spots = [(-mid, -mid), (GW + mid, -mid), (-mid, GH + mid), (GW + mid, GH + mid)]
-    edge = [(x, -mid) for x in (2, 4.5, 9.5, 12)] + [(-mid, y) for y in (1.6, 7.2)] + \
-           [(GW + mid, y) for y in (1.6, 7.2)] + [(x, GH + mid) for x in (3.2, 10.8)]
-    z = RING_Z
-    if th["name"] == "garage":
-        for i, (x, y) in enumerate(spots + edge):
-            if i % 3 == 2:
-                _barrel(m, x, y, z)
-            else:
-                _crate(m, x, y, z, rnd)
-        return
-    for x, y in spots:
-        if th["name"] == "top":
-            _trophy(m, x, y, z)
-        else:
-            _tree(m, x, y, z, th["accent"], rnd)
-    for i, (x, y) in enumerate(edge):
-        if th["name"] in ("corp", "tech") and i % 3 == 1:
-            _server(m, x, y, z, th["accent"])
-        elif i % 3 == 2:
-            _lamp(m, x, y, z)
-        else:
-            _bush(m, x, y, z, rnd)
-
-
-def _crate(m, x, y, z, rnd):
-    s = rnd.uniform(0.22, 0.29)
-    c = darken(O.CARDBOARD, rnd.uniform(0, 0.12))
-    m.box(x - s, y - s, z, x + s, y + s, z + 2 * s, c, 0.025)
-    m.box(x - s * 0.18, y - s - 0.004, z + 0.02, x + s * 0.18, y + s + 0.004, z + 2 * s + 0.006, lighten(c, 0.3), 0.004)
-    if rnd.random() < 0.5:
-        k = s * 0.62
-        m.box(x - k, y - k, z + 2 * s, x + k, y + k, z + 2 * s + 2 * k, lighten(c, 0.1), 0.02)
-
-
-def _barrel(m, x, y, z):
-    m.lathe((x, y, z), [(0, 0), (0.22, 0), (0.26, 0.17), (0.26, 0.40), (0.22, 0.57), (0, 0.57)], "#4f86c6", 20)
-    for h in (0.12, 0.42):
-        m.lathe((x, y, z + h), [(0.24, 0), (0.275, 0), (0.275, 0.04), (0.24, 0.04)], darken("#4f86c6", 0.35), 20)
-
-
-def _tree(m, x, y, z, pot, rnd):
-    m.lathe((x, y, z), [(0, 0), (0.20, 0), (0.27, 0.26), (0.23, 0.26), (0.22, 0.22), (0, 0.22)], pot, 20)
-    m.lathe((x, y, z + 0.2), [(0.05, 0), (0.035, 0.4)], "#7a5a3e", 8)
-    for dx, dy, dz, r in ((0, 0, 0.82, 0.34), (0.13, 0.08, 0.62, 0.26), (-0.14, -0.05, 0.64, 0.25), (0.0, 0.0, 1.1, 0.22)):
-        m.ellipsoid((x + dx, y + dy, z + dz), (r, r, r * 0.88), mix(O.LEAF, "#8ed65f", rnd.uniform(0.1, 0.6)), 14)
-
-
-def _bush(m, x, y, z, rnd):
-    for _ in range(3):
-        r = rnd.uniform(0.15, 0.24)
-        m.ellipsoid((x + rnd.uniform(-0.18, 0.18), y + rnd.uniform(-0.10, 0.10), z + r * 0.7), (r, r, r * 0.9),
-                    mix(O.LEAF, "#8ed65f", rnd.uniform(0, 0.6)), 12)
-
-
-def _lamp(m, x, y, z):
-    m.lathe((x, y, z), [(0, 0), (0.13, 0), (0.13, 0.05), (0.03, 0.08), (0.03, 0.95)], INK_2, 14)
-    m.ellipsoid((x, y, z + 1.06), (0.15, 0.15, 0.15), "#ffe9b0", 16, glow=0.9)
-
-
-def _server(m, x, y, z, acc):
-    m.box(x - 0.24, y - 0.24, z, x + 0.24, y + 0.24, z + 0.95, INK_2, 0.03)
-    for i in range(4):
-        h = z + 0.16 + i * 0.2
-        m.box(x - 0.255, y - 0.17, h, x + 0.255, y + 0.17, h + 0.035, lighten(acc, 0.2), 0.004, glow=1)
-        m.box(x - 0.17, y - 0.255, h, x + 0.17, y + 0.255, h + 0.035, lighten(acc, 0.2), 0.004, glow=1)
-
-
-def _trophy(m, x, y, z):
-    m.box(x - 0.19, y - 0.19, z, x + 0.19, y + 0.19, z + 0.24, "#5e4f38", 0.03)
-    m.lathe((x, y, z + 0.24), [(0, 0), (0.13, 0), (0.13, 0.04), (0.035, 0.09), (0.035, 0.24), (0.12, 0.30), (0.20, 0.46),
-                               (0.22, 0.64), (0.19, 0.64), (0.16, 0.46), (0, 0.36)], T.GOLD, 24)
-
-
-def _desk(ti, kind):
-    wood, col = THEMES[ti]["desk"], T.TASK[kind]
-    m, z = Mesh(), TOP_Z
-    m.box(0.10, 0.12, 0, 0.17, 0.58, z - 0.06, darken(wood, 0.25), 0.015)
-    m.box(0.62, 0.12, 0, 0.90, 0.58, z - 0.06, lighten(wood, 0.15), 0.02)
-    for i in range(2):                                  # ящики цвета задачи
-        h = 0.05 + i * 0.165
-        m.box(0.645, 0.57, h, 0.875, 0.60, h + 0.14, darken(col, 0.05), 0.015)
-        m.box(0.72, 0.60, h + 0.06, 0.80, 0.615, h + 0.085, "#ffffff", 0.004)
-    m.box(0.04, 0.06, z - 0.07, 0.96, 0.67, z, wood, 0.03)
-    # монитор
-    m.box(0.40, 0.19, z, 0.68, 0.35, z + 0.025, STEEL, 0.01)
-    m.box(0.51, 0.22, z, 0.57, 0.27, z + 0.16, STEEL, 0.01)
-    m.box(0.17, 0.19, z + 0.10, 0.91, 0.26, z + 0.60, INK_2, 0.03)
-    # клавиатура и мышь
-    m.box(0.32, 0.43, z, 0.67, 0.56, z + 0.025, PAPER, 0.012)
-    m.ellipsoid((0.77, 0.50, z + 0.01), (0.035, 0.055, 0.03), col, 10)
-    if kind == "doc":
-        for i in range(4):
-            m.box(0.08 + (i % 2) * 0.015, 0.36, z + i * 0.028, 0.25 + (i % 2) * 0.015, 0.57, z + (i + 1) * 0.028,
-                  PAPER if i % 2 else lighten(col, 0.5), 0.006)
-    elif kind == "code":
-        m.lathe((0.17, 0.48, z), [(0, 0), (0.055, 0), (0.06, 0.13), (0.048, 0.13), (0.045, 0.11), (0, 0.11)], col, 16)
-    elif kind == "design":
-        m.box(0.07, 0.36, z, 0.28, 0.58, z + 0.02, INK_2, 0.008)
-        for i, c in enumerate(("#ff6b6b", "#ffd166", "#4ecdc4")):
-            m.lathe((0.12 + i * 0.055, 0.47, z + 0.02), [(0.02, 0), (0.02, 0.10), (0, 0.13)], c, 8)
-    else:
-        m.box(0.06, 0.34, z, 0.22, 0.58, z + 0.36, INK_2, 0.02)
-    return m
-
-
-def _bot(color):
-    """Робот ростом чуть больше клетки, лицом к +y. Точка (0, 0, 0) — на полу под ним."""
-    m = Mesh()
-    white, dark = "#f4f6fb", "#2b3344"
-    for s in (-1, 1):
-        m.ellipsoid((s * 0.13, 0.03, 0.07), (0.10, 0.14, 0.075), dark, 14)                   # ступни
-        m.lathe((s * 0.29, 0, 0.72), [(0, -0.05), (0.09, -0.05), (0.105, 0), (0.09, 0.05), (0, 0.05)],
-                darken(color, 0.12), 16, axis="x")                                         # уши
-        m.ellipsoid((s * 0.315, 0.04, 0.37), (0.06, 0.075, 0.13), color, 12)                # руки
-    m.lathe((0, 0, 0), [(0, 0.10), (0.16, 0.11), (0.235, 0.17), (0.265, 0.27), (0.27, 0.40), (0.245, 0.50)], white, 28)
-    m.lathe((0, 0, 0), [(0.20, 0.49), (0.255, 0.50), (0.255, 0.54), (0.20, 0.55)], dark, 28)    # шея
-    m.lathe((0, 0, 0), [(0.20, 0.54), (0.28, 0.56), (0.31, 0.64), (0.31, 0.78), (0.28, 0.88), (0.20, 0.96), (0.10, 1.0),
-                        (0, 1.01)], color, 40)
-    m.ellipsoid((0, 0.13, 0.735), (0.275, 0.245, 0.165), "#161c2b", 40)                    # визор
-    m.box(-0.15, -0.34, 0.20, 0.15, -0.20, 0.46, darken(color, 0.18), 0.04)                # рюкзак
-    m.box(-0.10, 0.20, 0.24, 0.10, 0.285, 0.43, color, 0.03)                               # табличка номера
-    m.lathe((0, 0, 1.0), [(0.022, 0), (0.016, 0.13)], STEEL, 8)
-    return m
-
-
-def _tray(kind):
-    acc = T.ACCENT if kind == "in" else T.GOOD
-    x0, x1 = (0.08, 0.66) if kind == "in" else (0.34, 0.92)
-    m = Mesh()
-    m.box(x0, 0.08, 0, x1, 0.92, 0.36, darken(acc, 0.12), 0.04)
-    m.box(x0 - 0.03, 0.05, 0.36, x1 + 0.03, 0.95, 0.42, PAPER, 0.02)
-    m.box(x0 + 0.05, 0.13, 0.40, x1 - 0.05, 0.87, 0.425, mix(acc, INK, 0.45), 0.004)
-    return m
-
-
-def _coffee():
-    m = Mesh()
-    m.box(0.08, 0.06, 0, 0.92, 0.56, 0.44, "#8a6a52", 0.03)
-    m.box(0.05, 0.03, 0.44, 0.95, 0.60, 0.50, PAPER, 0.02)
-    m.box(0.24, 0.10, 0.50, 0.76, 0.26, 1.08, "#c9505a", 0.03)
-    m.box(0.24, 0.10, 0.50, 0.76, 0.50, 0.56, INK_2, 0.02)
-    m.box(0.22, 0.08, 0.86, 0.78, 0.50, 1.12, "#d95f68", 0.05)
-    m.box(0.29, 0.49, 0.94, 0.53, 0.515, 1.05, INK, 0.008)
-    for i, c in enumerate((T.GOOD, T.WARN)):
-        m.ellipsoid((0.61 + i * 0.09, 0.505, 1.0), (0.028, 0.02, 0.028), c, 10, glow=0.8)
-    m.lathe((0.5, 0.38, 0.76), [(0.03, 0), (0.04, 0.10)], STEEL, 12)
-    m.lathe((0.5, 0.38, 0.56), [(0, 0), (0.05, 0), (0.065, 0.12), (0.05, 0.12), (0.045, 0.10), (0, 0.10)], "#ffffff", 16)
-    return m
-
-
-def _slot():
-    """Место под новый стол: рамка и плюс."""
-    m, c = Mesh(), "#ffffff"
-    for a in (0.12, 0.70):
-        for b in (0.12, 0.84):
-            m.box(a, b, 0, a + 0.18, b + 0.04, 0.012, c, 0.004)
-            m.box(b, a, 0, b + 0.04, a + 0.18, 0.012, c, 0.004)
-    m.box(0.36, 0.475, 0, 0.64, 0.525, 0.012, c, 0.004)
-    m.box(0.475, 0.36, 0, 0.525, 0.64, 0.012, c, 0.004)
-    return m
-
-
-def _frame():
-    m = Mesh()
-    m.box(0.07, 0.07, 0.012, 0.93, 0.93, 0.016, "#ffffff", 0)
-    return m
-
-
-def _border():
-    m = Mesh()
+def _border(m):
     for a, b in ((0.03, 0.09), (0.91, 0.97)):
         m.box(0.03, a, 0.012, 0.97, b, 0.05, "#ffffff", 0.01)
         m.box(a, 0.03, 0.012, b, 0.97, 0.05, "#ffffff", 0.01)
-    return m
 
 
+def _leds(m, phase):
+    """Огоньки сервера: в разных фазах горят разные."""
+    for i in range(5):
+        on = i == 0 if phase < 0 else (phase + i * 3) % 5 < 3
+        for k in range(2):
+            col = (T.TASK["ai"], "#6dffb0")[k] if on else "#46526f"
+            M.slab(m, 0.068 + k * 0.045, 0.606, M.TOP_Z + 0.055 + i * 0.058, 0.103 + k * 0.045, 0.612,
+                   M.TOP_Z + 0.085 + i * 0.058,
+                   lighten(col, 0.3) if on else col, 0.006, 0.002, 1, "y", glow=0.95 if on else 0.2)
+
+
+def _cup(m):
+    M.spin(m, (0, 0, -0.05), [(0, 0), (0.042, 0), (0.055, 0.11), (0.045, 0.11), (0.042, 0.09), (0, 0.09)], "#ffffff",
+           14)
+    M.spin(m, (0, 0, 0), [(0.056, -0.015), (0.056, 0.015)], T.WARN, 14)
+
+
+def _code_window(m, i):
+    """Экран с кодом: одна высокая картинка, а кадры прокрутки отличаются только её куском."""
+    lo = i / CODE_STEPS * CODE_ROWS * ROW_PX / CODE_H
+    hi = lo + CODE_WIN / CODE_H
+    for x, z, u, v in ((0, 1, 0, lo), (1, 1, 1, lo), (1, 0, 1, hi), (0, 1, 0, lo), (1, 0, 1, hi), (0, 0, 0, hi)):
+        m.data.extend((x, 0, z, 0, 1, 0, u, v, 0, 0.75))
+
+
+CODE_W, CODE_WIN, ROW_PX, CODE_ROWS, CODE_STEPS = 256, 166, 27, 9, 54
+CODE_H = CODE_WIN + ROW_PX * CODE_ROWS
 SHAPES = {
-    "ball": lambda: Mesh().ellipsoid((0, 0, 0), (1, 1, 1), "#ffffff", 16),
-    "glow": lambda: Mesh().ellipsoid((0, 0, 0), (1, 1, 1), "#ffffff", 16, glow=1),
-    "card": lambda: Mesh().box(0, -0.004, 0, 1, 0, 1, "#ffffff", 0, glow=1),
-    "photo": lambda: Mesh().picture(((0, 0, 1), (1, 0, 1), (1, 0, 0), (0, 0, 0)), (0, 1, 0), glow=0.55),
-    "coin": lambda: Mesh().lathe((0, 0, 0), [(0, -0.03), (0.13, -0.03), (0.13, -0.045), (0.17, -0.045), (0.18, -0.03),
-                                            (0.18, 0.03), (0.17, 0.045), (0.13, 0.045), (0.13, 0.03), (0, 0.03)],
-                                 T.GOLD, 28, axis="y", glow=0.25),
-    "ring": lambda: Mesh().lathe((0, 0, 0), [(0.90, 0), (0.93, 0.03), (0.97, 0.03), (1.0, 0)], "#ffffff", 40, glow=1),
-    "folder": lambda: Mesh().box(-0.17, -0.12, 0, 0.17, 0.12, 0.05, "#ffffff", 0.012)
-                            .box(-0.12, -0.05, 0.05, 0.12, 0.05, 0.054, "#ffffff", 0, glow=0.6),
-    "cup": lambda: Mesh().lathe((0, 0, 0), [(0, 0), (0.045, 0), (0.06, 0.12), (0.045, 0.12), (0, 0.10)], "#ffffff", 14),
-    "slot": _slot, "tile": _frame, "border": _border, "coffee": _coffee,
+    "glow": lambda m: m.ellipsoid((0, 0, 0), (1, 1, 1), "#ffffff", 16, glow=1),
+    "card": lambda m: m.box(0, -0.004, 0, 1, 0, 1, "#ffffff", 0, glow=0.9),
+    "photo": lambda m: m.picture(((0, 0, 1), (1, 0, 1), (1, 0, 0), (0, 0, 0)), (0, 1, 0), glow=0.7),
+    "coin": lambda m: M.spin(m, (0, 0, 0), [(0, -0.026), (0.13, -0.026), (0.14, -0.042), (0.175, -0.042),
+                                            (0.19, -0.026),
+                                            (0.19, 0.026), (0.175, 0.042), (0.14, 0.042), (0.13, 0.026), (0, 0.026)],
+                             M.GOLD, 30, "y", 0.2) and
+                      [M.slab(m, a, y0, b, -a, y0 + 0.012, c, "#fff0b8", 0.015, 0.004, 1, "y", 0.3)
+                       for y0 in (-0.036, 0.024) for a, b,
+                       c in ((-0.022, -0.085, 0.085), (-0.055, 0.045, 0.075), (-0.055, -0.075, -0.045))],
+    "ring": lambda m: M.spin(m, (0, 0, 0), [(0.90, 0), (0.93, 0.03), (0.97, 0.03), (1.0, 0)], "#ffffff", 40, glow=1),
+    "tile": lambda m: m.box(0.05, 0.05, 0.012, 0.95, 0.95, 0.016, "#ffffff", 0),
+    "slot": _slot, "border": _border, "coffee": M.coffee, "cup": _cup,
 }
+
+
+def _build(fn, *args):
+    m = Mesh()
+    fn(m, *args)
+    return m
 
 
 # ------------------------------------------------------------------ рисовальщик
@@ -287,6 +129,8 @@ class Office3DRenderer(IsoOfficeRenderer):
         self.lost = False               # видеокарта перестала отвечать: офис пора рисовать по-старому
         self._facing = {}               # id бота -> куда смотрит сейчас (угол)
         self._last_t = None
+        self._kept = {}                 # модели, которые не меняются от кадра к кадру: готовые Draw
+        self._sun = self._sun_proj()
         self.set_view(TURN, PITCH)
 
     # --- камера ---
@@ -298,6 +142,9 @@ class Office3DRenderer(IsoOfficeRenderer):
         self.up = (-sp * st, -sp * ct, cp)
         self.fwd = (-cp * st, -cp * ct, -sp)
         self.eye = tuple(CENTER[i] - self.fwd[i] * DIST for i in range(3))
+        pts = [self.project(*p) for p in OUTLINE]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self._room = min(xs), min(ys), max(xs), max(ys)
 
     def project(self, x, y, z=0.0):
         d = (x - self.eye[0], y - self.eye[1], z - self.eye[2])
@@ -323,9 +170,7 @@ class Office3DRenderer(IsoOfficeRenderer):
     @property
     def room(self):
         """Границы острова на картинке при нынешнем повороте."""
-        pts = [self.project(x, y, z) for x in (-RING, GW + RING) for y in (-RING, GH + RING) for z in (BASE_Z, 0.9)]
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        return min(xs), min(ys), max(xs), max(ys)
+        return self._room
 
     def _view_proj(self, k, tx, ty, vw, vh):
         """Матрица кадра: перспектива сцены, сдвинутая и увеличенная, как просит камера офиса."""
@@ -342,9 +187,14 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     @staticmethod
     def _sun_proj():
-        m, v = QMatrix4x4(), QMatrix4x4()
-        m.ortho(-9.6, 9.6, -9.6, 9.6, 1, 40)
+        """Матрица солнца: карта теней плотно накрывает остров вместе с декором."""
+        v = QMatrix4x4()
         v.lookAt(QVector3D(*(CENTER[i] + SUN[i] * 20 for i in range(3))), QVector3D(*CENTER), QVector3D(0, 1, 0))
+        x0, y0, x1, y1 = M.EDGE
+        pts = [v.map(QVector3D(x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (-0.6, 2.0)]
+        xs, ys = [p.x() for p in pts], [p.y() for p in pts]
+        m = QMatrix4x4()
+        m.ortho(min(xs), max(xs), min(ys), max(ys), 1, 40)
         return m * v
 
     # --- кадр ---
@@ -381,7 +231,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         s = dpr * min(1.0, math.sqrt(G.MAX_PIXELS / max(1.0, vw * vh * dpr * dpr)))
         img = self.dev.render(max(1, round(vw * s)), max(1, round(vh * s)),
                               self._view_proj(tr.m11(), tr.dx(), tr.dy(), vw, vh), self.eye,
-                              self._sun_proj(), SUN, solid, clear, lights)
+                              self._sun, SUN, solid, clear, lights)
         if img is None:
             self.lost = True
             return
@@ -391,23 +241,29 @@ class Office3DRenderer(IsoOfficeRenderer):
         p.restore()
 
     def _shape(self, name):
-        return self.dev.mesh(("shape", name), SHAPES[name])
+        return self.dev.mesh(("shape", name), lambda: _build(SHAPES[name]))
+
+    def _keep(self, key, make):
+        """Неизменная часть кадра: make() вызывается один раз."""
+        hit = self._kept.get(key)
+        if hit is None:
+            hit = self._kept[key] = make()
+        return hit
 
     def _scene(self, world, frac, t, tick, hover):
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
-        dev, shape = self.dev, self._shape
-        solid = [Draw(dev.mesh(("island", ti), lambda: _island(ti)), gloss=0.12)]
-        clear, lights = [], []
+        shape, still = self._shape, self._keep(("still", ti), lambda: self._still(ti))
+        solid, clear, lights = list(still), [], []
         for x, y in C.DESK_SLOTS[len(world.desks):]:
-            clear.append(Draw(shape("slot"), place(x, y, 0.004), tint(mix(THEMES[ti]["rim"], INK, 0.3), 0.6), gloss=0))
+            clear.append(self._keep(("slot", ti, x, y), lambda: Draw(
+                shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0)))
         for desk in world.desks:
             self._add_desk(solid, lights, ti, desk, t)
         self._add_trays(solid, clear, world, tick, t)
         x, y = C.COFFEE_POS
-        solid.append(Draw(shape("coffee"), place(x, y), gloss=0.6))
         for i in range(3):                              # пар
             ph = (t * 0.5 + i / 3) % 1
-            clear.append(Draw(shape("glow"), place(x + 0.5 + math.sin(ph * 6 + i) * 0.04, y + 0.38, 0.72 + ph * 0.75,
+            clear.append(Draw(shape("glow"), place(x + 0.5 + math.sin(ph * 6 + i) * 0.04, y + 0.40, 0.66 + ph * 0.75,
                                                    scale=0.03 + ph * 0.07),
                               tint("#ffffff", 0.40 * math.sin(ph * math.pi))))
         heads = {}
@@ -417,9 +273,17 @@ class Office3DRenderer(IsoOfficeRenderer):
         for i in self._facing.keys() - heads.keys():
             del self._facing[i]
         if hover:
-            clear.append(Draw(shape("tile"), place(*hover), tint(T.ACCENT, 0.35), gloss=0))
-            clear.append(Draw(shape("border"), place(*hover), tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
+            clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
+            clear.append(Draw(shape("border"), place(*hover), _tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
         return solid, clear, lights, heads
+
+    def _still(self, ti):
+        """То, что стоит на месте весь ранг: остров, приём, отправка и кофемашина."""
+        dev = self.dev
+        return [Draw(dev.mesh(("island", ti), lambda: M.island(ti)), gloss=0.12),
+                Draw(self._shape("coffee"), place(*C.COFFEE_POS), gloss=0.6),
+                *(Draw(dev.mesh(("tray", kind), lambda k=kind: _build(M.tray, k)), place(*pos), gloss=0.35)
+                  for kind, pos in (("in", C.INBOX_POS), ("out", C.OUTBOX_POS)))]
 
     @staticmethod
     def _working(user):
@@ -433,68 +297,107 @@ class Office3DRenderer(IsoOfficeRenderer):
                 k = max(0.02, ease_out_back(age))
             else:
                 self._desk_born[(desk.x, desk.y)] = None
-        base = place(desk.x + 0.5, desk.y + 0.5, scale=k) * place(-0.5, -0.5)
-        kind, col = desk.kind, T.TASK[desk.kind]
-        solid.append(Draw(self.dev.mesh(("desk", ti, kind), lambda: _desk(ti, kind)), base, gloss=0.35))
-
-        x0, z0, w, h, y = 0.20, TOP_Z + 0.13, 0.68, 0.44, 0.263
-        working = self._working(desk.user)
-        card = self._shape("card")
-
-        def bar(x, z, bw, bh, color, a=1.0, dy=0.0):
-            solid.append(Draw(card, base * place(x, y + dy, z, scale=(bw, 1.0, bh)), tint(color, a), shadow=False, gloss=0))
-        if working:
-            bar(x0, z0, w, h, mix(col, INK, 0.15))
-            step = 0.075
-            off, seed = (t * 0.17) % step, int(t * 0.17 / step) + desk.x * 7
-            for i in range(5):                          # строчки «кода» бегут вверх
-                z = z0 + h - 0.05 - i * step + off
-                if z > z0 + h - 0.03:
-                    continue
-                rnd = random.Random((seed + i) * 131 + desk.y)
-                ind = rnd.choice((0, 0, 0.05, 0.1))
-                bar(x0 + 0.05 + ind, z, rnd.uniform(0.15, 0.46), 0.028, "#ffffff", dy=0.003)
-            c = desk.user.cmd
-            pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
-            bar(x0 + 0.04, z0 + 0.03, w - 0.08, 0.045, darken(col, 0.6), dy=0.003)
-            bar(x0 + 0.04, z0 + 0.03, max(0.02, (w - 0.08) * pr), 0.045, "#ffffff", dy=0.006)
-            lights.append(((desk.x + 0.54, desk.y + 0.55, 0.85), 1.3, col))
+        kind = desk.kind
+        if k == 1.0:
+            kept = self._keep(("desk", ti, desk.x, desk.y, kind), lambda: self._desk_parts(ti, desk, 1.0))
         else:
-            tex = self.dev.texture(("screen", kind), lambda: self._label(
-                O.SHORT[kind], 136, 88, lighten(col, 0.45), mix(col, INK, 0.60), 46))
-            solid.append(Draw(self._shape("photo"), base * place(x0, y, z0, scale=(w, 1.0, h)), tex=tex, shadow=False,
+            kept = self._desk_parts(ti, desk, k)
+        base, body, idle, claimed, leds, track = kept
+        solid.append(body)
+        if self._working(desk.user):
+            col, c = T.TASK[kind], desk.user.cmd
+            i = int(t * 0.42 / CODE_ROWS * CODE_STEPS * 5 + desk.x * 7) % CODE_STEPS          # код бежит вверх
+            solid.append(Draw(self.dev.mesh(("code", i), lambda: _build(_code_window, i)), idle.model,
+                              tex=self.dev.texture(("code", kind), lambda: self._code_picture(kind)), shadow=False,
                               gloss=0))
+            pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
+            x, z, w, _, y = M.SCREEN
+            solid.append(track)
+            solid.append(Draw(self._shape("card"), base * place(x + 0.04, y + 0.006, z + 0.035,
+                                                                scale=(max(0.02, (w - 0.08) * pr), 1.0, 0.045)),
+                              _tint("#ffffff"), shadow=False, gloss=0))
+            lights.append(((desk.x + 0.54, desk.y + 0.55, 0.85), 1.3, col))
+            if leds:
+                solid.append(leds[1 + int(t * 8) % 5])
+        else:
+            solid.append(idle)
             if desk.claimed_by is not None:
-                solid.append(Draw(self._shape("glow"), base * place(0.84, 0.265, z0 + h - 0.05, scale=0.022), tint(T.WARN)))
-        if kind == "ai":                                # огоньки сервера
-            for i in range(4):
-                on = (int(t * 8) + i * 3) % 5 < 3 if working else i == 0
-                bar(0.09, TOP_Z + 0.06 + i * 0.075, 0.10, 0.025, lighten(col, 0.35) if on else "#59647a", dy=0.322)
+                solid.append(claimed)
+            if leds:
+                solid.append(leds[0])
+
+    def _desk_parts(self, ti, desk, k):
+        """Стол по частям: матрица, корпус, спящий экран, точка «занято», огоньки и дорожка прогресса."""
+        dev, kind, col = self.dev, desk.kind, T.TASK[desk.kind]
+        base = place(desk.x + 0.5, desk.y + 0.5, scale=k) * place(-0.5, -0.5)
+        x, z, w, h, y = M.SCREEN
+        body = Draw(dev.mesh(("desk", ti, kind), lambda: _build(M.desk, ti, kind)), base, gloss=0.35)
+        idle = Draw(self._shape("photo"), base * place(x, y, z, scale=(w, 1.0, h)), shadow=False, gloss=0,
+                    tex=dev.texture(("screen", kind), lambda: self._idle_picture(kind)))
+        claimed = Draw(self._shape("glow"), base * place(x + w - 0.045, y + 0.004, z + h - 0.045,
+                                                         scale=(0.026, 0.012, 0.026)),
+                       _tint(T.WARN), shadow=False)
+        leds = [Draw(dev.mesh(("leds", i), lambda i=i: _build(_leds, i)), base, shadow=False, gloss=0)
+                for i in range(-1, 5)] if kind == "ai" else None
+        track = Draw(self._shape("card"), base * place(x + 0.03, y + 0.003, z + 0.025, scale=(w - 0.06, 1.0, 0.065)),
+                     _tint(darken(col, 0.6)), shadow=False, gloss=0)
+        return base, body, idle, claimed, leds, track
 
     @staticmethod
-    def _label(text, w, h, fg, bg, px):
+    def _picture(w, h, bg):
         img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-        img.fill(qc(bg) if bg else 0)
+        img.fill(qc(bg))
         q = QPainter(img)
         q.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        q.setFont(font(px, QFont.Bold))
-        q.setPen(qc(fg))
-        q.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, text)
+        q.setPen(Qt.NoPen)
+        return img, q
+
+    def _idle_picture(self, kind):
+        """Заставка свободного стола: окошко с названием задач."""
+        col = T.TASK[kind]
+        img, q = self._picture(272, 176, mix(col, INK, 0.62))
+        q.setBrush(qc(mix(col, INK, 0.42)))
+        q.drawEllipse(QPointF(236, 160), 110, 110)
+        q.setBrush(qc(mix(col, INK, 0.30)))
+        q.drawRect(0, 0, 272, 30)
+        for i, c in enumerate(("#ff7b72", "#ffd05a", "#6fdc8c")):
+            q.setBrush(qc(c))
+            q.drawEllipse(QPointF(18 + i * 20, 15), 6, 6)
+        q.setFont(font(88, QFont.Black))
+        q.setPen(qc(lighten(col, 0.72)))
+        q.drawText(QRectF(0, 26, 272, 148), Qt.AlignCenter, O.SHORT[kind])
         q.end()
         return img
 
-    def _folder_at(self, solid, kind, model):
-        solid.append(Draw(self._shape("folder"), model, tint(T.TASK[kind])))
+    def _code_picture(self, kind):
+        """Строчки работы: сверху и снизу одинаковые, поэтому прокрутка идёт по кругу без рывка."""
+        col, rnd = T.TASK[kind], random.Random(len(kind))
+        img, q = self._picture(CODE_W, CODE_H, mix(col, INK, 0.38))
+        rows = [(rnd.choice((0, 0, 22, 44)), [rnd.randint(28, 78) for _ in range(rnd.choice((1, 2, 2, 3)))])
+                for _ in range(CODE_ROWS)]
+        inks = ("#ffffff", lighten(col, 0.55), "#ffe08a")
+        for i in range(CODE_H // ROW_PX + 1):
+            ind, words = rows[i % CODE_ROWS]
+            x = 18 + ind
+            for k, w in enumerate(words):
+                if x + w < CODE_W - 14:
+                    q.setBrush(qc(inks[(i % CODE_ROWS + k) % 3]))
+                    q.drawRoundedRect(QRectF(x, i * ROW_PX + 8, w, 12), 6, 6)
+                x += w + 10
+        q.end()
+        return img
+
+    def _folder(self, kind):
+        return self.dev.mesh(("folder", kind), lambda: _build(M.folder, kind))
 
     def _add_trays(self, solid, clear, world, tick, t):
-        for kind, (x, y) in (("in", C.INBOX_POS), ("out", C.OUTBOX_POS)):
-            solid.append(Draw(self.dev.mesh(("tray", kind), lambda k=kind: _tray(k)), place(x, y), gloss=0.35))
         x, y = C.INBOX_POS
         for i, task in enumerate(world.inbox[:C.INBOX_CAPACITY]):
-            self._folder_at(solid, task.kind, place(x + 0.37, y + 0.24 + (i % 3) * 0.26, 0.43 + (i // 3) * 0.056,
-                                                    turn=((i * 37) % 7 - 3) * 0.05))
+            solid.append(self._keep(("paper", i, task.kind), lambda: Draw(self._folder(task.kind), place(
+                x + 0.37, y + 0.24 + (i % 3) * 0.26, 0.39 + (i // 3) * 0.055, turn=((i * 37) % 7 - 3) * 0.05))))
         if len(world.inbox) >= C.INBOX_CAPACITY:
-            clear.append(Draw(self._shape("border"), place(x, y, 0.004), tint(T.BAD, 0.55 + 0.4 * math.sin(t * 6)), gloss=0))
+            clear.append(Draw(self._shape("border"), place(x, y, 0.004), tint(T.BAD, 0.55 + 0.4 * math.sin(t * 6)),
+                              gloss=0))
         x, y = C.OUTBOX_POS
         solid.append(Draw(self._shape("coin"), place(x + 0.63, y + 0.5, 0.80 + math.sin(t * 2) * 0.05, turn=t * 1.3),
                           gloss=1.0))
@@ -505,8 +408,8 @@ class Office3DRenderer(IsoOfficeRenderer):
                 a = (age - delay) / (1 - delay)
                 if 0 < a < 1:
                     r = 0.6 + a
-                    clear.append(Draw(self._shape("ring"), place(x + 0.5, y + 0.5, RING_Z + 0.02, scale=(r, r, 1.0)),
-                                      tint(T.GOLD, 0.9 * (1 - a))))
+                    clear.append(Draw(self._shape("ring"), place(x + 0.5, y + 0.5, M.RIM_Z + 0.06, scale=(r, r, 1.0)),
+                                      tint(M.GOLD, 0.9 * (1 - a))))
 
     # --- боты ---
     def _turn_to(self, b, dirv):
@@ -518,6 +421,9 @@ class Office3DRenderer(IsoOfficeRenderer):
         self._facing[b.id] = now
         return now
 
+    def _bot_mesh(self, part, *args):
+        return self.dev.mesh((part, *args), lambda: _build(getattr(M, "bot_" + part), *args))
+
     def _add_bot(self, solid, clear, lights, b, frac, t, cells):
         """Добавляет бота в кадр и возвращает точку над его головой."""
         bx, by, dirv, prog = self._bot_pos(b, frac)
@@ -525,49 +431,82 @@ class Office3DRenderer(IsoOfficeRenderer):
         c = b.cmd
         active = c is not None and c.result is None
         working, drinking, tired = active and c.name == "work", active and c.name == "drink", b.energy <= 0
+        walking, carrying = prog is not None, b.task is not None and not working
+        done = b.task is not None and b.task.done
         turn = self._turn_to(b, dirv)
-        lift, sz, roll, lean = 0.0, 1.0, 0.0, 0.0
-        if prog is not None:                            # вразвалочку, с подскоком
-            hop = abs(math.sin(prog * math.pi * 2))
-            lift, sz = hop * 0.10, 0.97 + hop * 0.06
-            roll, lean = 5 * math.sin(prog * math.pi * 2), -6 * math.sin(prog * math.pi)
-        elif working:
-            sz = 1 + math.sin(t * 14 + b.id) * 0.012
+        lift, sz, roll, lean = 0.0, 1.0, 0.0, 0.0       # всё тело
+        look, nod = 0.0, 0.0                            # голова: поворот и кивок
+        left = right = 0.0                              # руки: градусы вперёд от «по швам»
+        if walking:                                     # вразвалочку, с подскоком
+            ph = prog * math.tau
+            sw = math.sin(ph)
+            lift, sz = abs(sw) * 0.055, 0.98 + abs(sw) * 0.04
+            roll, lean, nod = 4 * sw, -5 * math.sin(prog * math.pi), 3 * abs(sw)
+            left, right = 42 * sw, -42 * sw
+        elif working:                                   # стучит по клавишам и кивает
+            beat = t * 13 + b.id
+            sz, lean, nod = 1 + math.sin(beat) * 0.008, -5.0, -5 + 2.5 * math.sin(beat * 0.5)
+            left, right = 84 + 13 * math.sin(beat), 84 - 13 * math.sin(beat)
+        elif drinking:                                  # подносит чашку и запрокидывает голову
+            sip = max(0.0, math.sin(t * 2.6 + b.id))
+            right, nod, left = 78 + 48 * sip, 12 * sip, 6.0
         elif tired:
-            lean = -9.0
-        else:
-            sz = 1 + math.sin(t * 2.4 + b.id * 1.7) * 0.015
+            sz, lean, nod = 0.965 + math.sin(t * 1.3 + b.id) * 0.012, -7.0, -15 + 3 * math.sin(t * 1.3 + b.id)
+            left = right = 9.0 + 3 * math.sin(t * 1.3 + b.id)
+        else:                                           # дышит и осматривается
+            br = math.sin(t * 2.4 + b.id * 1.7)
+            sz, left, right = 1 + br * 0.012, 4 * br, 4 * br
+            look = max(-1.0, min(1.0, math.sin(t * 0.45 + b.id * 2.1) * 1.6)) * 0.38
+            nod = 2 * br
+        if b.error and not walking:                     # мотает головой: что-то не так
+            look = 0.26 * math.sin(t * 9) * max(0.0, math.sin(t * 1.7 + b.id))
+        if carrying:
+            left = 66 + left * 0.08
+            right = max(right, left) if drinking else left
         color = bot_color(b.color)
-        if b.error:
-            color = mix(color, T.BAD, 0.35)
         sxy = 1.5 - sz / 2
         m = place(x, y, lift, turn, (sxy, sxy, sz), roll, lean)
-        solid.append(Draw(self.dev.mesh(("bot", color), lambda: _bot(color)), m, gloss=0.8))
-        num = self.dev.texture(("num", b.id, color), lambda: self._label(str(b.id), 64, 64, darken(color, 0.65), None, 50))
-        solid.append(Draw(self._shape("photo"), m * place(-0.085, 0.289, 0.25, scale=(0.17, 1.0, 0.17)), tex=num,
-                          shadow=False, gloss=0))
-        # глаза
-        eye = O.EYE_ERR if b.error else O.EYE_TIRED if tired else O.EYE
-        look = 0.0 if active else max(-1.0, min(1.0, math.sin(t * 0.45 + b.id * 2.1) * 1.6)) * 0.025
-        blink = (t + b.id * 0.83) % 4.3 < 0.13
-        for s in (-1, 1):
-            solid.append(Draw(self._shape("glow"), m * place(s * 0.09 + look, 0.347, 0.775,
-                                                             scale=(0.038, 0.018, 0.008 if blink else 0.02 if tired else 0.058)),
-                              tint(eye), shadow=False))
+        hue = _tint("#ffb3ad") if b.error else G.WHITE  # у бота с ошибкой краска краснеет
+        solid.append(Draw(self._bot_mesh("torso", color, b.id, not walking), m, hue, gloss=0.7))
+        if walking:                                     # ступни переступают отдельно от тела
+            ground = place(x, y, 0, turn)
+            for s in (-1, 1):
+                step = s * math.sin(ph)
+                solid.append(Draw(self._bot_mesh("foot", color),
+                                  ground * place(s * 0.115, -0.12 * step, max(0.0, s * math.cos(ph)) * 0.09,
+                                                                                 pitch=-14 * step), hue, gloss=0.7))
+        px, pz = M.SHOULDER
+        if left == right:
+            solid.append(Draw(self._bot_mesh("arms", color), m * place(0, 0, pz, pitch=left), hue, gloss=0.7))
+        else:
+            for s, a in ((-1, left), (1, right)):
+                solid.append(Draw(self._bot_mesh("arm", s, color), m * place(s * px, 0, pz, pitch=a), hue, gloss=0.7))
+        head = m * place(0, 0, M.HEAD_Z, look, pitch=nod)
+        solid.append(Draw(self._bot_mesh("head", color), head, hue, gloss=0.9))
+        # лицо
+        mood = "error" if b.error else "tired" if tired else "happy" if done else "open"
+        blink = mood == "open" and (t + b.id * 0.83) % 4.3 < 0.13
+        solid.append(Draw(self._bot_mesh("eyes", mood),
+                          head * place(0, 0, M.EYES_Z, scale=(1.0, 1.0, 0.18) if blink else None),
+                          _tint(O.EYE_ERR if b.error else O.EYE_TIRED if tired else O.EYE), shadow=False, gloss=0))
         # лампочка на антенне
         light = (T.BAD if b.error else O.LIGHT_WORK if working else O.LIGHT_DRINK if drinking
                  else O.EYE_TIRED if tired else O.LIGHT_IDLE)
         pulse = 0.1 if tired else 0.5 + 0.5 * math.sin(t * (5 if working else 2.4) + b.id)
-        lamp = m * place(0, 0, 1.16)
-        solid.append(Draw(self._shape("glow"), lamp * place(scale=0.05), tint(lighten(light, 0.25))))
-        clear.append(Draw(self._shape("glow"), lamp * place(scale=0.075 + 0.03 * pulse), tint(light, 0.15 + 0.2 * pulse)))
+        glow = self._shape("glow")
+        solid.append(Draw(glow, head * place(0, 0, M.LAMP_Z, scale=0.047), _tint(lighten(light, 0.25))))
+        clear.append(Draw(glow, head * place(0, 0, M.LAMP_Z, scale=0.07 + 0.03 * pulse),
+                          tint(light, 0.15 + 0.2 * pulse)))
         if b.error:
             lights.insert(0, ((x, y, 1.5), 1.2 + 0.8 * math.sin(t * 6), T.BAD))
-        if b.task is not None and not working:          # папка в руках (за работой она на экране)
-            self._folder_at(solid, b.task.kind, m * place(0, 0.40, 0.36, pitch=35))
+        if carrying:                                    # папка в руках (за работой она на экране)
+            solid.append(Draw(self._folder(b.task.kind), m * place(0, 0.33, 0.345, pitch=32)))
         if drinking:
-            solid.append(Draw(self._shape("cup"), m * place(0.24, 0.32, 0.44), tint("#ffffff")))
-        return x, y, 1.28 + lift
+            a = math.radians(right)
+            solid.append(Draw(self._shape("cup"), m * place(px - 0.02, 0.235 * math.sin(a) + 0.05 + 0.09 * sip,
+                                                            pz + 0.03 - 0.235 * math.cos(a) + 0.03 * sip,
+                                                            pitch=40 * sip)))
+        return x, y, 1.26 + lift
 
     def _status(self, p, world, b, head, t):
         """Полоска энергии над головой и значки: устал, ошибка, задача готова."""

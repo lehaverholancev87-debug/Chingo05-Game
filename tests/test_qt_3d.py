@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from office_game import config as C
+from office_game.engine import Task
 from tests.helpers import make_world
 from tests.test_qt_office import QApplication, busy_world
 
@@ -16,6 +17,7 @@ if QApplication is not None:
     from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector4D
 
     from office_game.qt import gl3d as G
+    from office_game.qt import models_3d as M
     from office_game.qt import office_3d as R
     from office_game.qt import officeview as V
 
@@ -145,6 +147,99 @@ class Office3DTest(unittest.TestCase):
             for i in range(0, len(m.data), 10):
                 self.assertAlmostEqual(math.hypot(*m.data[i + 3:i + 6]), 1.0, places=3, msg=str(key))
 
+    def scene(self, w, t=1.0):
+        self.r.dt = 1.0
+        self.r._track_desks(w, t)
+        return self.r._scene(w, 0.5, t, w.tick + 0.5, None)
+
+    def test_decor_keeps_off_the_cells(self):
+        """На клетках пусто при любом ранге, а спереди и справа нет ничего высокого."""
+        for ti in range(len(C.RANKS)):
+            d = M.island(ti).data
+            for x, y, z in zip(d[0::10], d[1::10], d[2::10]):
+                if 0 < x < C.GRID_W and 0 < y < C.GRID_H:
+                    self.assertLess(z, 0.02, (ti, x, y))
+                elif x > 0 and y > C.GRID_H or x > C.GRID_W and y > 0:
+                    self.assertLess(z, 0.5, (ti, x, y))
+
+    def test_room_covers_the_whole_island(self):
+        for ti in (0, len(C.RANKS) - 1):
+            d = M.island(ti).data
+            pts = list(zip(d[0::10], d[1::10], d[2::10]))[::7]
+            for view in ((R.TURN, R.PITCH), (2.0, R.PITCH_MIN), (4.4, 1.1), (0.0, R.PITCH_MAX)):
+                self.r.set_view(*view)
+                x0, y0, x1, y1 = self.r.room
+                for p in pts:
+                    x, y = self.r.project(*p)
+                    self.assertTrue(x0 - 12 < x < x1 + 12 and y0 - 12 < y < y1 + 12, (ti, view, p))
+
+    def test_still_things_are_built_once(self):
+        """Неподвижное не пересобирается каждый кадр, а новых моделей в долгой игре не прибавляется."""
+        w = busy_world()
+        first = self.scene(w)[0]
+        for i in range(400):
+            again = self.scene(w, 2 + i * 0.05)[0]
+        self.assertIs(first[0], again[0])
+        bodies = [d for d in first if d.mesh is self.dev.meshes[("desk", w.rank_index, "code")]]
+        self.assertTrue(bodies and all(any(d is a for a in again) for d in bodies))
+        n = len(self.dev.meshes)
+        for i in range(400):
+            self.scene(w, 22 + i * 0.05)
+        self.assertEqual(len(self.dev.meshes), n)
+        self.assertLess(len(again), 100)
+
+    def test_desk_shows_who_works_and_who_booked(self):
+        w = make_world()
+        desk, glow = w.desks[0], ("shape", "glow")
+
+        def shown(key):
+            return [d for d in self.scene(w)[0] if d.mesh is self.dev.meshes.get(key)]
+        lamps = len(shown(glow))
+        desk.claimed_by = w.bots[0]
+        self.assertEqual(len(shown(glow)), lamps + 1)
+        self.assertEqual(shown(("shape", "card")), [])
+        b = w.bots[0]
+        b.x, b.y, b.task = desk.x, desk.y, Task(desk.kind, 0)
+        w.submit(b, "work", ())
+        w.step()
+        bars = []
+        for left in (b.cmd.total, b.cmd.total / 4):
+            b.cmd.left = left
+            track, fill = shown(("shape", "card"))
+            bars.append(fill.model.column(0).length())
+            self.assertLess(bars[-1], track.model.column(0).length())
+        self.assertGreater(bars[1], bars[0])
+
+    def test_new_desk_springs_out_of_the_floor(self):
+        w = make_world(money=10**6)
+        self.scene(w, 1.0)
+        w.buy("desk_doc")
+        size = []
+        for t in (2.0, 2.02, 2.0 + R.SPRING_S + 0.1, 5.0):
+            solid = self.scene(w, t)[0]
+            body = [d for d in solid if d.mesh is self.dev.meshes[("desk", w.rank_index, "doc")]][-1]
+            size.append(body.model.column(0).length())
+        self.assertLess(size[0], size[1])
+        self.assertLess(size[1], 0.9)
+        self.assertAlmostEqual(size[2], 1.0, places=3)
+        self.assertAlmostEqual(size[3], 1.0, places=3)
+
+    def test_face_shows_mood(self):
+        w = make_world()
+        b = w.bots[0]
+
+        def mood():
+            return [k[1] for d in self.scene(w)[0] for k,
+                    m in self.dev.meshes.items() if m is d.mesh and k[0] == "eyes"]
+        self.assertEqual(mood(), ["open"])
+        b.task = Task("doc", 0)
+        b.task.done = True
+        self.assertEqual(mood(), ["happy"])
+        b.energy = 0
+        self.assertEqual(mood(), ["tired"])
+        b.error = True
+        self.assertEqual(mood(), ["error"])
+
     def test_bot_turns_smoothly_the_short_way(self):
         w = make_world()
         b = w.bots[0]
@@ -170,7 +265,8 @@ class Office3DTest(unittest.TestCase):
         return a
 
     def in_game(self):
-        for ctx in (mock.patch.dict(os.environ, {"OFFICE_VIEW": "3d"}), mock.patch.object(G, "device", lambda: self.dev)):
+        for ctx in (mock.patch.dict(os.environ, {"OFFICE_VIEW": "3d"}),
+                    mock.patch.object(G, "device", lambda: self.dev)):
             ctx.__enter__()
             self.addCleanup(ctx.__exit__, None, None, None)
         tmp = tempfile.TemporaryDirectory()
