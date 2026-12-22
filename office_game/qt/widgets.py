@@ -191,6 +191,52 @@ class MenuButton(Button):
             p.drawEllipse(QPointF(self.width() - 6, 7), 4, 4)
 
 
+class TabButton(QAbstractButton):
+    """Клавиша Tab на верхней панели: открывает меню окон. Точка — там есть новое."""
+
+    def __init__(self, tip):
+        super().__init__()
+        remember(self, None, tip)
+        self.setToolTip(tip)
+        self.dot_color = None
+        self._font = S.semi(9.5)
+        self.setFixedSize(52, 34)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def set_dot(self, color):
+        if color != self.dot_color:
+            self.dot_color = color
+            self.update()
+
+    def enterEvent(self, _e):
+        self.update()
+
+    def leaveEvent(self, _e):
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        hot = self.underMouse()
+        r = QRectF(3.5, 4.5, self.width() - 7, 24)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.ACCENT if hot else T.BORDER))
+        p.drawRoundedRect(r.translated(0, 2), 7, 7)     # толщина клавиши
+        if self.isDown():
+            r.translate(0, 1.5)
+        p.setPen(QPen(S.qc(T.ACCENT if hot else T.BORDER), 1))
+        p.setBrush(S.qc(T.ACCENT_SOFT if hot else T.SURFACE_2))
+        p.drawRoundedRect(r, 7, 7)
+        p.setFont(self._font)
+        p.setPen(S.qc(T.TEXT))
+        p.drawText(r, Qt.AlignCenter, "Tab")
+        if self.dot_color:
+            p.setPen(QPen(S.qc(T.SURFACE), 2))
+            p.setBrush(S.qc(self.dot_color))
+            p.drawEllipse(QPointF(self.width() - 6, 6), 4.5, 4.5)
+
+
 class StatusPill(QWidget):
     """Состояние программы: точка и текст на мягком цветном фоне."""
 
