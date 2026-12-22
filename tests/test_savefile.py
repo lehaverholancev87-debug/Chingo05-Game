@@ -79,6 +79,13 @@ class SaveFileTest(unittest.TestCase):
         self.assertEqual(savefile.read(self.path), (save, None))
         self.assertEqual(self.copies(), [])
 
+    def test_very_rich_player_keeps_rank(self):
+        save = {"money": 173539158292, "total_earned": 176152213123152390}
+        self.write(json.dumps(save))
+        data, problem = savefile.read(self.path)
+        self.assertEqual((data, problem), (save, None))
+        self.assertEqual(World(data).rank_index, len(C.RANKS) - 1)
+
     def test_different_broken_files_do_not_overwrite_each_other(self):
         for text in ("{1", "{2", "{2", "{1"):
             self.write(text)
