@@ -66,6 +66,7 @@ class Panel(QWidget):
     BAR_H = 48
     GRIP_OUT, GRIP_IN = 7, 2             # ручки размера: снаружи и внутри края карточки
     SNAP = 8
+    BAR_COLOR, FILL = T.HEADER, T.SURFACE      # верх шапки и тело окна
 
     animate = True                       # тесты выключают анимацию
 
@@ -279,8 +280,8 @@ class Panel(QWidget):
         r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
         path = S.rounded(r, T.RADIUS_L)
         g = QLinearGradient(0, r.y(), 0, r.y() + self.BAR_H)     # шапка плавно переходит в тело окна
-        g.setColorAt(0.0, S.qc(T.HEADER))
-        g.setColorAt(1.0, S.qc(T.SURFACE))
+        g.setColorAt(0.0, S.qc(self.BAR_COLOR))
+        g.setColorAt(1.0, S.qc(self.FILL))
         p.fillPath(path, g)
         p.fillRect(QRectF(r.x(), r.y() + self.BAR_H, r.width(), 1), S.qc(T.BORDER_SOFT))
         if self.active:                                          # мягкий ореол вокруг активного окна

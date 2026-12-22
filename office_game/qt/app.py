@@ -26,6 +26,7 @@ from ..scripting import ScriptRunner
 from . import icons
 from . import style as S
 from . import theme as T
+from .codebar import CodeBar
 from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
@@ -70,15 +71,27 @@ BACKUP_NAME = "save.backup.json"
 
 # ------------------------------------------------------------------ окна кода
 class CodeWindow(Panel):
-    """Окно с кодом: свой «Запустить» и «Стоп», редактор, подсказка внизу."""
+    """Окно с кодом в виде терминала: «Запустить» и «Стоп», редактор, внизу — чей это код.
+    С экрана не пропадает: сворачивается в свою шапку на том же месте, а Esc его не трогает.
+    Разворачивается на весь стол."""
 
-    def __init__(self, app, script, code):
+    BAR_COLOR, FILL = T.TERM_BAR, T.EDITOR["bg"]
+    MIN_W = 420                          # уже кнопки в шапке не помещаются
+    ROLL_H = Panel.BAR_H + 2             # высота свёрнутого окна: одна шапка
+
+    def __init__(self, app, script, code, bot_id=None):
         main = script == MAIN_SCRIPT
         super().__init__(app, "code" if main else f"code:{script}", script, 600, 620,
                          key="C" if main else None)
         self.script = script
+        self.bot_id = bot_id             # чей это код; None — всех ботов без своего окна
+        self.maxed = False
+        self.rolled = False
+        self._full_h = 620               # высота до сворачивания
+        self._normal = None              # место и размер до разворачивания
+        self.lbl_title.setFont(S.mono(10.5))
         self.btn_run = self.add_bar_left(Button("Запустить", "play", "primary", height=28,
-                                                tip="Запустить код этого окна на всех ботах (Ctrl+Enter)"))
+                                                tip="Запустить ботов с кодом этого окна (Ctrl+Enter)"))
         self.btn_run.clicked.connect(lambda: app.run_code(self))
         self.btn_stop = self.add_bar_left(Button("", "stop", "stopghost", height=28, tip="Остановить программу"))
         self.btn_stop.clicked.connect(app.stop_code)
@@ -96,6 +109,11 @@ class CodeWindow(Panel):
         self.add_bar_right(b)
         hb = self.add_bar_right(Button("", "help", "ghost", height=28, tip="Справка (H)"))
         hb.clicked.connect(lambda: app.panels["help"].show())
+        self.btn_close.set_kind("ghost")
+        self._roll_changed()
+        self.btn_max = Button("", "maximize", "ghost", height=28, tip="Развернуть на весь экран")
+        self.btn_max.clicked.connect(self.toggle_max)
+        self.bar_layout.addWidget(self.btn_max)
 
         if main:
             app.debug_bar = DebugBar(app.debugger, on_change=app.refresh_debug)
@@ -107,26 +125,160 @@ class CodeWindow(Panel):
         self.body_layout.addWidget(self.editor, 1)
         foot = QWidget()
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(T.SP4, 7, T.SP4, 9)
+        fl.setContentsMargins(T.SP2 if not main else T.SP4, 5, T.SP4, 7)
+        fl.setSpacing(T.SP2)
+        self.btn_bot = None
+        if not main:
+            self.btn_bot = MenuButton("", "bot", height=26, tip="Какой бот выполняет код этого окна")
+            self.btn_bot.clicked.connect(lambda: app.choose_bot(self))
+            fl.addWidget(self.btn_bot)
         self.hint = label("", tone="faint", size=9)
-        fl.addWidget(self.hint)
+        self.hint.setMinimumWidth(1)         # длинная подсказка не мешает сузить окно
+        fl.addWidget(self.hint, 1)
         self.body_layout.addWidget(foot)
         self._edit = None
         self.update_hint()
 
     def update_hint(self):
         if self.script == MAIN_SCRIPT:
-            text = "Ctrl+Enter — запустить   ·   Ctrl+N — новое окно   ·   F6 — пауза   ·   Esc — скрыть"
+            own = sorted(self.app.own_scripts())
+            who = "все боты" + (f", кроме {', '.join(map(str, own))}" if own else "")
+            text = f"Выполняют: {who}   ·   Ctrl+Enter — запустить   ·   Ctrl+N — новое окно"
         else:
-            text = f"Подключить в другом окне: import {self.script}   ·   двойной щелчок по названию — переименовать"
+            self.btn_bot.setText("Все боты" if self.bot_id is None else f"Бот {self.bot_id}")
+            text = f"import {self.script} — подключить в другом окне"
         self.hint.setText(text)
+
+    # -------------------------------------------------------- сворачивание в шапку
+    @property
+    def opened(self):
+        """Код виден: окно на экране и не свёрнуто."""
+        return self.visible and not self.rolled
+
+    def show(self, focus=True):
+        self._set_rolled(False)
+        super().show(focus)
+        self._apply()                    # окно уже на экране, но место могло поменяться (новая игра)
+
+    def hide(self):
+        """Окно кода не исчезает: остаётся шапка."""
+        self._set_rolled(True)
+
+    def toggle(self):
+        if self.opened:
+            self.hide()
+        else:
+            self.show()
+
+    def _set_rolled(self, on):
+        if on == self.rolled:
+            return
+        if on:
+            if self.maxed:
+                self.toggle_max()
+            fw = QApplication.focusWidget()
+            if fw is not None and self.isAncestorOf(fw):
+                self.app.setFocus()
+        self.rolled = on
+        if not on:
+            self.h = self._full_h
+        self.body.setVisible(not on)
+        self._roll_changed()
+        self._apply()
+        self.update()
+        self.app.panels_changed()
+
+    def _roll_changed(self):
+        self.btn_close.set_icon_name("chevron" if self.rolled else "minus")
+        self.btn_close.setToolTip("Открыть код" if self.rolled else "Свернуть: на экране останется шапка")
+        try:
+            self.btn_close.clicked.disconnect()
+        except RuntimeError:
+            pass
+        self.btn_close.clicked.connect(self.toggle)
+
+    def _zone(self, pos):
+        zone = super()._zone(pos)
+        if self.rolled and zone not in (None, "bar", "card"):       # у шапки меняется только ширина
+            zone = zone.replace("t", "").replace("b", "") or "bar"
+        return zone
+
+    # -------------------------------------------------------- во весь стол
+    def toggle_max(self):
+        self._set_rolled(False)
+        if self.maxed:
+            self.maxed = False
+            self.x, self.y, self.w, self.h = self._normal
+        else:
+            self._normal = (self.x, self.y, self.w, self.h)
+            self.maxed = True
+        self._max_changed()
+        self._apply()
+        self.raise_()
+        self.app.panels_changed()
+
+    def _max_changed(self):
+        self.btn_max.set_icon_name("windows" if self.maxed else "maximize")
+        self.btn_max.setToolTip("Вернуть прежний размер" if self.maxed else "Развернуть на весь экран")
+
+    def clamp(self):
+        if self.maxed:
+            ww, wh = self.app.workspace_size()
+            self.x, self.y, self.w, self.h = GAP, GAP, ww - 2 * GAP, wh - 2 * GAP
+            return
+        if self.rolled and self.h != self.ROLL_H:
+            self._full_h, self.h = self.h, self.ROLL_H
+        h = self.h
+        super().clamp()
+        if self.rolled:
+            self.h = h
+        ww, wh = self.app.workspace_size()           # за край стола целиком или частью не уходит
+        self.x, self.y = max(0, min(self.x, ww - self.w)), max(0, min(self.y, wh - self.h))
+
+    def layout_data(self):
+        """Последнее поле у окна кода значит «не свёрнуто»."""
+        if not self.placed:
+            return None
+        if self.maxed:
+            return [*self._normal, True]
+        return [self.x, self.y, self.w, self._full_h if self.rolled else self.h, not self.rolled]
+
+    def restore(self, data):
+        opened = super().restore(data)
+        if self.placed and not opened:
+            self._full_h = self.h
+            self._set_rolled(True)
+        return self.placed
+
+    def mouseDoubleClickEvent(self, e):
+        super().mouseDoubleClickEvent(e)
+        if self._edit is None and self._zone(e.position().toPoint()) == "bar":
+            self._drag = None
+            self.toggle_max()
+
+    def mouseMoveEvent(self, e):
+        """Развёрнутое окно потянули: за шапку — вернуть прежний размер под курсор, за край — менять от текущего."""
+        if self._drag and self.maxed:
+            gp = e.globalPosition().toPoint()
+            if (gp - self._drag[1]).manhattanLength() < 6:
+                return
+            self.maxed = False
+            if self._drag[0] == "move":
+                pos = e.position().toPoint()
+                k = (pos.x() - self.ML) / max(1, self.w)
+                px, y = self.x + pos.x() - self.ML, self.y
+                _, _, self.w, self.h = self._normal
+                self.x, self.y = int(px - self.w * k), y
+                self._drag = ("move", gp, self.x, self.y, self.w, self.h)
+            self._max_changed()
+        super().mouseMoveEvent(e)
 
     def focus(self):
         self.editor.setFocus()
 
     def set_running(self, running):
         self.run_dot.setVisible(running)
-        self.lbl_state.setVisible(running)
+        self.lbl_state.setVisible(running and self.w >= 520)     # в узком окне хватит точки
 
     # -------------------------------------------------------- переименование
     def start_rename(self):
@@ -289,7 +441,8 @@ class App(QWidget):
         self.help_selected = None
         self.active_panel = None
         self.active_code = None
-        self.running_script = None
+        self.running_script = None       # код ботов без своего окна
+        self.running_own = {}            # id бота -> его окно в запущенной программе
         self._quests_seen = None
         self.panels = {}
         self.scripts = {}
@@ -321,10 +474,17 @@ class App(QWidget):
         lay.addWidget(self.topbar)
         self.desk = OfficeView(self)
         lay.addWidget(self.desk, 1)
+        self.codebar = CodeBar(self.tab_clicked, self.show_new_menu)
+        lay.addWidget(self.codebar)
         self.desk.load_camera(save.get("camera"))
 
+        bots = save.get("script_bots")
+        bots = bots if isinstance(bots, dict) else {}
         for name, code in self._saved_scripts(save):
-            self._add_script(name, code)
+            bot_id = bots.get(name)
+            if type(bot_id) is not int or name == MAIN_SCRIPT or bot_id in self.own_scripts():
+                bot_id = None
+            self._add_script(name, code, bot_id)
         self.panels["output"] = Panel(self, "output", "Вывод", CODE_W, OUTPUT_H, key="O")
         self.panels["shop"] = Panel(self, "shop", "Магазин", SHOP_W, 760, key="M")
         self.panels["quests"] = Panel(self, "quests", "Задания", 460, 700, key="Q")
@@ -367,7 +527,10 @@ class App(QWidget):
             shop = self.panels["shop"]
             shop.w = max(shop.w, SHOP_W)
         if not layout:
-            self._to_open = ["output", "code"]
+            self._to_open = ["output"]
+        # окна кода на экране всегда; main последним, чтобы лежал сверху
+        self._to_open = [n for n in self._to_open if not isinstance(self.panels[n], CodeWindow)]
+        self._to_open += [cw.name for cw in reversed(list(self.scripts.values()))]
 
         QApplication.instance().installEventFilter(self)
         self.timer = QTimer(self)
@@ -389,7 +552,7 @@ class App(QWidget):
         anim = Panel.animate
         Panel.animate = False           # окна из сохранения появляются сразу, без анимации
         for name in self._to_open:
-            self.panels[name].show(focus=False)
+            Panel.show(self.panels[name], focus=False)      # свёрнутое окно кода так и остаётся свёрнутым
         Panel.animate = anim
         self.desk.relayout()
         self.refresh_all()
@@ -496,6 +659,8 @@ class App(QWidget):
         self.active_code = None
         self.active_panel = None
         self.running_script = None
+        self.running_own = {}
+        self.scripts[MAIN_SCRIPT].update_hint()
         self.editor.set(DEFAULT_CODE)
         self.editor.clear_error()
         self.help_seen = set()
@@ -595,6 +760,7 @@ class App(QWidget):
         data = self.world.to_save()
         data["code"] = self.editor.get()
         data["scripts"] = [[n, cw.editor.get()] for n, cw in self.scripts.items()]
+        data["script_bots"] = {n: cw.bot_id for n, cw in self.scripts.items() if cw.bot_id is not None}
         data["layout"] = {n: p.layout_data() for n, p in self.panels.items() if p.placed}
         data["wide_shop"] = True            # ширину магазина дальше выбирает игрок
         data["camera"] = self.desk.camera_data()
@@ -704,7 +870,7 @@ class App(QWidget):
             cw = self.scripts.get(script) or self.scripts.get(self.running_script)
             if line and cw:
                 cw.editor.mark_error(line)
-                if not cw.visible:
+                if not cw.opened:
                     cw.show(focus=False)
             if not self.panels["output"].visible:
                 self.panels["output"].show(focus=False)
@@ -725,6 +891,7 @@ class App(QWidget):
         if not self.panels or "help" not in self.panels:
             return
         self.refresh_menu()
+        self.refresh_codebar()
         self.desk.relayout()
 
     def desk_clicked(self):
@@ -788,6 +955,8 @@ class App(QWidget):
 
     def set_active_code(self, cw):
         self.active_code = cw
+        if cw.bot_id in self.debugger.bot_ids():
+            self.debugger.select(cw.bot_id)     # отладчик следит за ботом, чей код читают
         if cw.visible:
             cw.raise_()
 
@@ -802,8 +971,9 @@ class App(QWidget):
         return None
 
     def close_all(self):
+        """Закрыть всё, кроме окон кода: они всегда на экране."""
         for p in self.panels.values():
-            if p.visible:
+            if p.visible and not isinstance(p, CodeWindow):
                 p.hide()
         self.setFocus()
         self.refresh_menu()
@@ -843,9 +1013,11 @@ class App(QWidget):
             return False
         if key == Qt.Key_Escape:
             p = self.panel_of(QApplication.focusWidget())
-            if p is not None and p.visible:
+            if isinstance(p, CodeWindow):
+                self.setFocus()             # из редактора — к офису и горячим клавишам, код остаётся
+            elif p is not None and p.visible:
                 p.hide()
-            elif any(p.visible for p in self.panels.values()):
+            elif any(p.visible and not isinstance(p, CodeWindow) for p in self.panels.values()):
                 self.close_all()
             else:
                 self.open_menu()            # ничего не открыто: Esc — в главное меню
@@ -872,8 +1044,8 @@ class App(QWidget):
         return False
 
     # ------------------------------------------------------------ окна кода
-    def _add_script(self, name, code):
-        cw = CodeWindow(self, name, code)
+    def _add_script(self, name, code, bot_id=None):
+        cw = CodeWindow(self, name, code, bot_id)
         if hasattr(self, "settings"):
             cw.editor.set_font_size(self.settings["editor_font"])
         self.scripts[name] = cw
@@ -884,9 +1056,7 @@ class App(QWidget):
         """Меню кнопки «Окна»: игровые окна с клавишами, затем окна кода.
         keyboard=True (клавиша Tab): сразу выделен первый пункт."""
         self.refresh_menu()
-        m = QMenu(self)
-        m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-        m.setAttribute(Qt.WA_TranslucentBackground)      # иначе за скруглёнными углами видны квадратные
+        m = self._menu()
         for name, (title, key, _, _) in PANELS.items():
             if name == "code":
                 continue
@@ -900,32 +1070,115 @@ class App(QWidget):
             act.triggered.connect(lambda _=False, n=name: self.toggle_panel(n))
         m.addSeparator()
         for name, cw in self.scripts.items():
-            running = self.running_script == name and self.runner.running
+            running = self.is_running(name)
             if running:
                 ic = icons.icon("dot", T.GOOD)
             else:
-                ic = icons.icon("code", T.ACCENT if cw.visible else T.MUTED)
+                ic = icons.icon("code", T.ACCENT if cw.opened else T.MUTED)
             act = m.addAction(ic, name)
             if cw.key:
                 act.setShortcut(QKeySequence(cw.key))
             act.triggered.connect(lambda _=False, c=cw: c.toggle())
         act = m.addAction(icons.icon("plus", T.ACCENT), "Новое окно кода")
         act.setShortcut(QKeySequence("Ctrl+N"))
-        act.triggered.connect(self.new_script)
+        act.triggered.connect(lambda: self.new_script())
         if keyboard:
             m.setActiveAction(m.actions()[0])
         b = self.topbar.btn_windows
         m.exec(b.mapToGlobal(QPoint(0, b.height() + 6)))
 
-    def new_script(self):
+    def _menu(self):
+        m = QMenu(self)
+        m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        m.setAttribute(Qt.WA_TranslucentBackground)      # иначе за скруглёнными углами видны квадратные
+        return m
+
+    def new_script(self, bot_id=None):
+        """Новое окно кода. bot_id: окно отдельного бота, в нём копия main, чтобы бот не остался без дела."""
         n = 2
-        while f"код{n}" in self.scripts:
-            n += 1
-        name = f"код{n}"
-        cw = self._add_script(name, NEW_SCRIPT_CODE.format(name=name))
+        if bot_id is None:
+            while f"код{n}" in self.scripts:
+                n += 1
+            name = f"код{n}"
+            code = NEW_SCRIPT_CODE.format(name=name)
+        else:
+            name = f"бот{bot_id}"
+            while name in self.scripts:
+                name = f"бот{bot_id}_{n}"
+                n += 1
+            code = self.editor.get().replace(DEFAULT_CODE.split("\n")[0] + "\n", "", 1)
+            code = f"# Этот код выполняет только бот {bot_id}.\n" + code
+        cw = self._add_script(name, code)
+        if bot_id is not None:
+            self.assign_bot(cw, bot_id)
         cw.show()
-        self.log(f"Новое окно кода «{name}»", "info")
+        self.log(f"Новое окно кода «{name}»" + (f" для бота {bot_id}" if bot_id is not None else ""), "info")
         return cw
+
+    # ------------------------------------------------------------ окна отдельных ботов
+    def own_scripts(self):
+        """{id бота: имя его окна}."""
+        return {cw.bot_id: n for n, cw in self.scripts.items() if cw.bot_id is not None}
+
+    def assign_bot(self, cw, bot_id):
+        """Отдать окно боту (None — всем). У бота одно окно: прежнее становится общим."""
+        if cw.script == MAIN_SCRIPT or cw.bot_id == bot_id:
+            return
+        old = self.scripts.get(self.own_scripts().get(bot_id))
+        if old is not None:
+            old.bot_id = None
+        cw.bot_id = bot_id
+        for w in self.scripts.values():
+            w.update_hint()
+        if self.runner.running:
+            self.log("Чтобы боты взяли новый код, запустите программу ещё раз", "info")
+        self.refresh_codebar()
+
+    def choose_bot(self, cw):
+        m, own = self._menu(), self.own_scripts()
+        act = m.addAction(icons.icon("check" if cw.bot_id is None else "code", T.MUTED), "Все боты")
+        act.triggered.connect(lambda: self.assign_bot(cw, None))
+        for i in sorted({*self.debugger.bot_ids(), *([cw.bot_id] if cw.bot_id is not None else [])}):
+            busy = f"  (сейчас «{own[i]}»)" if i in own and i != cw.bot_id else ""
+            act = m.addAction(icons.icon("check" if i == cw.bot_id else "bot", self.bot_color(i)), f"Бот {i}{busy}")
+            act.triggered.connect(lambda _=False, i=i: self.assign_bot(cw, i))
+        m.exec(cw.btn_bot.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
+
+    def show_new_menu(self):
+        """«+» на нижней полосе: новое окно для всех или для одного бота."""
+        m, own = self._menu(), self.own_scripts()
+        act = m.addAction(icons.icon("code", T.ACCENT), "Новое окно кода")
+        act.setShortcut(QKeySequence("Ctrl+N"))
+        act.triggered.connect(lambda: self.new_script())
+        m.addSeparator()
+        for i in self.debugger.bot_ids():
+            if i in own:
+                act = m.addAction(icons.icon("bot", self.bot_color(i)), f"Бот {i}: открыть «{own[i]}»")
+                act.triggered.connect(lambda _=False, i=i: self.scripts[own[i]].show())
+            else:
+                act = m.addAction(icons.icon("bot", self.bot_color(i)), f"Отдельное окно для бота {i}")
+                act.triggered.connect(lambda _=False, i=i: self.new_script(i))
+        m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
+
+    @staticmethod
+    def bot_color(bot_id):
+        return T.BOT_COLORS[(bot_id - 1) % len(T.BOT_COLORS)]
+
+    def tab_clicked(self, name):
+        """Вкладка: свёрнутое окно открыть, закрытое другими поднять, активное свернуть."""
+        cw = self.scripts[name]
+        if cw.opened and self.active_panel is cw:
+            cw.hide()
+        else:
+            cw.show()
+
+    def is_running(self, name):
+        return self.runner.running and (name == self.running_script or name in self.running_own.values())
+
+    def refresh_codebar(self):
+        self.codebar.refresh([
+            (n, None if cw.bot_id is None else (cw.bot_id, self.bot_color(cw.bot_id)), cw.opened,
+             cw.opened and self.active_panel is cw, self.is_running(n)) for n, cw in self.scripts.items()])
 
     def rename_script(self, cw, new):
         if new == cw.script:
@@ -938,6 +1191,7 @@ class App(QWidget):
         self.scripts = {(new if k == cw.script else k): v for k, v in self.scripts.items()}
         if self.running_script == cw.script:
             self.running_script = new
+        self.running_own = {i: (new if n == cw.script else n) for i, n in self.running_own.items()}
         cw.script = new
         cw.name = f"code:{new}"
         self.panels = {(cw.name if k == old_key else k): v for k, v in self.panels.items()}
@@ -951,7 +1205,7 @@ class App(QWidget):
         if not self.ask("Удалить окно", f"Удалить окно кода «{cw.script}» вместе с кодом?", "Удалить",
                         danger=True):
             return
-        if self.running_script == cw.script:
+        if self.is_running(cw.script):
             self.stop_code()
         del self.scripts[cw.script]
         del self.panels[cw.name]
@@ -960,6 +1214,7 @@ class App(QWidget):
         if self.active_panel is cw:
             self.active_panel = None
         cw.destroy_panel()
+        self.scripts[MAIN_SCRIPT].update_hint()
         self.setFocus()
         self.panels_changed()
 
@@ -1056,6 +1311,8 @@ class App(QWidget):
             name = self.running_script or ""
             if len(name) > 14:
                 name = name[:13] + "…"
+            if self.running_own:
+                name += f" +{len(self.running_own)}"
             tb.state.set(f"Работает: {name}", "on")
         else:
             tb.state.set("Программа остановлена", "idle")
@@ -1068,7 +1325,8 @@ class App(QWidget):
             tb.btn_run.set_icon_name("play")
             tb.btn_run.set_kind("primary")
         for name, cw in self.scripts.items():
-            cw.set_running(running and name == self.running_script)
+            cw.set_running(self.is_running(name))
+        self.refresh_codebar()
 
     def refresh_all(self):
         self.refresh_top()
@@ -1097,8 +1355,15 @@ class App(QWidget):
         for other in self.scripts.values():
             other.editor.clear_error()
         modules = {n: c.editor.get() for n, c in self.scripts.items()}
+        if cw.bot_id is not None:           # окно одного бота: остальные выполняют общий код
+            cw = self.scripts.get(self.running_script)
+            if cw is None or cw.bot_id is not None:
+                cw = self.scripts[MAIN_SCRIPT]
         self.running_script = cw.script
-        self.runner.start(cw.editor.get(), modules, name=cw.script)
+        bots = self.debugger.bot_ids()
+        own = self.own_scripts()
+        self.running_own = {i: n for i, n in own.items() if i in bots}
+        self.runner.start(cw.editor.get(), modules, name=cw.script, own=own)
         self.refresh_top()
 
     def stop_code(self):
