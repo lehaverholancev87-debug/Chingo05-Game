@@ -135,13 +135,30 @@ for mode in ("", "copy"):
         a.resize(1000, 650)
         qapp.processEvents()
         assert a.desk.scene.size() == a.desk.size()
-        a.desk._drop_3d()                   # видеокарта пропала: офис плоский, слоя нет
+        a.desk.check_gpu()
+        assert a.desk.scene is not None     # видеокарта жива: всё как было
+        dev.alive = lambda: False
+        a.desk.check_gpu()                  # видеокарта пропала: офис плоский, слоя нет
+        del dev.alive
         assert a.desk.scene is None and not a.desk.can_orbit()
         a.grab()
         os.environ["OFFICE_VIEW"] = "3d"
     a.close()
     a.deleteLater()
     qapp.processEvents()
+# слой на экране собрался не до конца: офис становится плоским
+os.environ["OFFICE_GL"], os.environ["OFFICE_VIEW"] = "", "3d"
+good, gl3d.SHRINK_FRAG = gl3d.SHRINK_FRAG, "это не шейдер"
+tmp = tempfile.mkdtemp()
+a = A.App(save_path=os.path.join(tmp, "s.json"), settings_path=os.path.join(tmp, "t.json"))
+a.setAttribute(Qt.WA_DontShowOnScreen)
+a.resize(900, 600)
+a.show()
+a.grab()
+qapp.processEvents()
+assert a.desk.scene is None and not a.desk.can_orbit()
+gl3d.SHRINK_FRAG = good
+a.close()
 x, y = (bytes(s.constBits()) for s in shots)
 far = sum(abs(p - q) > 40 for p, q in zip(x[::7], y[::7]))
 assert len(x) == len(y) and far < len(x) / 7 * 0.002, (far, len(x) // 7)

@@ -565,7 +565,8 @@ class App(QWidget):
         # что обновляется не каждый кадр: [когда снова, раз в сколько секунд, что]
         self._chores = [[0.0, s, fn] for s, fn in (
             (0.03, self.refresh_debug), (0.06, self.refresh_top), (0.2, self._refresh_open),
-            (0.2, self.refresh_menu), (0.2, self._refresh_hover), (0.5, self._count_fps))]
+            (0.2, self.refresh_menu), (0.2, self._refresh_hover), (0.5, self._count_fps),
+            (1.0, self.desk.check_gpu))]
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self.autosave)
         self.apply_settings()

@@ -128,6 +128,7 @@ if QOpenGLWidget is not None:
             self.setUpdateBehavior(QOpenGLWidget.NoPartialUpdate)
             self.quad = None
             self.failed = False
+            self.n = 0
             self.lower()
 
         # --- жизнь контекста ---
@@ -147,7 +148,6 @@ if QOpenGLWidget is not None:
             self.sprites = {}                   # ключ QPixmap -> [текстура, когда рисовали]
             self.bg, self.bg_key = None, None
             self.home = G.Home(self.context())
-            self.n = 0
             self.context().aboutToBeDestroyed.connect(self.release)
             self.guests = self.desk.renderer.dev.guests
             self.guests.append(self.release)
@@ -169,17 +169,14 @@ if QOpenGLWidget is not None:
 
         # --- кадр ---
         def paintGL(self):
-            if self.quad is None:
-                self.failed = True
-            else:
-                self.n += 1
-                self.canvas = Canvas(self, self.width(), self.height(), self.devicePixelRatioF())
-                if self.n % KEEP_FRAMES == 0:
-                    self._forget()
-            dev = self.desk.renderer.dev
-            if self.failed:
+            if self.failed or self.quad is None:
                 self.desk.paint_scene(None)
                 return
+            self.n += 1
+            self.canvas = Canvas(self, self.width(), self.height(), self.devicePixelRatioF())
+            if self.n % KEEP_FRAMES == 0:
+                self._forget()
+            dev = self.desk.renderer.dev
             dev.use(self.home)                  # модели и сцена — сразу в контексте экрана
             try:
                 self.desk.paint_scene(self.canvas)
