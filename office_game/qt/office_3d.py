@@ -18,6 +18,7 @@ from . import models_3d as M
 from . import office as O
 from . import theme as T
 from .gl3d import Draw, Mesh, place, tint
+from .glview import Canvas
 from .office import INK, THEMES, bot_color, darken, font, lighten, mix, pen, poly, qc, shade
 from .office_iso import SPRING_S, UNIT, IsoOfficeRenderer, ease_out_back
 
@@ -159,9 +160,11 @@ class Office3DRenderer(IsoOfficeRenderer):
         self._room = min(xs), min(ys), max(xs), max(ys)
 
     def project(self, x, y, z=0.0):
-        d = (x - self.eye[0], y - self.eye[1], z - self.eye[2])
-        a, b, c = (sum(v[i] * d[i] for i in range(3)) for v in (self.right, self.up, self.fwd))
-        return WORLD_W / 2 + FOCAL * a / c, WORLD_H / 2 - FOCAL * b / c
+        ex, ey, ez = self.eye
+        x, y, z = x - ex, y - ey, z - ez
+        (rx, ry, _), (ux, uy, uz), (fx, fy, fz) = self.right, self.up, self.fwd     # right всегда вдоль пола
+        k = FOCAL / (fx * x + fy * y + fz * z)
+        return WORLD_W / 2 + k * (rx * x + ry * y), WORLD_H / 2 - k * (ux * x + uy * y + uz * z)
 
     def at(self, gx, gy, z=0.0):
         return self.project(gx, gy, z / UNIT)
@@ -200,14 +203,21 @@ class Office3DRenderer(IsoOfficeRenderer):
     @staticmethod
     def _sun_proj():
         """Матрица солнца: карта теней плотно накрывает остров вместе с декором."""
-        v = QMatrix4x4()
-        v.lookAt(QVector3D(*(CENTER[i] + SUN[i] * 20 for i in range(3))), QVector3D(*CENTER), QVector3D(0, 1, 0))
         x0, y0, x1, y1 = M.EDGE
-        pts = [v.map(QVector3D(x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (-0.6, 2.0)]
-        xs, ys = [p.x() for p in pts], [p.y() for p in pts]
-        m = QMatrix4x4()
-        m.ortho(min(xs), max(xs), min(ys), max(ys), 1, 40)
-        return m * v
+        pts = [QVector3D(x, y, z) for x, y, _, _ in M.contour(x0, y0, x1, y1, M.CORNER, 4) for z in (-0.6, 0.2)]
+        pts += [QVector3D(x, y, 1.75) for x, y in ((x0, y0), (x1, y0), (x1, y1 - 0.6), (x0, y1))]
+        best = None
+        for i in range(90):                             # поворот карты, при котором остров займёт её плотнее всего
+            a, v, m = i * math.pi / 90, QMatrix4x4(), QMatrix4x4()
+            v.lookAt(QVector3D(*(CENTER[i] + SUN[i] * 20 for i in range(3))), QVector3D(*CENTER),
+                     QVector3D(math.sin(a), math.cos(a), 0))
+            on = [v.map(p) for p in pts]
+            xs, ys, zs = [p.x() for p in on], [p.y() for p in on], [-p.z() for p in on]
+            area = (max(xs) - min(xs)) * (max(ys) - min(ys))
+            if best is None or area < best[0]:
+                m.ortho(min(xs), max(xs), min(ys), max(ys), min(zs) - 1, max(zs) + 1)
+                best = area, m * v
+        return best[1]
 
     # --- кадр ---
     def paint(self, p, world, frac, t, hover=None):
@@ -235,13 +245,24 @@ class Office3DRenderer(IsoOfficeRenderer):
         p.restore()
         p.restore()
 
+    def _sprite(self, p, key, rect, fn, x, y):
+        hit = self._sprites.get(key)
+        if hit is None or not isinstance(p, Canvas):
+            super()._sprite(p, key, rect, fn, x, y)
+        else:
+            p.put(hit[0], x + hit[1], y + hit[2])
+
     def _draw_scene(self, p, solid, clear, lights):
+        if isinstance(p, Canvas):                       # на экран: кадр остаётся в видеокарте
+            if not p.scene(self.dev, self._view_proj(p.k / p.dpr, p.dx / p.dpr, p.dy / p.dpr, *p.size), self.eye,
+                           self._sun, SUN, solid, clear, lights):
+                self.lost = True
+            return
         dev, tr = p.device(), p.worldTransform()
         vw, vh, dpr = dev.width(), dev.height(), dev.devicePixelRatioF()
         if isinstance(dev, QImage):                     # у картинки размер в пикселях, у окна — в точках
             vw, vh = vw / dpr, vh / dpr
-        s = dpr * min(1.0, math.sqrt(G.MAX_PIXELS / max(1.0, vw * vh * dpr * dpr)))
-        img = self.dev.render(max(1, round(vw * s)), max(1, round(vh * s)),
+        img = self.dev.render(max(1, round(vw * dpr)), max(1, round(vh * dpr)),
                               self._view_proj(tr.m11(), tr.dx(), tr.dy(), vw, vh), self.eye,
                               self._sun, SUN, solid, clear, lights)
         if img is None:
@@ -286,7 +307,7 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _scene(self, world, frac, t, tick, hover):
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
         shape, still = self._shape, self._keep(("still", ti), lambda: self._still(ti))
-        solid, clear, lights = list(still), [], []
+        solid, clear, lights = [], [], []
         for x, y in C.DESK_SLOTS[len(world.desks):]:
             clear.append(self._keep(("slot", ti, x, y), lambda: Draw(
                 shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0)))
@@ -305,6 +326,7 @@ class Office3DRenderer(IsoOfficeRenderer):
             heads[b.id] = self._add_bot(solid, clear, lights, b, frac, t, cells)
         for i in self._facing.keys() - heads.keys():
             del self._facing[i]
+        solid += still                                  # остров последним: закрытое предметами не раскрашивается зря
         if hover:
             clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
             clear.append(Draw(shape("border"), place(*hover), _tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
@@ -544,28 +566,55 @@ class Office3DRenderer(IsoOfficeRenderer):
         tired = b.energy <= 0
         e = max(0.0, min(1.0, b.energy / world.max_energy)) if world.max_energy else 0
         col = T.GOOD if e > 0.5 else (O.LIGHT_DRINK if e > 0.2 else T.BAD)
-        bar = QRectF(x - 12, y - 6, 24, 3.4)
-        p.setPen(Qt.NoPen)
-        p.setBrush(shade(0.6))
-        p.drawRoundedRect(bar.adjusted(-1, -1, 1, 1), 2.7, 2.7)
-        if e > 0:
-            p.setBrush(qc(col))
-            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(3.4, bar.width() * e), bar.height()), 1.7, 1.7)
+        n = math.ceil(24 * self._rs)            # длина полоски меняется по пикселю: картинок немного
+        self._sprite(p, ("energy", round(e * n) if e > 0 else -1, col), (-14, -8, 28, 8),
+                     lambda q: self._energy(q, e, col), x, y)
         if tired:
             for i, s in enumerate(("z", "Z")):
                 ph = (t * 0.5 + i * 0.5) % 1
-                p.setFont(font(9 + i * 3, QFont.Bold))
-                p.setPen(qc("#dfe8ff", math.sin(ph * math.pi)))
-                p.drawText(QRectF(x - 24 - ph * 5, y - 12 - ph * 14, 14, 14), Qt.AlignCenter, s)
+                p.setOpacity(math.sin(ph * math.pi))
+                self._sprite(p, ("zz", s), (0, 0, 14, 14), lambda q: self._zz(q, s, 9 + i * 3),
+                             x - 24 - ph * 5, y - 12 - ph * 14)
+            p.setOpacity(1)
         if b.error:
-            p.setPen(pen("#ffffff", 1.2))
-            p.setBrush(qc(T.BAD))
-            p.drawEllipse(QPointF(x + 20, y - 4), 6, 6)
-            p.setFont(font(9, QFont.Black))
-            p.drawText(QRectF(x + 14, y - 10.5, 12, 12), Qt.AlignCenter, "!")
+            self._sprite(p, ("oops",), (12, -12, 16, 16), self._oops, x, y)
         elif b.task is not None and b.task.done:
-            p.setPen(pen("#ffffff", 1.2))
-            p.setBrush(qc(T.GOOD))
-            p.drawEllipse(QPointF(x + 19, y - 4), 4.6, 4.6)
-            p.setBrush(Qt.NoBrush)
-            p.drawPolyline(poly(x + 17, y - 3.8, x + 18.6, y - 2.2, x + 21.2, y - 5.4))
+            self._sprite(p, ("done",), (12, -11, 14, 14), self._done, x, y)
+
+    @staticmethod
+    def _energy(q, e, col):
+        bar = QRectF(-12, -6, 24, 3.4)
+        q.setPen(Qt.NoPen)
+        q.setBrush(shade(0.6))
+        q.drawRoundedRect(bar.adjusted(-1, -1, 1, 1), 2.7, 2.7)
+        if e > 0:
+            q.setBrush(qc(col))
+            q.drawRoundedRect(QRectF(bar.left(), bar.top(), max(3.4, bar.width() * e), bar.height()), 1.7, 1.7)
+
+    @staticmethod
+    def _zz(q, s, px):
+        q.setFont(font(px, QFont.Bold))
+        q.setPen(qc("#dfe8ff"))
+        q.drawText(QRectF(0, 0, 14, 14), Qt.AlignCenter, s)
+
+    @staticmethod
+    def _oops(q):
+        q.setPen(pen("#ffffff", 1.2))
+        q.setBrush(qc(T.BAD))
+        q.drawEllipse(QPointF(20, -4), 6, 6)
+        q.setFont(font(9, QFont.Black))
+        q.drawText(QRectF(14, -10.5, 12, 12), Qt.AlignCenter, "!")
+
+    @staticmethod
+    def _done(q):
+        q.setPen(pen("#ffffff", 1.2))
+        q.setBrush(qc(T.GOOD))
+        q.drawEllipse(QPointF(19, -4), 4.6, 4.6)
+        q.setBrush(Qt.NoBrush)
+        q.drawPolyline(poly(17, -3.8, 18.6, -2.2, 21.2, -5.4))
+
+    def _coin(self, p, x, y, spin):
+        """Летящая монета: восемь готовых поворотов."""
+        i = round(abs(math.cos(spin * 0.35)) * 8)
+        self._sprite(p, ("coin", i), (-6, -6, 12, 12),
+                     lambda q: IsoOfficeRenderer._coin(self, q, 0, 0, math.acos(i / 8) / 0.35), x, y)

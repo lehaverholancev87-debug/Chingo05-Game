@@ -50,6 +50,54 @@ for q in (2, 1, 0):
     kept = img.copy()
     assert img == kept, "новый кадр испортил прошлый"
     assert dev.gl.glGetError() == 0
+# материалы: у каждого свой узор, но средний цвет остаётся похожим на заданный
+dev.quality = 2
+close = QMatrix4x4()
+close.ortho(-1.6, 1.6, -1.2, 1.2, -10, 10)
+for kind in range(1, 11):
+    slab = dev.mesh(("mat", kind), lambda: G.Mesh().box(-3, -2, 0, 3, 2, 1, "#b0a090", 0.05, glow=-float(kind)))
+    img = dev.render(160, 120, close, (0, 0, 9), sun, (0, 0, 1), [G.Draw(slab, gloss=0)])
+    px = [img.pixelColor(x, y) for x in range(30, 130, 5) for y in range(30, 90, 5)]
+    assert all(c.alpha() == 255 for c in px), kind
+    mean = sum(c.green() for c in px) / len(px)
+    assert 110 < mean < 225, (kind, mean)
+    assert len({c.rgb() for c in px}) > 8, (kind, "узора нет")
+    assert dev.gl.glGetError() == 0
+# тень: у самого предмета край резкий, от высокого предмета — мягкий
+ground = dev.mesh("ground", lambda: G.Mesh().box(-4, -3, -1, 4, 3, 0, "#ffffff", 0))
+side = G.QMatrix4x4()
+side.lookAt(G.QVector3D(-6, 0, 6), G.QVector3D(0, 0, 0), G.QVector3D(0, 1, 0))
+low_sun = G.QMatrix4x4()
+low_sun.ortho(-6, 6, -6, 6, 0.1, 20)
+low_sun = low_sun * side
+
+
+def edge_width(z):
+    roof = G.Draw(box, G.place(-z, 0, z, scale=(1, 1, 0.05)))
+    img = dev.render(1600, 1200, view, (0, 0, 9), low_sun, (-0.7071, 0, 0.7071), [G.Draw(ground, gloss=0), roof])
+    row = [img.pixelColor(x, 600).green() for x in range(1000, 1090)]       # край тени около x = 1
+    lo, hi = min(row), max(row)
+    return sum(lo + (hi - lo) * 0.1 < v < hi - (hi - lo) * 0.1 for v in row)
+
+
+near, far = edge_width(0.1), edge_width(1.4)
+assert 0 < near * 2 < far, (near, far)
+# кадр внутри крупнее экрана, а наружу выходит нужного размера; мельче экрана не бывает никогда
+dev.quality = 2
+for scale, limit, inner in ((1.0, 10**9, 100), (1.5, 10**9, 150), (2.0, 10**9, 200), (1.5, 50, 100)):
+    G.RENDER_SCALE, G.MAX_PIXELS = (1.0, 1.0, scale), limit
+    img = frame(100, 80)
+    assert list(dev.own.targets.values())[-1].size[0] == inner
+    assert img.pixelColor(25, 40).red() > 150 > img.pixelColor(25, 40).blue(), scale
+    assert img.pixelColor(1, 78).alpha() == 0
+# модель больше общего буфера получает свой
+dev.POOL = 100
+dev.pools[0][1] = dev.pools[0][2]           # общий буфер заполнен
+big = dev.mesh("big", lambda: G.Mesh().box(-1, -1, 0, 1, 1, 1, "#ffff00", 0.05))
+assert big[0] == len(dev.pools) - 1 > 0
+img = dev.render(100, 80, view, (0, 0, 9), sun, (0, 0, 1), [G.Draw(big)])
+assert img.pixelColor(50, 40).green() > 150
+assert dev.gl.glGetError() == 0
 dev.quality, dev.adaptive, G.SLOW_FRAME = 2, True, 0.0
 for i in range(G.SLOW_COUNT * 3 + 10):
     frame(64, 48)

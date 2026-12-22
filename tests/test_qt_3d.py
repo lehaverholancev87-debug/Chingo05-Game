@@ -16,12 +16,13 @@ from tests.test_qt_office import QApplication, busy_world
 
 if QApplication is not None:
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector4D
+    from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector3D, QVector4D
 
     from office_game.qt import gl3d as G
     from office_game.qt import models_3d as M
     from office_game.qt import office_3d as R
     from office_game.qt import officeview as V
+    from office_game.qt.office import bot_color
 
 RENDER = """
 import sys
@@ -220,6 +221,25 @@ class Office3DTest(unittest.TestCase):
                     self.assertLess(z, 0.02, (ti, x, y))
                 elif x > 0 and y > C.GRID_H or x > C.GRID_W and y > 0:
                     self.assertLess(z, 0.5, (ti, x, y))
+
+    def test_patterns_only_on_still_models(self):
+        """Узор материала привязан к месту на карте: на движущейся модели он бы «плыл»."""
+        kinds = {round(v) for ti in range(len(C.RANKS)) for v in M.island(ti).data[9::10] if v < 0}
+        self.assertEqual(kinds, set(range(-10, 0)))
+        color = bot_color(C.BOT_COLORS[0])
+        for key in (("torso", color, 1, True), ("head", color), ("arms", color), ("foot", color), ("eyes", "open"),
+                    ("folder", "doc"), ("shape", "coin"), ("shape", "cup")):
+            self.assertGreaterEqual(min(R._model(key).data[9::10]), 0.0, key)
+
+    def test_shadow_map_holds_the_whole_scene(self):
+        """Карта теней облегает остров, но ничего не обрезает."""
+        sun = R.Office3DRenderer._sun_proj()
+        for ti in range(len(C.RANKS)):
+            d = M.island(ti).data
+            for x, y, z in list(zip(d[0::10], d[1::10], d[2::10]))[::11]:
+                if z > -0.5:
+                    p = sun.map(QVector3D(x, y, z))
+                    self.assertLess(max(abs(p.x()), abs(p.y()), abs(p.z())), 1.0, (ti, x, y, z))
 
     def test_room_covers_the_whole_island(self):
         for ti in (0, len(C.RANKS) - 1):

@@ -1,8 +1,10 @@
 import threading
 import time
 import unittest
+from unittest import mock
 
 from office_game import config as C
+from office_game import scripting as S
 from office_game.docs import DEFAULT_CODE
 from office_game.engine import Task
 from office_game.scripting import ScriptRunner
@@ -236,6 +238,18 @@ class SharingTest(RunnerCase):
         self.assertLess(busy, free / 2)
         self.assertGreater(busy, 0)                 # но совсем программа не замирает
         self.assertTrue(wait_for(lambda: self.rate(0.1) > busy * 2))
+
+    def test_bots_fall_silent_before_the_ui_wakes(self):
+        """Интерфейс сказал, когда проснётся: к этому времени интерпретатор свободен. Не проснулся — считаем."""
+        self.hire(3)
+        self.runner.start(self.LOOP)
+        self.assertTrue(wait_for(lambda: self.counted() > 1000))
+        free = self.rate()
+        with mock.patch.object(S, "SOON_S", 0.4):
+            self.runner.ui_end(time.perf_counter())
+            time.sleep(0.05)
+            self.assertLess(self.rate(0.1), free / 5)
+        self.assertTrue(wait_for(lambda: self.rate(0.1) > free / 3))
 
     def test_every_bot_gets_its_turn(self):
         self.hire(7)

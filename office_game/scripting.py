@@ -23,7 +23,8 @@ SLICE_S = 0.001             # столько бот считает подряд,
 REST_S = 0.002              # отдых: пустой цикл не съедает процессор
 CLOCK_LINES = 16            # раз в столько строк бот смотрит на часы
 UI_WAIT_S = 0.03            # дольше этого бот не ждёт, пока интерфейс занят кадром
-TURN_WAIT_S = 0.01          # столько бот ждёт очереди считать; дольше — считает без очереди
+TURN_WAIT_S = 0.05          # столько бот ждёт очереди считать; дольше — считает без очереди
+SOON_S = 0.005              # столько ждём интерфейс, который обещал проснуться; не проснулся — считаем дальше
 GRACE_S = 0.002             # столько считает, если не дождался: программа не стоит и при медленных кадрах
 
 DIRECTIONS = {
@@ -253,7 +254,8 @@ def _make_tracer(ctx):
         if count >= CLOCK_LINES or runner.ui_busy:
             count = 0
             now = clock()
-            if now >= ctx.until or (runner.ui_busy and now >= ctx.grace):
+            if now >= ctx.until or (runner.ui_busy and now >= ctx.grace) \
+                    or 0 <= now - runner._ui_at < SOON_S:
                 runner._rest(ctx)
         return local
 
@@ -282,6 +284,7 @@ class ScriptRunner:
         self._compile_lock = threading.Lock()
         self.ui_busy = False           # см. ui_begin
         self._ui_free = threading.Event()
+        self._ui_at = 0.0              # когда интерфейс собирался проснуться
         self._turn = threading.Lock()  # чья очередь считать, см. _rest
         # --- пошаговое выполнение (см. office_game/debugger.py) ---
         self._lines = {}               # id бота -> самый глубокий кадр кода игрока
@@ -298,8 +301,10 @@ class ScriptRunner:
         self._ui_free.clear()
         self.ui_busy = True
 
-    def ui_end(self):
-        """Интерфейсу нечего делать: очередь ботов."""
+    def ui_end(self, wake_at=0.0):
+        """Интерфейсу нечего делать: очередь ботов. wake_at (по perf_counter) — когда он проснётся сам:
+        к этому времени боты замолчат, иначе он ждал бы, пока кто-нибудь из них отдаст интерпретатор."""
+        self._ui_at = wake_at
         self.ui_busy = False
         self._ui_free.set()
 
@@ -315,6 +320,8 @@ class ScriptRunner:
         now = time.perf_counter
         if not self.ui_busy:
             time.sleep(REST_S)
+        if 0 <= now() - self._ui_at < SOON_S:
+            time.sleep(0.001)
         if self.ui_busy and not self._ui_free.wait(UI_WAIT_S):
             ctx.grace = now() + GRACE_S
         ctx.has_turn = self._turn.acquire(timeout=TURN_WAIT_S)

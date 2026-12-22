@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 from . import icons
 from . import style as S
 from . import theme as T
-from .widgets import Button
+from .widgets import Button, label
 
 BAR_H = 44
 
@@ -81,6 +81,15 @@ class CodeBar(QWidget):
         self.btn_new.clicked.connect(lambda: on_new())
         lay.addWidget(self.btn_new)
         lay.addStretch(1)
+        self.lbl_fps = label("", tone="faint", size=8.5)        # счётчик кадров, включается в настройках
+        self.lbl_fps.hide()
+        lay.addWidget(self.lbl_fps)
+
+    def show_fps(self, fps):
+        """Сколько кадров в секунду; None — счётчик выключен."""
+        self.lbl_fps.setVisible(fps is not None)
+        if fps is not None:
+            self.lbl_fps.setText(f"{fps:.0f} FPS")
 
     def refresh(self, items):
         """items: [(имя, бот, на экране, активно, работает)]."""

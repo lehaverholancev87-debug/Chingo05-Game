@@ -12,7 +12,8 @@ SPEC = {
     "fullscreen": (False, (False, True)),
     "ui_scale": (100, (90, 100, 110, 125)),
     "editor_font": (11, range(10, 19)),
-    "fps": (60, (30, 60)),
+    "fps": (0, (0, 30, 60, 120)),       # 0 — без ограничения
+    "show_fps": (False, (False, True)),
     "autosave": (20, (10, 20, 60)),
     "animations": (True, (False, True)),
 }
