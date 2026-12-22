@@ -41,6 +41,23 @@ python main.py
 
 Если 3D тормозит, запустите плоский офис: `python main.py --2d`
 
+<details>
+<summary><b>Не запускается?</b></summary>
+
+<br>
+
+Игра сама напишет причину и что сделать. Чаще всего помогает одно из этого:
+
+- Проверьте версию: `python --version`, нужна 3.10 или новее.
+- Поставьте библиотеки: `python -m pip install -r requirements.txt`
+- Окно пустое или сразу закрывается: `python main.py --2d`, на Windows `run.bat --2d`
+- Удалите папку `.venv` и запустите ещё раз.
+- Ubuntu и Debian: `sudo apt install libgl1 libegl1 libxcb-cursor0`
+
+Не помогло? Подробности лежат в файле `error.log` рядом с игрой.
+
+</details>
+
 > [!WARNING]
 > Код в игре имеет полный доступ к компьютеру. Не запускайте чужие программы и сохранения, не прочитав их.
 
