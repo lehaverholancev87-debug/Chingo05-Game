@@ -2,6 +2,7 @@
 
 Рисует видеокарта (OpenGL 3.3) в невидимый буфер, готовый кадр возвращается как QImage,
 и поверх него обычный QPainter рисует подписи. Кроме PySide6 ничего не нужно.
+В игре кадр в память не копируется: его текстуру показывает glview.py.
 
 Кадр: карта теней -> уменьшенный буфер мест и нормалей -> затенение углов (SSAO) -> сама сцена
 со сглаживанием -> ореолы светящихся предметов. Одинаковые модели рисуются одним вызовом.
@@ -9,10 +10,12 @@
 Оси: x — вправо по карте офиса, y — вниз по карте, z — вверх; единица — клетка.
 """
 
+import atexit
 import functools
 import math
 import sys
 import statistics
+import struct
 import threading
 import time
 from array import array
@@ -21,21 +24,27 @@ from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QSize
 from PySide6.QtGui import (QColor, QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QVector2D,
                            QVector3D, QVector4D)
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
-                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject)
+                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLTimerQuery,
+                              QOpenGLVertexArrayObject)
 
 MAX_LIGHTS = 8
-MAX_PIXELS = 2560 * 1440            # больше не считаем: кадр растянется, зато не будет тормозить
+MAX_PIXELS = 3840 * 2160            # больше точек не считаем: на огромном экране обойдёмся без запаса
 
 # Качество: 2 — всё, 1 — дешёвые тени и затенение углов, 0 — без затенения углов и ореолов.
 QUALITY = 2
-SLOW_FRAME = 0.024                  # кадр дольше (секунды) — качество само снижается
+SLOW_FRAME = 0.016                  # кадр дольше (секунды) — качество само снижается
 SLOW_COUNT = 40                     # по стольким кадрам судим
-SHADOW_SIZE = (1024, 1536, 2048)
-SHADOW_TAPS = (1, 2, 3)             # радиус размытия тени в выборках
-SHADOW_SOFT = 0.0055                # ширина полутени в долях карты теней
-AO_SAMPLES = (0, 8, 14)
-SAMPLES = (4, 4, 8)                 # сглаживание краёв
+SHADOW_SIZE = (1024, 2048, 3072)
+SHADOW_TAPS, SHADOW_FEW = 12, 6     # выборок на размытие тени: при лучшем качестве и при остальных
+SHADOW_FIND = 7                     # выборок на поиск того, кто отбрасывает тень (только при лучшем качестве)
+SHADOW_SOFT = (0.010, 0.055)        # полутень у самого предмета и самая широкая, в клетках
+SHADOW_GROW = 0.040                 # насколько тень мягче с каждой клеткой до предмета
+AO_SAMPLES = (0, 6, 9)
+SAMPLES = (4, 4, 4)                 # сглаживание краёв; при лучшем качестве его добавляет RENDER_SCALE
+SHARP = 0.75                        # резкость при переносе на экран: 0.5 — нейтрально, 1 — уже видна кайма
+RENDER_SCALE = (1.0, 1.0, 1.5)      # во столько раз кадр внутри больше экрана: мелкое выходит чётче
 
+GL_TRIANGLE_STRIP = 0x0005
 GL_TRIANGLES, GL_FLOAT, GL_UNSIGNED_BYTE, GL_BGRA = 0x0004, 0x1406, 0x1401, 0x80E1
 GL_COLOR, GL_DEPTH = 0x4000, 0x0100
 GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_MULTISAMPLE = 0x0B71, 0x0BE2, 0x0B44, 0x809D
@@ -44,7 +53,8 @@ GL_TEXTURE_2D, GL_TEXTURE_BUFFER, GL_TEXTURE0 = 0x0DE1, 0x8C2A, 0x84C0
 GL_MIN_FILTER, GL_MAG_FILTER, GL_LINEAR = 0x2801, 0x2800, 0x2601
 GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_COLOR0 = 0x8D40, 0x8D00, 0x8CE0
 GL_RGBA8, GL_R8, GL_RGBA16F, GL_RGBA32F, GL_RENDERER = 0x8058, 0x8229, 0x881A, 0x8814, 0x1F01
-T_TEX, T_SHADOW, T_INST, T_AO, T_GEOM = range(5)         # номера текстурных входов
+GL_R32F = 0x822E
+T_TEX, T_SHADOW, T_INST, T_AO, T_GEOM, T_BLOCK = range(6)         # номера текстурных входов
 SOFTWARE = ("llvmpipe", "softpipe", "swiftshader", "gdi generic", "basic render", "software")
 
 
@@ -83,7 +93,7 @@ void main() {
     vColor = aColor;
     vTint = extra(4);
     vGloss = extra(5).x;
-    vSun = (uSunProj * vec4(w.xyz + vNormal * 0.02, 1.0)).xyz * 0.5 + 0.5;
+    vSun = (uSunProj * vec4(w.xyz + vNormal * 0.012, 1.0)).xyz * 0.5 + 0.5;
     gl_Position = uViewProj * w;
 }
 """
@@ -107,18 +117,113 @@ vec3 unpack(float w) {
 }
 """
 
-FRAG = "#version 330 core\n" + PACK + """
+
+
+def _spiral(name, n):
+    """Точки круга по спирали: край тени размывается ровно, без ступенек и без шума.
+
+    Число точек вписано в шейдер: цикл известной длины видеокарта разворачивает, это в полтора раза быстрее.
+    """
+    pts = ((math.sqrt((i + 0.5) / n), i * 2.39996) for i in range(n))
+    return f"const int {name}_N = {n};\nconst vec2 {name}[{n}] = vec2[](" + ", ".join(
+        f"vec2({r * math.cos(a):.5f}, {r * math.sin(a):.5f})" for r, a in pts) + ");\n"
+
+
+SPIRALS = _spiral("SOFT", SHADOW_TAPS) + _spiral("FEW", SHADOW_FEW) + _spiral("FIND", SHADOW_FIND)
+
+# Материалы: узор считается по месту на карте, поэтому годится только неподвижным моделям.
+# Мелкое гаснет раньше, чем станет мельче пары точек экрана, — иначе оно рябило бы.
+SURFACE = """
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f *= f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float seen(float freq, float px) { return smoothstep(1.8, 4.0, 1.0 / (freq * px)); }
+void surface(int kind, vec3 pos, vec3 n, float px, inout vec3 base, inout float gloss) {
+    vec3 a = abs(n);
+    vec2 p = a.z > 0.6 ? pos.xy : a.x > a.y ? pos.yz : pos.xz;
+    float k = 1.0, seed = fract(dot(base, vec3(91.7, 37.1, 53.3)));
+    if (kind <= 2) {                                // дерево: волокна вдоль доски
+        vec2 q = kind == 1 ? p : p.yx;
+        q += seed * 40.0;
+        float bend = noise(q * vec2(1.1, 5.0));
+        float ring = abs(fract(q.y * 6.0 + bend * 1.7) * 2.0 - 1.0);
+        k += (smoothstep(0.55, 1.0, ring) * -0.17 + 0.05) * seen(12.0, px);
+        k += (noise(q * vec2(3.0, 46.0)) - 0.5) * 0.22 * seen(46.0, px);
+        k += (noise(q * vec2(0.9, 2.5)) - 0.5) * 0.20;
+        gloss *= 1.3;
+    } else if (kind == 3) {                         // бетон: разводы, крапинки, царапины
+        k += (noise(p * 1.7) - 0.5) * 0.16 + (noise(p * 6.0 + 9.0) - 0.5) * 0.10;
+        k -= smoothstep(0.80, 0.90, noise(p * 17.0)) * 0.08 * seen(17.0, px);
+        k += (noise(p * 55.0) - 0.5) * 0.16 * seen(55.0, px);
+    } else if (kind == 4) {                         // глазурованная плитка: светлая фаска внутри клетки
+        vec2 e = abs(fract(p) - 0.5);
+        float d = max(e.x, e.y);
+        k += 0.10 * smoothstep(0.385, 0.385 + px, d) * (1.0 - smoothstep(0.405, 0.405 + px, d)) * seen(25.0, px);
+        k += (noise(p * 2.3) - 0.5) * 0.08 + 0.05 * (0.5 - d);
+        gloss *= 1.3;
+    } else if (kind == 5) {                         // ковёр: ворс и строчка по краю клетки
+        vec2 e = abs(fract(p) - 0.5);
+        float d = max(e.x, e.y), run = e.x > e.y ? p.y : p.x;
+        k += (noise(p * 24.0) - 0.5) * 0.20 * seen(24.0, px) + (noise(p * 70.0) - 0.5) * 0.22 * seen(70.0, px);
+        k += (noise(p * 2.0) - 0.5) * 0.10;
+        k += 0.22 * step(0.41, d) * step(d, 0.43) * step(0.4, fract(run * 12.0)) * seen(24.0, px);
+        gloss = 0.0;
+    } else if (kind == 6) {                         // трава: пятна, полянки посветлее, травинки
+        float big = noise(p * 0.9 + 4.0), mid = noise(p * 3.1);
+        base = mix(base * vec3(0.62, 0.78, 0.86), base * vec3(1.16, 1.0, 0.86), smoothstep(0.2, 0.8, big * 0.6 + mid * 0.4));
+        k += (noise(p * vec2(34.0, 13.0)) - 0.5) * 0.34 * seen(34.0, px) + (noise(p * 11.0) - 0.5) * 0.18;
+        gloss = 0.0;
+    } else if (kind == 7) {                         // мрамор: прожилки
+        vec2 q = p + seed * 17.0;
+        float v = abs(noise(q * 1.6 + noise(q * 3.7) * 1.4) - 0.5);
+        base *= mix(vec3(0.80, 0.74, 0.70), vec3(1.03), smoothstep(0.0, 0.055, v) * 0.7 + 0.3);
+        k += (noise(q * 5.0) - 0.5) * 0.07;
+        gloss *= 3.2;
+    } else if (kind == 8) {                         // земля и камень: слои и зерно
+        k += (noise(vec2(p.x * 1.2, p.y * 9.0)) - 0.5) * 0.36 + (noise(p * 7.0) - 0.5) * 0.24;
+        k += (noise(p * 30.0) - 0.5) * 0.20 * seen(30.0, px);
+        gloss = 0.0;
+    } else if (kind == 9) {                         // листва: светлые и тёмные пряди
+        float leaf = noise(p * 13.0 + pos.z * 5.0);
+        k += (leaf - 0.5) * 0.50 * seen(13.0, px) + (noise(p * 31.0) - 0.5) * 0.30 * seen(31.0, px);
+        k *= 0.80 + 0.26 * smoothstep(-0.7, 0.9, n.z);
+        gloss *= 0.4;
+    } else if (kind == 10) {                        // техно: панель с тонкими дорожками
+        vec2 c = fract(p) - 0.5, e = abs(c), id = floor(p);
+        float d = max(e.x, e.y), w = max(0.010, px * 0.75);
+        float line = 1.0 - smoothstep(w, w + px, abs(d - 0.40));
+        float side = hash(id + 3.0) > 0.5 ? c.x : c.y, along = hash(id + 3.0) > 0.5 ? c.y : c.x;
+        line = max(line, (1.0 - smoothstep(w, w + px, abs(side - 0.18))) * step(-0.4, along) * step(along, 0.40));
+        base = mix(base, base * vec3(0.42, 0.80, 0.80), line * 0.75);
+        k += (noise(p * 2.0) - 0.5) * 0.06;
+        gloss *= 2.8;
+    }
+    base *= k;
+}
+"""
+
+FRAG = "#version 330 core\n" + SPIRALS + SURFACE + """
 centroid in vec3 vPos, vNormal, vSun;
-centroid in vec4 vColor;         // цвет (или координаты картинки) и собственное свечение
+centroid in vec4 vColor;         // цвет (или координаты картинки) и собственное свечение; меньше нуля — номер материала
 flat in vec4 vTint;
 flat in float vGloss;
-uniform sampler2D uTex, uAO, uGeom;
+uniform sampler2D uTex, uAO, uGeom, uBlock;
 uniform sampler2DShadow uShadow;
 uniform mat3 uSunNormal;
 uniform bool uTextured;
 uniform vec3 uEye, uSunDir, uBounce;
-uniform int uLights, uTaps;
-uniform float uSpread, uAOScale; // шаг выборок тени; размер буфера затенения относительно кадра (0 — его нет)
+uniform int uLights;
+uniform bool uFine;              // лучшее качество: полутень зависит от расстояния до предмета
+uniform vec3 uSunScale;          // долей карты теней на клетку: вбок, вверх и в глубину
+uniform vec3 uSoft;              // полутень: самая узкая, самая широкая и рост с расстоянием
+uniform float uAOScale;          // размер буфера затенения относительно кадра (0 — его нет)
 uniform vec4 uLightPos[8];       // xyz и сила
 uniform vec3 uLightColor[8];
 out vec4 frag;
@@ -127,38 +232,52 @@ float sunlight(vec3 n) {
     if (any(lessThan(vSun, vec3(0.0))) || any(greaterThan(vSun, vec3(1.0)))) return 1.0;
     vec3 sn = uSunNormal * n;                       // наклон поверхности: без него на склонах полосы
     vec2 slope = clamp(-sn.xy / min(sn.z, -1e-4), -3.0, 3.0);
-    float lit = 0.0, sum = 0.0;
-    for (int y = -uTaps; y <= uTaps; y++)
-        for (int x = -uTaps; x <= uTaps; x++) {
-            vec2 o = vec2(x, y);
-            float w = exp(-dot(o, o) / float(uTaps * uTaps + 1));
-            o *= uSpread;
-            lit += w * texture(uShadow, vec3(vSun.xy + o, vSun.z + dot(slope, o) - 0.0006));
-            sum += w;
+    float z = vSun.z - 0.0005, lit = 0.0;
+    if (!uFine) {
+        for (int i = 0; i < FEW_N; i++) {
+            vec2 o = FEW[i] * uSoft.x * 2.5 * uSunScale.xy;
+            lit += texture(uShadow, vec3(vSun.xy + o, z + dot(slope, o)));
         }
-    return lit / sum;
+        return lit / float(FEW_N);
+    }
+    float gap = 0.0, count = 0.0;                   // чем дальше предмет от своей тени, тем она мягче
+    for (int i = 0; i < FIND_N; i++) {
+        vec2 o = FIND[i] * uSoft.y * uSunScale.xy;
+        float d = z + dot(slope, o) - textureLod(uBlock, vSun.xy + o, 0.0).r;
+        gap += max(d, 0.0);
+        count += step(0.0, d);
+    }
+    if (count == 0.0) return 1.0;
+    vec2 wide = clamp(gap / count / uSunScale.z * uSoft.z, uSoft.x, uSoft.y) * uSunScale.xy;
+    for (int i = 0; i < SOFT_N; i++) {
+        vec2 o = SOFT[i] * wide;
+        lit += texture(uShadow, vec3(vSun.xy + o, z + dot(slope, o)));
+    }
+    return lit / float(SOFT_N);
 }
 
 float corners(vec3 n) {          // затенение углов: из уменьшенного буфера берём точки той же поверхности
     if (uAOScale == 0.0) return 1.0;
     vec2 p = gl_FragCoord.xy * uAOScale - 0.5, f = fract(p);
     ivec2 c = ivec2(floor(p)), top = textureSize(uAO, 0) - 1;
-    float ao = 0.0, sum = 0.0;
+    ivec2 q[4] = ivec2[](clamp(c, ivec2(0), top), clamp(c + ivec2(1, 0), ivec2(0), top),
+                         clamp(c + ivec2(0, 1), ivec2(0), top), clamp(c + ivec2(1), ivec2(0), top));
+    vec4 a = vec4(texelFetch(uAO, q[0], 0).r, texelFetch(uAO, q[1], 0).r, texelFetch(uAO, q[2], 0).r,
+                  texelFetch(uAO, q[3], 0).r);
+    vec4 part = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    if (max(max(a.x, a.y), max(a.z, a.w)) - min(min(a.x, a.y), min(a.z, a.w)) < 0.05) return dot(a, part);
+    float ao = 0.0, sum = 0.0;                      // рядом край: чужие точки почти не в счёт
     for (int i = 0; i < 4; i++) {
-        ivec2 o = ivec2(i & 1, i >> 1), q = clamp(c + o, ivec2(0), top);
-        vec4 g = texelFetch(uGeom, q, 0);
-        if (g.w == 0.0) continue;
-        vec2 b = mix(1.0 - f, f, vec2(o));
-        float w = (b.x * b.y + 0.01) * (1e-3 + exp(-60.0 * abs(dot(n, g.xyz - vPos)))
-                                        * pow(max(dot(n, unpack(g.w)), 0.0), 4.0));
-        ao += w * texelFetch(uAO, q, 0).r;
+        vec4 g = texelFetch(uGeom, q[i], 0);
+        float w = step(0.5, g.w) * (part[i] + 0.01) * (1e-3 + exp(-60.0 * abs(dot(n, g.xyz - vPos))));
+        ao += w * a[i];
         sum += w;
     }
     return sum > 0.0 ? ao / sum : 1.0;
 }
 
 vec3 tone(vec3 c) {              // мягкий потолок яркости: белое не выгорает, цвет не бледнеет
-    c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.12), 0.0);
+    c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.10), 0.0);
     float top = max(max(c.r, c.g), max(c.b, 1e-4));
     float t = top < 0.55 ? top : 0.55 + 0.45 * (1.0 - exp((0.55 - top) / 0.45));
     c *= t / top;
@@ -167,31 +286,44 @@ vec3 tone(vec3 c) {              // мягкий потолок яркости: 
 
 void main() {
     vec3 base = vColor.rgb;
-    float alpha = vTint.a;
+    float alpha = vTint.a, gloss = vGloss, px = length(fwidth(vPos)) * 0.7;
+    vec3 n = normalize(vNormal), v = normalize(uEye - vPos), bend = fwidth(n);
     if (uTextured) {
-        vec4 t = texture(uTex, vColor.xy);
+        vec4 t = texture(uTex, vColor.xy, -0.7);    // чуть резче обычного: кадр всё равно сглажен
         base = pow(t.rgb / max(t.a, 1e-3), vec3(2.2));
         alpha *= t.a;
-    }
+    } else if (vColor.a < -0.5) surface(int(0.5 - vColor.a), vPos, n, px, base, gloss);
     base *= vTint.rgb;
-    vec3 n = normalize(vNormal), v = normalize(uEye - vPos);
-    float ao = corners(n), ndl = max(dot(n, uSunDir), 0.0);
+    float ao = corners(n), ndl = max(dot(n, uSunDir), 0.0), ndv = max(dot(n, v), 0.0);
     float sun = ndl > 0.0 ? ndl * sunlight(n) : 0.0;
-    vec3 shade = pow(vec3(ao), 1.0 - 0.45 * base);              // отражённый свет подкрашивает углы
+    float toy = smoothstep(0.5, 0.7, vGloss);                   // глянцевые боты и техника
+    base *= mix(vec3(1.0), 0.40 + 0.25 * base, toy * (1.0 - smoothstep(0.08, 0.45, ndv)));      // тёмный контур
+    vec3 shade = ao * (1.0 + 0.55 * (1.0 - ao) * base);         // отражённый свет подкрашивает углы
     float up = n.z * 0.5 + 0.5, low = smoothstep(-1.0, -0.1, vPos.z);
-    vec3 light = (mix(uBounce, vec3(0.32, 0.39, 0.57), up) * mix(0.55, 1.0, low)) * shade
-               + vec3(1.16, 1.02, 0.80) * sun * mix(0.75, 1.0, ao);
+    vec3 light = (mix(uBounce, vec3(0.23, 0.31, 0.52), up) * mix(1.15, 1.0, low)) * shade
+               + vec3(1.22, 1.04, 0.78) * sun * mix(0.70, 1.0, ao);
+    light += vec3(0.20, 0.30, 0.55) * (1.0 - low) * max(dot(n, vec3(-0.45, 0.80, -0.35)), 0.0);     // холодный свет снизу
     for (int i = 0; i < uLights; i++) {
         vec3 d = uLightPos[i].xyz - vPos;
         float r2 = dot(d, d);
         light += uLightColor[i] * uLightPos[i].w * ao * max(dot(n, d) / sqrt(r2 + 1e-4), 0.0) / (1.0 + 7.0 * r2);
     }
     vec3 col = base * light;
-    float spec = pow(max(dot(n, normalize(uSunDir + v)), 0.0), 60.0) * sun;
-    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * up * ao;
-    col += vGloss * (vec3(0.60, 0.56, 0.48) * spec + vec3(0.16, 0.21, 0.32) * rim);
-    col = mix(tone(col), min(base, 1.0), vColor.a);
-    frag = vec4(pow(col, vec3(1.0 / 2.2)) * alpha, alpha);
+    // блик солнца; на крутых изгибах он шире и слабее, поэтому не мигает
+    float rough = mix(0.62, 0.40, min(gloss, 1.0)), a2 = rough * rough;
+    a2 = min(a2 * a2 + min(dot(bend, bend) * 0.5, 0.2), 1.0);
+    float h = max(dot(n, normalize(uSunDir + v)), 0.0), q = h * h * (a2 - 1.0) + 1.0;
+    float spec = a2 * a2 / (q * q) * mix(0.10, 2.6, min(gloss * gloss * 1.3, 1.0)) * sun;
+    float side = 1.0 - ndv, edge = side * side * side * side;
+    vec3 r = reflect(-v, n);
+    float glass = smoothstep(0.1, 0.9, r.z) * (0.03 + 0.5 * edge) * mix(0.4, 1.0, ao);
+    float rim = side * side * side * 1.2 * max(dot(n, vec3(0.45, -0.62, 0.64)), 0.0) * ao;
+    col += min(gloss, 1.2) * (vec3(1.0, 0.93, 0.80) * spec + vec3(0.42, 0.52, 0.72) * glass)
+         + vec3(0.55, 0.68, 0.95) * rim * (0.15 + 0.75 * toy);
+    vec3 shown = pow(tone(col), vec3(1.0 / 2.2));
+    shown = mix(shown, shown * shown * (3.0 - 2.0 * shown), 0.28);          // контраст
+    shown = mix(shown, pow(min(base, 1.0), vec3(1.0 / 2.2)), max(vColor.a, 0.0));
+    frag = vec4(shown * alpha, alpha);
 }
 """
 
@@ -201,7 +333,8 @@ void main() { gl_Position = uSunProj * model() * vec4(aPos, 1.0); }
 """
 
 SHADOW_FRAG = """#version 330 core
-void main() {}
+out float depth;                 // та же глубина картинкой: из карты с проверкой её не прочесть
+void main() { depth = gl_FragCoord.z; }
 """
 
 GEOM_FRAG = "#version 330 core\n" + PACK + """
@@ -220,7 +353,7 @@ void main() {
         c = pow(t.rgb / t.a, vec3(2.2));
     }
     geom = vec4(vPos, pack(normalize(vNormal)));
-    glow = vec4(c * vTint.rgb * vColor.a * vColor.a, 1.0);
+    glow = vec4(c * vTint.rgb * max(vColor.a, 0.0) * vColor.a, 1.0);
 }
 """
 
@@ -234,7 +367,7 @@ uniform vec4 uDepth;             // строка матрицы: расстоя�
 uniform float uScale;            // точек буфера на единицу длины на расстоянии 1
 uniform int uCount;
 out vec4 frag;
-const float R = 0.55;
+const float R = 0.42;
 void main() {
     ivec2 c = ivec2(gl_FragCoord.xy), top = textureSize(uGeom, 0) - 1;
     vec4 g = texelFetch(uGeom, c, 0);
@@ -255,7 +388,7 @@ void main() {
         float r2 = dot(d, d), fade = max(0.0, 1.0 - r2 / (R * R));
         occ += fade * max(dot(d, n) - 0.006, 0.0) / sqrt(r2 + 1e-4);
     }
-    frag = vec4(pow(max(0.0, 1.0 - 1.5 * occ / float(uCount)), 1.5));
+    frag = vec4(pow(max(0.0, 1.0 - 1.7 * occ / float(uCount)), 1.6));
 }
 """
 
@@ -270,11 +403,11 @@ void main() {
     if (g.w == 0.0) return;
     vec3 n = unpack(g.w);
     float ao = 0.0, sum = 0.0;
-    for (int i = -4; i <= 4; i++) {
+    for (int i = -3; i <= 3; i++) {
         ivec2 q = clamp(c + i * ivec2(uStep), ivec2(0), top);
         vec4 s = texelFetch(uGeom, q, 0);
         if (s.w == 0.0) continue;
-        float w = exp(-0.10 * float(i * i) - 40.0 * abs(dot(n, s.xyz - g.xyz))) * max(dot(n, unpack(s.w)), 0.0);
+        float w = exp(-0.12 * float(i * i) - 60.0 * abs(dot(n, s.xyz - g.xyz))) * max(dot(n, unpack(s.w)), 0.0);
         ao += w * texelFetch(uAO, q, 0).r;
         sum += w;
     }
@@ -290,6 +423,11 @@ uniform float uGain;
 out vec4 frag;
 void main() {
     vec2 p = gl_FragCoord.xy * uPixel;
+    if (uGain < 0.5) {               // последний шаг — на весь кадр: картинка уже размыта, хватает одной выборки
+        vec3 last = texture(uTex, p).rgb * uGain;
+        frag = vec4(last, max(last.r, max(last.g, last.b)));
+        return;
+    }
     vec3 c = texture(uTex, p).rgb * 4.0;
     for (int i = 0; i < 4; i++) {
         vec2 o = vec2((i & 1) * 2 - 1, (i >> 1) * 2 - 1) * uPixel;
@@ -298,6 +436,48 @@ void main() {
     }
     c *= uGain / 16.0;
     frag = vec4(c, max(c.r, max(c.g, c.b)));
+}
+"""
+
+# Большой кадр в точки экрана. Обычное усреднение мылит, поэтому веса кубические: у соседей за краем
+# они отрицательные, и это возвращает резкость. Ограничение по ближним точкам убирает светлую кайму.
+SHRINK_FRAG = """#version 330 core
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform float uRatio;            // точек кадра на точку экрана; 1 — просто копия
+uniform float uSharp;
+out vec4 frag;
+float weight(float x) {
+    x = abs(x);
+    return x < 1.0 ? ((2.0 - uSharp) * x - 3.0 + uSharp) * x * x + 1.0
+         : x < 2.0 ? -uSharp * (((x - 5.0) * x + 8.0) * x - 4.0) : 0.0;
+}
+void main() {
+    ivec2 size = textureSize(uTex, 0), top = size - 1;
+    vec2 at = vUV * vec2(size);
+    if (uRatio == 1.0) { frag = texelFetch(uTex, min(ivec2(at), top), 0); return; }
+    ivec2 from = ivec2(ceil(at - 0.5 - 2.0 * uRatio)), to = ivec2(floor(at - 0.5 + 2.0 * uRatio));
+    vec4 sum = vec4(0.0), lo = vec4(1.0), hi = vec4(0.0);
+    float all = 0.0;
+    for (int y = from.y; y <= to.y; y++) {
+        float dy = (float(y) + 0.5 - at.y) / uRatio, wy = weight(dy);
+        for (int x = from.x; x <= to.x; x++) {
+            float dx = (float(x) + 0.5 - at.x) / uRatio, w = wy * weight(dx);
+            vec4 c = texelFetch(uTex, clamp(ivec2(x, y), ivec2(0), top), 0);
+            sum += w * c;
+            all += w;
+            if (abs(dx) < 1.0 && abs(dy) < 1.0) { lo = min(lo, c); hi = max(hi, c); }
+        }
+    }
+    frag = clamp(sum / all, lo, hi);
+}
+"""
+
+SHRINK = """#version 330 core
+out vec2 vUV;
+void main() {
+    vUV = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0;
+    gl_Position = vec4(vUV * 2.0 - 1.0, 0.0, 1.0);
 }
 """
 
@@ -446,13 +626,24 @@ def place(x=0.0, y=0.0, z=0.0, turn=0.0, scale=None, roll=0.0, pitch=0.0):
 WHITE = QVector4D(1, 1, 1, 1)
 
 
+_row = struct.Struct("24f").pack
+
+
 class Draw:
-    """Одна модель в кадре."""
-    __slots__ = ("mesh", "model", "tint", "tex", "shadow", "gloss")
+    """Одна модель в кадре. Готовый Draw не меняют: его строка для видеокарты собирается один раз."""
+    __slots__ = ("mesh", "model", "tint", "tex", "shadow", "gloss", "_raw")
 
     def __init__(self, mesh, model=None, tint=WHITE, tex=None, shadow=True, gloss=0.25):
         self.mesh, self.model = mesh, model if model is not None else QMatrix4x4()
         self.tint, self.tex, self.shadow, self.gloss = tint, tex, shadow, gloss
+        self._raw = None
+
+    def raw(self):
+        """Матрица, цвет и блеск байтами."""
+        hit = self._raw
+        if hit is None:
+            hit = self._raw = _row(*self.model.data(), *self.tint.toTuple(), self.gloss, 0.0, 0.0, 0.0)
+        return hit
 
 
 # ------------------------------------------------------------------ видеокарта
@@ -474,6 +665,10 @@ class Program:
         if self.last.get(name) == value:
             return None
         self.last[name] = value
+        return self.at(name)
+
+    def at(self, name):
+        """Номер параметра, чтобы менять его напрямую много раз за кадр."""
         if name not in self.loc:
             self.loc[name] = self.pr.uniformLocation(name)
         return self.loc[name]
@@ -496,17 +691,19 @@ class Program:
 
 
 class Target:
-    """Буферы кадра одного размера и качества."""
+    """Буферы кадра одного размера и качества. w×h — кадр на экране, size — внутренний размер."""
 
-    def __init__(self, gl, w, h, quality):
+    def __init__(self, gl, w, h, quality, scale=1.0):
         fbo = self._fbo
-        self.key, self.size = (w, h, quality), (w, h)
+        self.key, self.out = (w, h, quality, scale), (w, h)
+        self.size = w, h = round(w * scale), round(h * scale)
         self.ms = fbo(w, h, GL_RGBA8, SAMPLES[quality], True)
         self.flat = fbo(w, h, GL_RGBA8)
-        self.image = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        self.small = self.image = None          # нужны, только если кадр читают в память
         self.geom, self.ao, self.bloom = None, (), []
         if not (self.ms.isValid() and self.flat.isValid()):
             raise GLError("видеокарте не хватило памяти на кадр")
+        smooth = []
         if quality:
             hw, hh = (w + 1) // 2, (h + 1) // 2
             self.geom = fbo(hw, hh, GL_RGBA32F, depth=True)
@@ -514,17 +711,38 @@ class Target:
             self.ao = fbo(hw, hh, GL_R8), fbo(hw, hh, GL_R8)
             for i in (2, 3, 4):
                 self.bloom.append(fbo(max(1, w >> i), max(1, h >> i), GL_RGBA16F))
-            for t in (self.geom.textures()[1], *(b.texture() for b in self.bloom)):
-                gl.glBindTexture(GL_TEXTURE_2D, t)
-                gl.glTexParameteri(GL_TEXTURE_2D, GL_MIN_FILTER, GL_LINEAR)
-                gl.glTexParameteri(GL_TEXTURE_2D, GL_MAG_FILTER, GL_LINEAR)
+            smooth += [self.geom.textures()[1], *(b.texture() for b in self.bloom)]
+        for t in smooth:
+            gl.glBindTexture(GL_TEXTURE_2D, t)
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_MIN_FILTER, GL_LINEAR)
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_MAG_FILTER, GL_LINEAR)
         self.ok = all(f.isValid() for f in (self.geom, *self.ao, *self.bloom) if f)
 
-    def read(self, gl):
+    def shrink(self, pr):
+        """Настроить SHRINK_FRAG на перенос flat в точки экрана."""
+        pr.bind()
+        pr.float("uRatio", self.size[0] / self.out[0])
+        pr.float("uSharp", SHARP)
+
+    def read(self, dev):
         """Готовый кадр. Память картинки одна на все кадры: это вдвое быстрее, чем toImage()."""
-        self.flat.bind()
-        gl.glReadPixels(0, 0, *self.size, GL_BGRA, GL_UNSIGNED_BYTE, self.image.bits())
-        self.flat.release()
+        gl, src = dev.gl, self.flat
+        if self.image is None:
+            self.image = QImage(*self.out, QImage.Format_ARGB32_Premultiplied)
+            if self.size != self.out:
+                self.small = self._fbo(*self.out, GL_RGBA8)
+        if self.small is not None:
+            gl.glDisable(GL_DEPTH_TEST)
+            gl.glDisable(GL_BLEND)
+            dev.empty.bind()
+            self.shrink(dev.shrink)
+            gl.glBindTexture(GL_TEXTURE_2D, src.texture())
+            dev._screen(self.small)
+            dev.empty.release()
+            src = self.small
+        src.bind()
+        gl.glReadPixels(0, 0, *self.out, GL_BGRA, GL_UNSIGNED_BYTE, self.image.bits())
+        src.release()
         return QImage(self.image)               # если прошлый кадр ещё нужен, bits() сам сделает копию
 
     @staticmethod
@@ -538,6 +756,51 @@ class Target:
 
 
 FLIP = QMatrix4x4(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)      # рисуем вверх ногами: так читает QImage
+
+
+class Home:
+    """То, чем контексты OpenGL не делятся: буферы кадра и описания вершин. Свой набор есть у невидимого
+    контекста и у слоя, который показывает офис на экране; модели, картинки и шейдеры у них общие."""
+
+    def __init__(self, ctx):
+        self.gl, self.gx = ctx.functions(), ctx.extraFunctions()
+        self.empty = QOpenGLVertexArrayObject()
+        self.empty.create()
+        self.vaos = {}                          # номер буфера вершин -> его описание
+        self.targets = {}
+        self.shadow, self.shadow_of = None, None        # буфер тени и карта, к которой он привязан
+        self.clock = GpuClock()
+
+    def free(self):
+        """Вызывать, пока контекст включён."""
+        self.targets.clear()
+        self.shadow = self.clock.query = None
+        for v in (self.empty, *self.vaos.values()):
+            v.destroy()
+        self.vaos.clear()
+
+
+class GpuClock:
+    """Сколько секунд видеокарта рисует кадр. Ответа не ждём: он приходит через кадр-другой."""
+
+    def __init__(self):
+        self.spent = 0.0
+        self.waiting = self.open = False
+        self.query = QOpenGLTimerQuery()
+        self.works = self.query.create()
+
+    def begin(self):
+        if self.waiting and self.query.isResultAvailable():
+            self.spent = self.query.waitForResult() / 1e9
+            self.waiting = False
+        if self.works and not self.waiting:
+            self.query.begin()
+            self.open = True
+
+    def end(self):
+        if self.open:
+            self.query.end()
+            self.open, self.waiting = False, True
 
 
 class Workshop:
@@ -625,12 +888,16 @@ class Device:
     quality можно менять в любой момент; при adaptive оно само снижается, если кадры медленные.
     """
 
+    POOL = 32 << 20                     # размер общего буфера вершин, байт
+
     def __init__(self):
         fmt = QSurfaceFormat()
         fmt.setVersion(3, 3)
         fmt.setProfile(QSurfaceFormat.CoreProfile)
         self.ctx = QOpenGLContext()
         self.ctx.setFormat(fmt)
+        if QOpenGLContext.globalShareContext() is not None:
+            self.ctx.setShareContext(QOpenGLContext.globalShareContext())       # см. glview.py
         if not self.ctx.create():
             raise GLError("не удалось создать контекст OpenGL")
         self.surface = QOffscreenSurface()
@@ -639,7 +906,9 @@ class Device:
         if not self.surface.isValid() or not self.ctx.makeCurrent(self.surface):
             raise GLError("не удалось включить OpenGL")
         got = self.ctx.format()
-        self.gl, self.gx = self.ctx.functions(), self.ctx.extraFunctions()
+        self.closed, self.guests = False, []    # guests: как освободить слои на экране, пока всё живо
+        self.own = Home(self.ctx)
+        self.use(self.own)
         self.name = str(self.gl.glGetString(GL_RENDERER))
         if (got.majorVersion(), got.minorVersion()) < (3, 3):
             raise GLError(f"нужен OpenGL 3.3, есть {got.majorVersion()}.{got.minorVersion()}")
@@ -647,32 +916,51 @@ class Device:
             raise GLError(f"OpenGL без видеокарты ({self.name})")
         self.quality, self.adaptive = QUALITY, True
         self.times, self.fresh = [], True       # длительность последних кадров; fresh — кадр с загрузкой, не в счёт
-        self.meshes, self.textures, self.targets = {}, {}, {}
+        self.meshes, self.textures = {}, {}
+        self.pools = []                         # буферы вершин: [буфер, занято, размер]
         self.workshop = Workshop()
         loop = QAbstractEventDispatcher.instance()
         if loop is not None:
             loop.awake.connect(self.workshop.ui_begin)
             loop.aboutToBlock.connect(self.workshop.ui_end)
-        self.main = Program(VERT, FRAG, uTex=T_TEX, uShadow=T_SHADOW, uInst=T_INST, uAO=T_AO, uGeom=T_GEOM)
+        self.main = Program(VERT, FRAG, uTex=T_TEX, uShadow=T_SHADOW, uInst=T_INST, uAO=T_AO, uGeom=T_GEOM,
+                            uBlock=T_BLOCK)
         self.depth = Program(SHADOW_VERT, SHADOW_FRAG, uInst=T_INST)
         self.geom = Program(VERT, GEOM_FRAG, uTex=T_TEX, uInst=T_INST)
         self.occlusion = Program(SCREEN, AO_FRAG, uGeom=T_GEOM)
         self.blur = Program(SCREEN, BLUR_FRAG, uAO=T_AO, uGeom=T_GEOM)
         self.bloom = Program(SCREEN, BLOOM_FRAG, uTex=T_TEX)
-        self.empty = QOpenGLVertexArrayObject()
-        self.empty.create()
+        self.shrink = Program(SHRINK, SHRINK_FRAG, uTex=T_TEX)
         self.inst = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
         self.inst.setUsagePattern(QOpenGLBuffer.StreamDraw)
         self.inst.create()
         self.inst_tex = QOpenGLTexture(QOpenGLTexture.TargetBuffer)
         self.inst_tex.create()
-        self.shadow = self.shadow_tex = None
+        self.shadow_tex = None
         self._shadow_map()
 
+    def use(self, home):
+        """Дальше рисовать в этом контексте (он уже включён)."""
+        self.home, self.gl, self.gx, self.empty = home, home.gl, home.gx, home.empty
+
+    def _current(self):
+        """Включить контекст. На экране он уже включён: переключение туда-обратно стоит треть миллисекунды."""
+        return self.home is not self.own or self.ctx.makeCurrent(self.surface)
+
     def _shadow_map(self):
-        size = SHADOW_SIZE[self.quality]
-        if self.shadow is not None and self.shadow.width() == size:
+        size, home = SHADOW_SIZE[self.quality], self.home
+        if self.shadow_tex is None or self.shadow_tex.width() != size:
+            self._new_shadow(size)
+        if home.shadow_of is self.shadow_tex:
             return
+        home.shadow, home.shadow_of = Target._fbo(size, size, GL_R32F), self.shadow_tex
+        home.shadow.bind()
+        self.gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                       self.shadow_tex.textureId(), 0)
+        if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
+            raise GLError("видеокарта не поддерживает карту теней")
+
+    def _new_shadow(self, size):
         if self.shadow_tex is not None:
             self.shadow_tex.destroy()
         t = self.shadow_tex = QOpenGLTexture(QOpenGLTexture.Target2D)
@@ -684,11 +972,6 @@ class Device:
         t.setWrapMode(QOpenGLTexture.ClampToEdge)
         t.setComparisonMode(QOpenGLTexture.CompareRefToTexture)
         t.setComparisonFunction(QOpenGLTexture.CompareLessEqual)
-        self.shadow = Target._fbo(size, size, GL_R8)
-        self.shadow.bind()
-        self.gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t.textureId(), 0)
-        if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
-            raise GLError("видеокарта не поддерживает карту теней")
 
     def prepare(self, key, build):
         """Построить модель в фоне: она скоро понадобится."""
@@ -700,28 +983,51 @@ class Device:
         hit = self.meshes.get(key)
         if hit is None:
             raw = self.workshop.take(key) or build().data.tobytes()
-            self.ctx.makeCurrent(self.surface)
-            vao = QOpenGLVertexArrayObject()
-            vao.create()
-            vao.bind()
+            self._current()
+            hit = self.meshes[key] = self._store(raw)
+            self.fresh = True
+        return hit
+
+    def _store(self, raw):
+        """Вершины модели — в общий буфер: между моделями не надо переключать буферы, а это самая
+        долгая часть кадра. Возвращает (номер буфера, первая вершина, сколько вершин)."""
+        size = len(raw)
+        n = next((i for i, (_, used, room) in enumerate(self.pools) if used + size <= room), None)
+        if n is None:
             vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
             vbo.create()
             vbo.bind()
-            vbo.allocate(raw, len(raw))
+            room = max(self.POOL, size)
+            vbo.allocate(room)
+            n = len(self.pools)
+            self.pools.append([vbo, 0, room])
+        pool = self.pools[n]
+        first = pool[1]
+        pool[0].bind()
+        pool[0].write(first, raw, size)
+        pool[0].release()
+        pool[1] += size
+        return n, first // 40, size // 40
+
+    def _vao(self, n):
+        """Описание вершин буфера n в нынешнем контексте."""
+        vao = self.home.vaos.get(n)
+        if vao is None:
+            vao = self.home.vaos[n] = QOpenGLVertexArrayObject()
+            vao.create()
+            vao.bind()
+            self.pools[n][0].bind()
             for loc, off, size in ((0, 0, 3), (1, 12, 3), (2, 24, 4)):
                 self.main.pr.enableAttributeArray(loc)
                 self.main.pr.setAttributeBuffer(loc, GL_FLOAT, off, size, 40)
-            vao.release()
-            vbo.release()
-            hit = self.meshes[key] = (vao, vbo, len(raw) // 40)
-            self.fresh = True
-        return hit
+            self.pools[n][0].release()
+        return vao
 
     def texture(self, key, paint):
         """Картинка по ключу; paint() -> QImage вызывается один раз."""
         hit = self.textures.get(key)
         if hit is None:
-            self.ctx.makeCurrent(self.surface)
+            self._current()
             hit = QOpenGLTexture(paint())
             hit.setMinMagFilters(QOpenGLTexture.LinearMipMapLinear, QOpenGLTexture.Linear)
             hit.setWrapMode(QOpenGLTexture.ClampToEdge)
@@ -730,23 +1036,22 @@ class Device:
             self.fresh = True
         return hit
 
-    @staticmethod
-    def _free(item):
-        for x in (item[:2] if isinstance(item, tuple) else (item,)):
-            x.destroy()
-
     def _target(self, w, h):
-        key = (w, h, self.quality)
-        hit = self.targets.pop(key, None)
+        scale = RENDER_SCALE[self.quality]
+        if scale > 1:                           # запас чёткости, но не больше MAX_PIXELS; мельче экрана не бывает
+            scale = max(1.0, min(scale, math.sqrt(MAX_PIXELS / (w * h))))
+        key = (w, h, self.quality, scale)
+        targets = self.home.targets
+        hit = targets.pop(key, None)
         if hit is None:
             self.fresh = True
-            hit = Target(self.gl, w, h, self.quality)
+            hit = Target(self.gl, w, h, self.quality, scale)
             if not hit.ok:                      # нет нужных форматов: обойдёмся без затенения углов
                 self.quality = 0
                 return self._target(w, h)
-        self.targets[key] = hit
-        while len(self.targets) > 2:            # игра и меню; при растягивании окна старые не копим
-            self.targets.pop(next(iter(self.targets)))
+        targets[key] = hit
+        while len(targets) > 2:                 # игра и меню; при растягивании окна старые не копим
+            targets.pop(next(iter(targets)))
         return hit
 
     def _upload(self, solid, clear):
@@ -768,16 +1073,13 @@ class Device:
             else:
                 runs.append([d])
                 last = key
-        data, out, n = array("f"), [], 0
+        rows, out, n = [], [], 0
         for run in runs:
-            for d in run:
-                data.extend(d.model.data())
-                data.extend(d.tint.toTuple())
-                data.extend((d.gloss, 0.0, 0.0, 0.0))
+            rows += [d.raw() for d in run]
             d = run[0]
             out.append((d.mesh, d.tex, d.shadow, n, len(run)))
             n += len(run)
-        raw = data.tobytes()
+        raw = b"".join(rows)
         self.inst.bind()
         self.inst.allocate(raw, len(raw))
         self.inst.release()
@@ -788,8 +1090,9 @@ class Device:
         return out[:first_clear], out[first_clear:]
 
     def _draw(self, pr, groups, shadow=False):
-        draw = self.gx.glDrawArraysInstanced
-        for mesh, tex, casts, base, count in groups:
+        draw, set_base, base_at = self.gx.glDrawArraysInstanced, pr.pr.setUniformValue1i, pr.at("uBase")
+        pool = None
+        for (n, first, size), tex, casts, base, count in groups:
             if shadow:
                 if not casts:
                     continue
@@ -797,9 +1100,11 @@ class Device:
                 pr.int("uTextured", int(tex is not None))
                 if tex is not None:
                     tex.bind()
-            pr.int("uBase", base)
-            mesh[0].bind()
-            draw(GL_TRIANGLES, 0, mesh[2], count)
+            if n != pool:
+                self._vao(n).bind()
+                pool = n
+            set_base(base_at, base)
+            draw(GL_TRIANGLES, first, size, count)
 
     def _screen(self, target):
         """Проход по всем точкам буфера."""
@@ -865,20 +1170,28 @@ class Device:
         gl.glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         step(tg.bloom[0].texture(), tg.flat, 0.40)
 
-    def render(self, w, h, view_proj, eye, sun_proj, sun_dir, solid, clear=(), lights=(), bounce="#a08c84"):
-        """Кадр w×h с прозрачным фоном. solid — обычные модели, clear — прозрачные, рисуются последними.
+    def render(self, *args, **kw):
+        """Кадр картинкой QImage; параметры как у draw. None — видеокарта не отвечает."""
+        tg = self.draw(*args, **kw)
+        return None if tg is None else tg.read(self)
+
+    def draw(self, w, h, view_proj, eye, sun_proj, sun_dir, solid, clear=(), lights=(), bounce="#a08c84"):
+        """Рисует кадр w×h с прозрачным фоном и возвращает его Target (сам кадр — в flat).
+
+        solid — обычные модели, clear — прозрачные, рисуются последними.
 
         bounce — цвет света, отражённого от пола на бока и низ предметов.
         """
         start = time.perf_counter()
-        if not self.ctx.makeCurrent(self.surface):
+        if not self._current():
             return None
-        gl = self.gl
+        gl, clock = self.gl, self.home.clock
         try:
             self._shadow_map()
             tg = self._target(w, h)
         except GLError:
             return None
+        clock.begin()
         view_proj = FLIP * view_proj
         gl.glDisable(GL_CULL_FACE)
         gl.glEnable(GL_DEPTH_TEST)
@@ -887,10 +1200,12 @@ class Device:
         gl.glClearColor(0, 0, 0, 0)
         opaque, glass = self._upload(solid, clear)
 
-        self.shadow.bind()
-        size = self.shadow.width()
+        self.home.shadow.bind()
+        size = SHADOW_SIZE[self.quality]
         gl.glViewport(0, 0, size, size)
-        gl.glClear(GL_DEPTH)
+        gl.glClearColor(1, 1, 1, 1)
+        gl.glClear(GL_COLOR | GL_DEPTH)
+        gl.glClearColor(0, 0, 0, 0)
         self.depth.bind()
         self.depth.set("uSunProj", sun_proj)
         self._draw(self.depth, opaque, shadow=True)
@@ -898,10 +1213,10 @@ class Device:
             self._corners(tg, view_proj, opaque)
 
         tg.ms.bind()
-        gl.glViewport(0, 0, w, h)
+        gl.glViewport(0, 0, *tg.size)
         gl.glEnable(GL_MULTISAMPLE)
         gl.glClear(GL_COLOR | GL_DEPTH)
-        pr, taps = self.main, SHADOW_TAPS[self.quality]
+        pr = self.main
         pr.bind()
         pr.set("uViewProj", view_proj)
         pr.set("uSunProj", sun_proj)
@@ -909,8 +1224,9 @@ class Device:
         pr.set("uEye", QVector3D(*eye))
         pr.set("uSunDir", QVector3D(*sun_dir))
         pr.set("uBounce", QVector3D(*lin(bounce)))
-        pr.int("uTaps", taps)
-        pr.float("uSpread", SHADOW_SOFT / taps)
+        pr.int("uFine", int(self.quality == 2))
+        pr.set("uSunScale", QVector3D(*(sun_proj.row(i).toVector3D().length() / 2 for i in range(3))))
+        pr.set("uSoft", QVector3D(*SHADOW_SOFT, SHADOW_GROW))
         pr.float("uAOScale", 0.5 if tg.geom is not None else 0.0)
         lights = lights[:MAX_LIGHTS]
         pr.int("uLights", len(lights))
@@ -918,6 +1234,7 @@ class Device:
             pr.set(f"uLightPos[{i}]", QVector4D(*pos, power))
             pr.set(f"uLightColor[{i}]", QVector3D(*lin(col)))
         self._bind(T_SHADOW, self.shadow_tex.textureId())
+        self._bind(T_BLOCK, self.home.shadow.texture())
         gl.glEnable(GL_BLEND)
         gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         self._draw(pr, opaque)
@@ -929,9 +1246,10 @@ class Device:
             self._glow(tg)
         self.empty.bind()
         self.empty.release()
-        img = tg.read(gl)
-        self._watch(time.perf_counter() - start)
-        return img
+        clock.end()
+        gl.glFlush()                            # кадр покажет другой контекст: ему нужны готовые команды
+        self._watch(max(clock.spent, time.perf_counter() - start))
+        return tg
 
     def _watch(self, spent):
         """Медленная видеокарта: снижаем качество, пока кадры не станут быстрыми."""
@@ -945,16 +1263,22 @@ class Device:
             self.times.clear()
 
     def close(self):
+        """Освободить видеопамять. Второй вызов ничего не делает."""
         self.workshop.close()
+        if self.closed or QCoreApplication.instance() is None:
+            return
+        self.closed = True
+        for release in list(self.guests):
+            release()
         if self.ctx.makeCurrent(self.surface):
-            for store in (self.meshes, self.textures):
-                for item in store.values():
-                    self._free(item)
-                store.clear()
-            self.targets.clear()
-            for x in (self.shadow_tex, self.inst_tex, self.inst, self.empty):
+            self.use(self.own)
+            self.own.free()
+            for x in (*self.textures.values(), *(p[0] for p in self.pools), self.shadow_tex, self.inst_tex, self.inst):
                 x.destroy()
-            self.shadow = self.main = self.depth = self.geom = self.occlusion = self.blur = self.bloom = None
+            self.textures.clear()
+            self.meshes.clear()
+            self.pools.clear()
+            self.main = self.depth = self.geom = self.occlusion = self.blur = self.bloom = self.shrink = None
             self.ctx.doneCurrent()
 
 
@@ -968,6 +1292,7 @@ def device():
         try:
             _device = Device()
             QCoreApplication.instance().aboutToQuit.connect(_device.close)
+            atexit.register(_device.close)      # программа закончилась без цикла событий (тесты, скрипты)
         except GLError as e:
             _device = e
     if isinstance(_device, GLError):

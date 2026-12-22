@@ -198,7 +198,7 @@ class QtMenuTest(unittest.TestCase):
         a.menu.show_settings()
         self.assertEqual(a.menu.settings_card.ctrls["autosave"].value, 60)
         a.menu.settings_card.b_reset.click()
-        self.assertEqual(a.settings["fps"], 60)
+        self.assertEqual(a.settings["fps"], 0)
         self.assertEqual(a.menu.settings_card.ctrls["autosave"].value, 20)
         self.assertTrue(a.animations)
 
@@ -206,17 +206,17 @@ class QtMenuTest(unittest.TestCase):
         with open(self.spath, "w", encoding="utf-8") as f:
             json.dump({"fps": 144, "autosave": "x", "editor_font": 12, "zzz": 1}, f)
         a = self.make()
-        self.assertEqual(a.settings["fps"], 60)
+        self.assertEqual(a.settings["fps"], 0)
         self.assertEqual(a.settings["autosave"], 20)
         self.assertEqual(a.settings["editor_font"], 12)
 
     def test_fps_and_autosave_take_effect(self):
         a = self.make(menu=False)
-        self.assertEqual(a.timer.interval(), 16)
+        self.assertEqual(a._period, 0)
         self.assertEqual(a.autosave_timer.interval(), 20_000)
         a.change_setting("fps", 30)
         a.change_setting("autosave", 10)
-        self.assertEqual(a.timer.interval(), 33)
+        self.assertAlmostEqual(a._period, 1 / 30)
         self.assertTrue(a.timer.isActive())
         self.assertEqual(a.autosave_timer.interval(), 10_000)
         self.assertTrue(a.autosave_timer.isActive())
@@ -224,6 +224,32 @@ class QtMenuTest(unittest.TestCase):
         self.assertAlmostEqual(a.editor.font().pointSizeF(), 14)
         cw = a.new_script()
         self.assertAlmostEqual(cw.editor.font().pointSizeF(), 14)
+
+    def test_every_saved_frame_rate_is_accepted(self):
+        for fps in (30, 60, 120, 0):            # 30 и 60 были и раньше
+            with open(self.spath, "w", encoding="utf-8") as f:
+                json.dump({"fps": fps}, f)
+            a = self.make(menu=False)
+            self.assertEqual(a.settings["fps"], fps)
+            self.assertFalse(a.settings["show_fps"])
+            self.close_app()
+
+    def test_frame_counter_is_optional(self):
+        a = self.make(menu=False)
+        lbl = a.codebar.lbl_fps
+        self.assertFalse(lbl.isVisibleTo(a))
+        a.change_setting("show_fps", True)
+        self.assertTrue(lbl.isVisibleTo(a))
+        self.assertRegex(lbl.text(), r"^\d+ FPS$")
+        a.change_setting("show_fps", False)
+        self.assertFalse(lbl.isVisibleTo(a))
+
+    def test_settings_fit_into_the_card(self):
+        a = self.make()
+        a.menu.show_settings()
+        pump(20)
+        page = a.menu.settings_card.page
+        self.assertLessEqual(page.widget().minimumSizeHint().width(), page.viewport().width())
 
     def test_animations_setting_disables_panel_animation(self):
         from office_game.qt.panel import Panel
