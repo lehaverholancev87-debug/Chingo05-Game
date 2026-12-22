@@ -190,7 +190,7 @@ QToolTip {{ background: {T.HEADER}; color: {T.TEXT}; border: 1px solid {T.BORDER
 
 QMenu {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: {T.RADIUS_M}px;
         padding: 6px; }}
-QMenu::item {{ padding: 7px 26px 7px 10px; border-radius: {T.RADIUS_S}px; color: {T.TEXT};
+QMenu::item {{ padding: 8px 28px 8px 10px; border-radius: {T.RADIUS_S}px; color: {T.TEXT};
               background: transparent; }}
 QMenu::item:selected {{ background: {T.ACCENT_SOFT}; }}
 QMenu::item:disabled {{ color: {T.FAINT}; }}
@@ -212,6 +212,10 @@ QPushButton[kind="ghost"] {{ background: transparent; border: 1px solid transpar
 QPushButton[kind="ghost"]:hover {{ background: {T.SURFACE_3}; color: {T.TEXT}; }}
 QPushButton[kind="ghost"]:pressed {{ background: {T.SURFACE_2}; }}
 QPushButton[kind="ghost"]:focus {{ border: 1px solid {T.ACCENT}; }}
+QPushButton[kind="close"] {{ background: transparent; border: 1px solid transparent; }}
+QPushButton[kind="close"]:hover {{ background: {danger_soft}; }}
+QPushButton[kind="close"]:pressed {{ background: {danger_press}; }}
+QPushButton[kind="close"]:focus {{ border: 1px solid {T.ACCENT}; }}
 QPushButton[kind="danger"] {{ color: {T.BAD}; }}
 QPushButton[kind="danger"]:hover {{ background: {danger_soft}; border-color: {T.BAD}; }}
 QPushButton[kind="danger"]:pressed {{ background: {danger_press}; }}

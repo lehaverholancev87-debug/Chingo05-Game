@@ -3,26 +3,67 @@
 Окно — обычный дочерний виджет рабочего стола (не отдельное окно системы). Вокруг карточки
 есть поле под тень: щелчки и колёсико в этом поле уходят офису, а у самого края карточки
 работают как «ручки» изменения размера. Окно таскают за шапку; края прилипают к краям
-стола и к соседним окнам. Открытие и закрытие плавные (прозрачность и сдвиг, ~140 мс),
-анимацию можно прервать на середине."""
+стола и к соседним окнам. При открытии окно вырастает из своей середины и проявляется,
+при закрытии сжимается обратно; анимацию можно прервать на полпути."""
 
 from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QGraphicsEffect, QHBoxLayout, QVBoxLayout, QWidget
 
 from . import style as S
 from . import theme as T
-from .widgets import Button, KeyCap, label
+from .widgets import Button, IconTile, KeyCap, label
 
 GAP = T.SP4          # отступ окон от краёв стола и друг от друга
-ANIM_MS = 140
-ANIM_DY = 10
+OPEN_MS, CLOSE_MS = 220, 150
+SCALE_FROM = 0.8     # размер окна в начале открытия
+
+# иконка в шапке; у окон кода (code, code:имя) — "code"
+PANEL_ICONS = {"output": "terminal", "shop": "bag", "quests": "target", "career": "trophy",
+               "help": "help", "hint": "bulb"}
+
+
+class GrowEffect(QGraphicsEffect):
+    """Окно во время открытия и закрытия: t=0 — уменьшено и прозрачно, t=1 — обычный вид.
+    Окно рисуется один раз, дальше масштабируется готовый снимок."""
+
+    def __init__(self, parent, t):
+        super().__init__(parent)
+        self.t = t
+        self._pm = None
+        self._off = QPoint()
+
+    def sourceChanged(self, flags):
+        if flags & QGraphicsEffect.SourceBoundingRectChanged:    # размер окна изменился: снимок устарел
+            self._pm = None
+
+    def set_t(self, t):
+        self.t = max(0.0, min(1.0, t))
+        self.update()
+
+    def draw(self, p):
+        if self._pm is None:
+            self._off = QPoint()
+            self._pm = self.sourcePixmap(Qt.LogicalCoordinates, self._off, QGraphicsEffect.NoPad)
+        if self._pm.isNull():
+            self._pm = None
+            return
+        c = self.sourceBoundingRect(Qt.LogicalCoordinates).center()
+        k = SCALE_FROM + (1 - SCALE_FROM) * self.t
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(min(1.0, self.t * 1.5))        # проявляется раньше, чем дорастает
+        p.translate(c)
+        p.scale(k, k)
+        p.translate(-c)
+        p.drawPixmap(self._off, self._pm)
+        p.restore()
 
 
 class Panel(QWidget):
     ML, MT, MR, MB = 30, 22, 30, 40      # поля под тень вокруг карточки
     MIN_W, MIN_H = 300, 160
-    BAR_H = 44
+    BAR_H = 48
     GRIP_OUT, GRIP_IN = 7, 2             # ручки размера: снаружи и внутри края карточки
     SNAP = 8
 
@@ -56,8 +97,11 @@ class Panel(QWidget):
         self.bar.setFixedHeight(self.BAR_H - 1)
         self.bar.setMouseTracking(True)
         bl = QHBoxLayout(self.bar)
-        bl.setContentsMargins(T.SP4, 0, T.SP2, 0)
+        bl.setContentsMargins(10, 0, 10, 0)
         bl.setSpacing(6)
+        self.icon = IconTile(PANEL_ICONS.get(name, "code"))
+        bl.addWidget(self.icon)
+        bl.addSpacing(4)
         self.lbl_title = label(title, size=10.5, weight=QFont.DemiBold)
         bl.addWidget(self.lbl_title)
         self.keycap = None
@@ -66,7 +110,7 @@ class Panel(QWidget):
             bl.addWidget(self.keycap)
         self._left_end = bl.count()          # сюда вставляются кнопки слева
         bl.addStretch(1)
-        self.btn_close = Button("", "close", "ghost", tip="Закрыть (Esc)", height=28)
+        self.btn_close = Button("", "close", "close", tip="Закрыть (Esc)", height=28)
         self.btn_close.clicked.connect(self.hide)
         bl.addWidget(self.btn_close)
         self.bar_layout = bl
@@ -103,8 +147,7 @@ class Panel(QWidget):
         if not self._shown and self._t <= 0:
             return
         self.clamp()
-        dy = round((1 - self._t) * ANIM_DY)
-        self.setGeometry(self.x - self.ML, self.y - self.MT + dy,
+        self.setGeometry(self.x - self.ML, self.y - self.MT,
                          self.w + self.ML + self.MR, self.h + self.MT + self.MB)
 
     def clamp(self):
@@ -171,12 +214,13 @@ class Panel(QWidget):
             self._anim_done()
             return
         if self._effect is None:
-            self._effect = QGraphicsOpacityEffect(self)
+            self._effect = GrowEffect(self, self._t)
             self.setGraphicsEffect(self._effect)
         a = QVariantAnimation(self)
         a.setStartValue(float(self._t))
         a.setEndValue(float(target))
-        a.setDuration(max(40, int(ANIM_MS * abs(target - self._t))))
+        ms = OPEN_MS if target > self._t else CLOSE_MS
+        a.setDuration(max(40, int(ms * abs(target - self._t))))
         a.setEasingCurve(QEasingCurve.OutCubic if target > self._t else QEasingCurve.InCubic)
         a.valueChanged.connect(self._set_t)
         a.finished.connect(self._anim_done)
@@ -186,13 +230,7 @@ class Panel(QWidget):
     def _set_t(self, v):
         self._t = float(v)
         if self._effect is not None:
-            self._effect.setOpacity(max(0.0, min(1.0, self._t)))
-        self._apply_anim_pos()
-
-    def _apply_anim_pos(self):
-        if self._shown or self._t > 0:
-            dy = round((1 - self._t) * ANIM_DY)
-            self.move(self.x - self.ML, self.y - self.MT + dy)
+            self._effect.set_t(self._t)
 
     def _anim_done(self):
         self._anim = None
@@ -219,6 +257,7 @@ class Panel(QWidget):
     def set_active(self, active):
         if active != self.active:
             self.active = active
+            self.icon.set_accent(active)
             if self.keycap:
                 self.keycap.set_accent(active)
             self.update()
@@ -239,15 +278,16 @@ class Panel(QWidget):
         (active if self.active else normal).paint(p, card)
         r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
         path = S.rounded(r, T.RADIUS_L)
-        p.fillPath(path, S.qc(T.SURFACE))
-        p.save()
-        p.setClipPath(path)
-        p.fillRect(QRectF(r.x(), r.y(), r.width(), self.BAR_H), S.qc(T.HEADER))
+        g = QLinearGradient(0, r.y(), 0, r.y() + self.BAR_H)     # шапка плавно переходит в тело окна
+        g.setColorAt(0.0, S.qc(T.HEADER))
+        g.setColorAt(1.0, S.qc(T.SURFACE))
+        p.fillPath(path, g)
         p.fillRect(QRectF(r.x(), r.y() + self.BAR_H, r.width(), 1), S.qc(T.BORDER_SOFT))
-        if self.active:
-            p.fillRect(QRectF(r.x(), r.y(), r.width(), 2.5), S.qc(T.ACCENT))
-        p.restore()
-        border = S.mix(T.BORDER, T.ACCENT, 0.35) if self.active else T.BORDER
+        if self.active:                                          # мягкий ореол вокруг активного окна
+            p.setPen(QPen(S.qc(T.ACCENT, 45), 3))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(S.rounded(r.adjusted(-1.5, -1.5, 1.5, 1.5), T.RADIUS_L + 1.5))
+        border = S.mix(T.BORDER, T.ACCENT, 0.6) if self.active else T.BORDER
         p.setPen(QPen(S.qc(border), 1))
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)

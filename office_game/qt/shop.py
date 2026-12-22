@@ -109,6 +109,7 @@ class TreeCanvas(QWidget):
 
     def refresh(self):
         w = self.world
+        money = self.money
         with w.lock:
             self.states = {u["key"]: TT.node_state(w, u["key"]) for u in C.UPGRADES}
             self.money = w.money
@@ -117,6 +118,8 @@ class TreeCanvas(QWidget):
         if sig != self._sig:
             self._sig = sig
             self.update()
+            self.hovered.emit(self.hover)
+        elif self.hover and money != self.money:    # в описании обновить «не хватает»
             self.hovered.emit(self.hover)
         return self.states
 
@@ -473,7 +476,12 @@ class TreeArea(QScrollArea):
         self.viewport().setAutoFillBackground(False)
         self.canvas = TreeCanvas(world, on_buy, self)
         self.setWidget(self.canvas)
+        # setWidget включает непрозрачный фон, и во время анимации окна под ним не рисуется офис
+        self.canvas.setAutoFillBackground(False)
         self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+
+    def paintEvent(self, e):
+        QPainter(self.viewport()).fillRect(e.rect(), S.qc(T.CANVAS))      # тёмная подложка дерева
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

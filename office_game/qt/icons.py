@@ -400,7 +400,59 @@ def _office(p, col):
     p.drawRoundedRect(QRectF(6.9, 11, 2.2, 3), 0.4, 0.4)
 
 
+# --- иконки окон ------------------------------------------------------------------
+def _terminal(p, col):
+    p.drawRoundedRect(QRectF(1.8, 2.8, 12.4, 10.4), 2, 2)
+    path = QPainterPath()
+    path.moveTo(4.6, 6)
+    path.lineTo(6.8, 8)
+    path.lineTo(4.6, 10)
+    p.drawPath(path)
+    p.drawLine(QPointF(8.4, 10.2), QPointF(11.2, 10.2))
+
+
+def _bag(p, col):
+    p.drawRoundedRect(QRectF(2.6, 5.4, 10.8, 8.6), 1.8, 1.8)
+    path = QPainterPath()
+    path.moveTo(5.4, 7.8)
+    path.lineTo(5.4, 4.6)
+    path.cubicTo(5.4, 1.2, 10.6, 1.2, 10.6, 4.6)
+    path.lineTo(10.6, 7.8)
+    p.drawPath(path)
+
+
+def _target(p, col):
+    p.drawEllipse(QPointF(8, 8), 6, 6)
+    p.drawEllipse(QPointF(8, 8), 2.6, 2.6)
+
+
+def _trophy(p, col):
+    path = QPainterPath()
+    path.moveTo(4.6, 2.2)
+    path.lineTo(11.4, 2.2)
+    path.lineTo(11.4, 6)
+    path.cubicTo(11.4, 10.4, 4.6, 10.4, 4.6, 6)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawArc(QRectF(1.8, 3.4, 5, 4), 90 * 16, 180 * 16)
+    p.drawArc(QRectF(9.2, 3.4, 5, 4), -90 * 16, 180 * 16)
+    p.drawLine(QPointF(8, 9.4), QPointF(8, 13.6))
+    p.drawLine(QPointF(5.2, 13.8), QPointF(10.8, 13.8))
+
+
+def _bulb(p, col):
+    path = QPainterPath()
+    path.moveTo(6, 11)
+    path.cubicTo(6, 9.4, 3.6, 8.6, 3.6, 5.9)
+    path.cubicTo(3.6, 0.4, 12.4, 0.4, 12.4, 5.9)
+    path.cubicTo(12.4, 8.6, 10, 9.4, 10, 11)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(6.6, 13.8), QPointF(9.4, 13.8))
+
+
 _ICONS = {
+    "terminal": _terminal, "bag": _bag, "target": _target, "trophy": _trophy, "bulb": _bulb,
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
     "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows,

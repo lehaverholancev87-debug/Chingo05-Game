@@ -366,7 +366,7 @@ class HelpSide(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         r = QRectF(self.rect())
-        p.fillRect(r, S.qc(S.mix(T.SURFACE, T.HEADER, 0.55)))
+        p.fillRect(r, S.qc(S.mix(T.SURFACE, T.CANVAS, 0.3)))
         p.fillRect(QRectF(r.right(), r.top(), 1, r.height()), S.qc(T.BORDER_SOFT))
 
 

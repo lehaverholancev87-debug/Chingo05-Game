@@ -30,7 +30,7 @@ from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
 from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, QuestsPage
-from .panel import GAP, Panel
+from .panel import GAP, PANEL_ICONS, Panel
 from .settings import Settings, default_path as default_settings_path
 from .shop import build_shop
 from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, label
@@ -240,7 +240,7 @@ class TopBar(QWidget):
         lay.addSpacing(T.SP3)
         self.dots = {}                  # окно -> цвет точки-уведомления (или None)
         self.btn_windows = MenuButton("Окна", "windows",
-                                      tip="Магазин, задания, карьера, справка и окна кода")
+                                      tip="Магазин, задания, карьера, справка и окна кода (Tab)")
         self.btn_windows.clicked.connect(app.show_windows_menu)
         lay.addWidget(self.btn_windows)
         lay.addStretch(1)
@@ -263,7 +263,7 @@ class TopBar(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.fillRect(self.rect(), S.qc(T.HEADER))
+        p.fillRect(self.rect(), S.qc(T.SURFACE))
         p.fillRect(0, self.height() - 1, self.width(), 1, S.qc(T.BORDER_SOFT))
 
 
@@ -363,8 +363,9 @@ class App(QWidget):
         layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
         self._to_open = [n for n, p in self.panels.items()
                          if n in layout and p.restore(layout[n]) and n != "hint"]
-        shop = self.panels["shop"]
-        shop.w = max(shop.w, SHOP_W)        # старые сохранения: окно магазина было уже дерева
+        if not save.get("wide_shop"):       # старые сохранения: окно магазина было уже дерева
+            shop = self.panels["shop"]
+            shop.w = max(shop.w, SHOP_W)
         if not layout:
             self._to_open = ["output", "code"]
 
@@ -595,6 +596,7 @@ class App(QWidget):
         data["code"] = self.editor.get()
         data["scripts"] = [[n, cw.editor.get()] for n, cw in self.scripts.items()]
         data["layout"] = {n: p.layout_data() for n, p in self.panels.items() if p.placed}
+        data["wide_shop"] = True            # ширину магазина дальше выбирает игрок
         data["camera"] = self.desk.camera_data()
         data["help_seen"] = sorted(self.help_seen)
         tmp = self.save_path + ".tmp"
@@ -808,6 +810,10 @@ class App(QWidget):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == ev.Type.KeyPress and ev.key() == Qt.Key_Tab and self._tab_opens_menu(obj, ev):
+            if not ev.isAutoRepeat():
+                QTimer.singleShot(0, lambda: self.show_windows_menu(keyboard=True))
+            return True
         if t == ev.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self:
             p = self.panel_of(obj)
             if p is not None and p.visible and obj is not p:
@@ -820,6 +826,13 @@ class App(QWidget):
         return False
 
     # ------------------------------------------------------------ клавиши
+    def _tab_opens_menu(self, obj, ev):
+        """Tab открывает меню «Окна» везде, кроме полей ввода: в редакторе это отступ.
+        Ловим в eventFilter: до keyPressEvent Tab не доходит, Qt тратит его на смену фокуса."""
+        if self.in_menu or ev.modifiers() or not isinstance(obj, QWidget) or obj.window() is not self:
+            return False
+        return not (isinstance(obj, QLineEdit) or (isinstance(obj, CodeEditor) and not obj.isReadOnly()))
+
     def keyPressEvent(self, e):
         if not self.handle_key(e.key(), e.text(), e.nativeVirtualKey(), e.modifiers()):
             super().keyPressEvent(e)
@@ -867,20 +880,21 @@ class App(QWidget):
         self.panels[cw.name] = cw
         return cw
 
-    def show_windows_menu(self):
-        """Меню кнопки «Окна»: игровые окна с клавишами, затем окна кода."""
+    def show_windows_menu(self, _checked=False, keyboard=False):
+        """Меню кнопки «Окна»: игровые окна с клавишами, затем окна кода.
+        keyboard=True (клавиша Tab): сразу выделен первый пункт."""
         self.refresh_menu()
         m = QMenu(self)
+        m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        m.setAttribute(Qt.WA_TranslucentBackground)      # иначе за скруглёнными углами видны квадратные
         for name, (title, key, _, _) in PANELS.items():
             if name == "code":
                 continue
             dot = self.topbar.dots.get(name)
             if dot:
                 ic = icons.icon("dot", dot)
-            elif self.panels[name].visible:
-                ic = icons.icon("check", T.ACCENT)
-            else:
-                ic = QIcon()
+            else:                               # бирюзовая иконка: окно открыто
+                ic = icons.icon(PANEL_ICONS[name], T.ACCENT if self.panels[name].visible else T.MUTED)
             act = m.addAction(ic, title)
             act.setShortcut(QKeySequence(key))
             act.triggered.connect(lambda _=False, n=name: self.toggle_panel(n))
@@ -898,6 +912,8 @@ class App(QWidget):
         act = m.addAction(icons.icon("plus", T.ACCENT), "Новое окно кода")
         act.setShortcut(QKeySequence("Ctrl+N"))
         act.triggered.connect(self.new_script)
+        if keyboard:
+            m.setActiveAction(m.actions()[0])
         b = self.topbar.btn_windows
         m.exec(b.mapToGlobal(QPoint(0, b.height() + 6)))
 

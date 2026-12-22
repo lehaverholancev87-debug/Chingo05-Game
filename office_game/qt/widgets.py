@@ -15,6 +15,7 @@ ICON_COLORS = {
     "primary": (T.ON_ACCENT, T.ON_ACCENT),
     "secondary": (T.TEXT, T.TEXT),
     "ghost": (T.MUTED, T.TEXT),
+    "close": (T.MUTED, T.BAD),
     "danger": (T.BAD, T.BAD),
     "stopghost": (T.BAD, T.BAD),
     "stop": (T.BAD, T.TEXT),
@@ -161,7 +162,7 @@ class MenuButton(Button):
         col = T.TEXT if (self._hover or self.isDown()) else T.MUTED
         icons.draw(p, "chevron", QRectF(self.width() - 24, (self.height() - 12) / 2, 12, 12), col)
         if self.dot_color:
-            p.setPen(QPen(S.qc(T.HEADER), 2))
+            p.setPen(QPen(S.qc(T.SURFACE), 2))
             p.setBrush(S.qc(self.dot_color))
             p.drawEllipse(QPointF(self.width() - 6, 7), 4, 4)
 
@@ -339,6 +340,32 @@ class IconLabel(QWidget):
             return
         p = QPainter(self)
         icons.draw(p, self.name, QRectF(self.rect()), self.color)
+
+
+class IconTile(QWidget):
+    """Иконка окна на скруглённой плитке; у активного окна плитка бирюзовая."""
+
+    SIZE = 28
+
+    def __init__(self, name, parent=None):
+        super().__init__(parent)
+        self.name, self.accent = name, False
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def set_accent(self, on):
+        if on != self.accent:
+            self.accent = on
+            self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.ACCENT_SOFT if self.accent else T.SURFACE_3))
+        p.drawRoundedRect(QRectF(self.rect()), T.RADIUS_S, T.RADIUS_S)
+        icons.draw(p, self.name, QRectF(self.rect()).adjusted(6, 6, -6, -6),
+                   T.ACCENT_HOVER if self.accent else T.MUTED)
 
 
 class Divider(QWidget):
