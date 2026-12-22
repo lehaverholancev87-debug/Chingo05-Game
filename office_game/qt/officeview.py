@@ -155,7 +155,7 @@ class StatsCard(Floating):
         p.drawText(QRectF(ox + rx, oy + 23, rw, 20), Qt.AlignRight | Qt.AlignVCenter, self.v["bonus"])
         bar = QRectF(ox + rx, oy + 45, rw, 4)
         p.setPen(Qt.NoPen)
-        p.setBrush(S.qc(T.SURFACE_2))
+        p.setBrush(S.qc(T.SURFACE_3))
         p.drawRoundedRect(bar, 2, 2)
         if self.v["frac"] > 0.01:
             p.setBrush(S.qc(T.ACCENT))
@@ -265,7 +265,8 @@ class OfficeView(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
-        self._bg = None                 # картинка фона, строится заново при изменении размера окна
+        self._bg = None                 # картинка фона
+        self._bg_key = None             # (размер, масштаб экрана), для которых она построена
 
         self.stats = StatsCard(self)
         self.hover_pill = HoverPill(self)
@@ -439,6 +440,7 @@ class OfficeView(QWidget):
             p.fillRect(full, n)
         p.end()
         self._bg = pm
+        self._bg_key = (self.size(), dpr)
 
     def resizeEvent(self, e):
         self.app.on_desk_resized()
@@ -551,7 +553,7 @@ class OfficeView(QWidget):
         t0 = time.perf_counter()
         p = QPainter(self)
         ox, oy = self.origin()
-        if self._bg is None or self._bg.deviceIndependentSize().toSize() != self.size():
+        if self._bg_key != (self.size(), self.devicePixelRatioF()):
             self._build_bg()
         r = QRectF(e.rect())
         k = self._bg.devicePixelRatio()
