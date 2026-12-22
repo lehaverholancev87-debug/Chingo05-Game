@@ -4,12 +4,14 @@
 Офис рисует OfficeRenderer из office.py (векторно, через QPainter; баннер нового ранга
 и всплывающие суммы тоже рисует он)."""
 
+import functools
 import math
 import os
+import random
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import (QFontMetrics, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
                            QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
@@ -22,6 +24,17 @@ ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
 ZOOM_STEP = 1.15
 DRAG_SLOP = 4
 GAP = T.SP4
+
+
+@functools.lru_cache(maxsize=1)
+def grain(size=128):
+    """Едва заметное зерно: без него на тёмном градиенте видны полосы."""
+    img = QImage(size, size, QImage.Format_ARGB32)
+    rnd = random.Random(1)
+    for y in range(size):
+        for x in range(size):
+            img.setPixelColor(x, y, QColor(255, 255, 255, rnd.randrange(4)))
+    return img
 
 
 def make_renderer():
@@ -423,25 +436,19 @@ class OfficeView(QWidget):
         hp.place(max(GAP, hx), wh - GAP - ZoomBar.H + (ZoomBar.H - HoverPill.H) // 2)
 
     def _build_bg(self):
-        """Фон «космическая пустота»: тёмный градиент и две мягкие туманности по углам."""
+        """Фон «пустота»: спокойный переход одного синего оттенка, без цветных пятен."""
         w, h = max(1, self.width()), max(1, self.height())
         dpr = self.devicePixelRatioF()
         pm = QPixmap(int(w * dpr), int(h * dpr))
         pm.setDevicePixelRatio(dpr)
         p = QPainter(pm)
         full = QRectF(0, 0, w, h)
-        g = QLinearGradient(0, 0, w * 0.3, h)
+        g = QLinearGradient(0, 0, 0, h)
         g.setColorAt(0.0, S.qc(T.VOID_TOP))
-        g.setColorAt(0.55, S.qc(T.CANVAS))
+        g.setColorAt(0.5, S.qc(T.CANVAS))
         g.setColorAt(1.0, S.qc(T.VOID_BOTTOM))
         p.fillRect(full, g)
-        diag = math.hypot(w, h)
-        for col, cx, cy, rad, alpha in ((T.NEBULA_A, 0.18, 0.12, 0.55, 70), (T.NEBULA_B, 0.88, 0.92, 0.5, 55)):
-            n = QRadialGradient(QPointF(w * cx, h * cy), diag * rad)
-            n.setColorAt(0.0, S.qc(col, alpha))
-            n.setColorAt(0.45, S.qc(col, alpha // 3))
-            n.setColorAt(1.0, S.qc(col, 0))
-            p.fillRect(full, n)
+        p.fillRect(full, QBrush(grain()))
         p.end()
         self._bg = pm
         self._bg_key = (self.size(), dpr)
