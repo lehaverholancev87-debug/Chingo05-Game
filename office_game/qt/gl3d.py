@@ -2,6 +2,7 @@
 
 Рисует видеокарта (OpenGL 3.3) в невидимый буфер, готовый кадр возвращается как QImage,
 и поверх него обычный QPainter рисует подписи. Кроме PySide6 ничего не нужно.
+В игре кадр в память не копируется: его текстуру показывает glview.py.
 
 Кадр: карта теней -> уменьшенный буфер мест и нормалей -> затенение углов (SSAO) -> сама сцена
 со сглаживанием -> ореолы светящихся предметов. Одинаковые модели рисуются одним вызовом.
@@ -9,10 +10,12 @@
 Оси: x — вправо по карте офиса, y — вниз по карте, z — вверх; единица — клетка.
 """
 
+import atexit
 import functools
 import math
 import sys
 import statistics
+import struct
 import threading
 import time
 from array import array
@@ -21,10 +24,11 @@ from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QSize
 from PySide6.QtGui import (QColor, QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QVector2D,
                            QVector3D, QVector4D)
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
-                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLVertexArrayObject)
+                              QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLTimerQuery,
+                              QOpenGLVertexArrayObject)
 
 MAX_LIGHTS = 8
-MAX_PIXELS = 2560 * 1440            # больше не считаем: кадр растянется, зато не будет тормозить
+MAX_PIXELS = 3840 * 2160            # больше точек не считаем: на огромном экране обойдёмся без запаса
 
 # Качество: 2 — всё, 1 — дешёвые тени и затенение углов, 0 — без затенения углов и ореолов.
 QUALITY = 2
@@ -35,7 +39,9 @@ SHADOW_TAPS = (1, 2, 3)             # радиус размытия тени в 
 SHADOW_SOFT = 0.0055                # ширина полутени в долях карты теней
 AO_SAMPLES = (0, 8, 14)
 SAMPLES = (4, 4, 8)                 # сглаживание краёв
+RENDER_SCALE = (1.0, 1.0, 1.5)      # во столько раз кадр внутри больше экрана: мелкое выходит чётче
 
+GL_TRIANGLE_STRIP = 0x0005
 GL_TRIANGLES, GL_FLOAT, GL_UNSIGNED_BYTE, GL_BGRA = 0x0004, 0x1406, 0x1401, 0x80E1
 GL_COLOR, GL_DEPTH = 0x4000, 0x0100
 GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_MULTISAMPLE = 0x0B71, 0x0BE2, 0x0B44, 0x809D
@@ -301,6 +307,26 @@ void main() {
 }
 """
 
+# Большой кадр в точки экрана: среднее по площади точки. uStep = 0 — размеры равны, просто копия.
+SHRINK_FRAG = """#version 330 core
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform vec2 uStep;              // четверть точки экрана в координатах текстуры
+out vec4 frag;
+void main() {
+    frag = 0.25 * (texture(uTex, vUV + uStep) + texture(uTex, vUV - uStep)
+                   + texture(uTex, vUV + vec2(uStep.x, -uStep.y)) + texture(uTex, vUV + vec2(-uStep.x, uStep.y)));
+}
+"""
+
+SHRINK = """#version 330 core
+out vec2 vUV;
+void main() {
+    vUV = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0;
+    gl_Position = vec4(vUV * 2.0 - 1.0, 0.0, 1.0);
+}
+"""
+
 
 @functools.lru_cache(maxsize=512)
 def lin(color):
@@ -446,13 +472,24 @@ def place(x=0.0, y=0.0, z=0.0, turn=0.0, scale=None, roll=0.0, pitch=0.0):
 WHITE = QVector4D(1, 1, 1, 1)
 
 
+_row = struct.Struct("24f").pack
+
+
 class Draw:
-    """Одна модель в кадре."""
-    __slots__ = ("mesh", "model", "tint", "tex", "shadow", "gloss")
+    """Одна модель в кадре. Готовый Draw не меняют: его строка для видеокарты собирается один раз."""
+    __slots__ = ("mesh", "model", "tint", "tex", "shadow", "gloss", "_raw")
 
     def __init__(self, mesh, model=None, tint=WHITE, tex=None, shadow=True, gloss=0.25):
         self.mesh, self.model = mesh, model if model is not None else QMatrix4x4()
         self.tint, self.tex, self.shadow, self.gloss = tint, tex, shadow, gloss
+        self._raw = None
+
+    def raw(self):
+        """Матрица, цвет и блеск байтами."""
+        hit = self._raw
+        if hit is None:
+            hit = self._raw = _row(*self.model.data(), *self.tint.toTuple(), self.gloss, 0.0, 0.0, 0.0)
+        return hit
 
 
 # ------------------------------------------------------------------ видеокарта
@@ -474,6 +511,10 @@ class Program:
         if self.last.get(name) == value:
             return None
         self.last[name] = value
+        return self.at(name)
+
+    def at(self, name):
+        """Номер параметра, чтобы менять его напрямую много раз за кадр."""
         if name not in self.loc:
             self.loc[name] = self.pr.uniformLocation(name)
         return self.loc[name]
@@ -496,17 +537,19 @@ class Program:
 
 
 class Target:
-    """Буферы кадра одного размера и качества."""
+    """Буферы кадра одного размера и качества. w×h — кадр на экране, size — внутренний размер."""
 
-    def __init__(self, gl, w, h, quality):
+    def __init__(self, gl, w, h, quality, scale=1.0):
         fbo = self._fbo
-        self.key, self.size = (w, h, quality), (w, h)
+        self.key, self.out = (w, h, quality, scale), (w, h)
+        self.size = w, h = round(w * scale), round(h * scale)
         self.ms = fbo(w, h, GL_RGBA8, SAMPLES[quality], True)
         self.flat = fbo(w, h, GL_RGBA8)
-        self.image = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        self.small = self.image = None          # нужны, только если кадр читают в память
         self.geom, self.ao, self.bloom = None, (), []
         if not (self.ms.isValid() and self.flat.isValid()):
             raise GLError("видеокарте не хватило памяти на кадр")
+        smooth = [self.flat.texture()]
         if quality:
             hw, hh = (w + 1) // 2, (h + 1) // 2
             self.geom = fbo(hw, hh, GL_RGBA32F, depth=True)
@@ -514,17 +557,37 @@ class Target:
             self.ao = fbo(hw, hh, GL_R8), fbo(hw, hh, GL_R8)
             for i in (2, 3, 4):
                 self.bloom.append(fbo(max(1, w >> i), max(1, h >> i), GL_RGBA16F))
-            for t in (self.geom.textures()[1], *(b.texture() for b in self.bloom)):
-                gl.glBindTexture(GL_TEXTURE_2D, t)
-                gl.glTexParameteri(GL_TEXTURE_2D, GL_MIN_FILTER, GL_LINEAR)
-                gl.glTexParameteri(GL_TEXTURE_2D, GL_MAG_FILTER, GL_LINEAR)
+            smooth += [self.geom.textures()[1], *(b.texture() for b in self.bloom)]
+        for t in smooth:
+            gl.glBindTexture(GL_TEXTURE_2D, t)
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_MIN_FILTER, GL_LINEAR)
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_MAG_FILTER, GL_LINEAR)
         self.ok = all(f.isValid() for f in (self.geom, *self.ao, *self.bloom) if f)
 
-    def read(self, gl):
+    def step(self, w, h):
+        """uStep для SHRINK_FRAG: четверть точки экрана w×h."""
+        return (0.0, 0.0) if self.size == (w, h) else (0.25 / w, 0.25 / h)
+
+    def read(self, dev):
         """Готовый кадр. Память картинки одна на все кадры: это вдвое быстрее, чем toImage()."""
-        self.flat.bind()
-        gl.glReadPixels(0, 0, *self.size, GL_BGRA, GL_UNSIGNED_BYTE, self.image.bits())
-        self.flat.release()
+        gl, src = dev.gl, self.flat
+        if self.image is None:
+            self.image = QImage(*self.out, QImage.Format_ARGB32_Premultiplied)
+            if self.size != self.out:
+                self.small = self._fbo(*self.out, GL_RGBA8)
+        if self.small is not None:
+            gl.glDisable(GL_DEPTH_TEST)
+            gl.glDisable(GL_BLEND)
+            dev.empty.bind()
+            dev.shrink.bind()
+            dev.shrink.set("uStep", QVector2D(*self.step(*self.out)))
+            gl.glBindTexture(GL_TEXTURE_2D, src.texture())
+            dev._screen(self.small)
+            dev.empty.release()
+            src = self.small
+        src.bind()
+        gl.glReadPixels(0, 0, *self.out, GL_BGRA, GL_UNSIGNED_BYTE, self.image.bits())
+        src.release()
         return QImage(self.image)               # если прошлый кадр ещё нужен, bits() сам сделает копию
 
     @staticmethod
@@ -538,6 +601,51 @@ class Target:
 
 
 FLIP = QMatrix4x4(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)      # рисуем вверх ногами: так читает QImage
+
+
+class Home:
+    """То, чем контексты OpenGL не делятся: буферы кадра и описания вершин. Свой набор есть у невидимого
+    контекста и у слоя, который показывает офис на экране; модели, картинки и шейдеры у них общие."""
+
+    def __init__(self, ctx):
+        self.gl, self.gx = ctx.functions(), ctx.extraFunctions()
+        self.empty = QOpenGLVertexArrayObject()
+        self.empty.create()
+        self.vaos = {}                          # номер буфера вершин -> его описание
+        self.targets = {}
+        self.shadow, self.shadow_of = None, None        # буфер тени и карта, к которой он привязан
+        self.clock = GpuClock()
+
+    def free(self):
+        """Вызывать, пока контекст включён."""
+        self.targets.clear()
+        self.shadow = self.clock.query = None
+        for v in (self.empty, *self.vaos.values()):
+            v.destroy()
+        self.vaos.clear()
+
+
+class GpuClock:
+    """Сколько секунд видеокарта рисует кадр. Ответа не ждём: он приходит через кадр-другой."""
+
+    def __init__(self):
+        self.spent = 0.0
+        self.waiting = self.open = False
+        self.query = QOpenGLTimerQuery()
+        self.works = self.query.create()
+
+    def begin(self):
+        if self.waiting and self.query.isResultAvailable():
+            self.spent = self.query.waitForResult() / 1e9
+            self.waiting = False
+        if self.works and not self.waiting:
+            self.query.begin()
+            self.open = True
+
+    def end(self):
+        if self.open:
+            self.query.end()
+            self.open, self.waiting = False, True
 
 
 class Workshop:
@@ -625,12 +733,16 @@ class Device:
     quality можно менять в любой момент; при adaptive оно само снижается, если кадры медленные.
     """
 
+    POOL = 32 << 20                     # размер общего буфера вершин, байт
+
     def __init__(self):
         fmt = QSurfaceFormat()
         fmt.setVersion(3, 3)
         fmt.setProfile(QSurfaceFormat.CoreProfile)
         self.ctx = QOpenGLContext()
         self.ctx.setFormat(fmt)
+        if QOpenGLContext.globalShareContext() is not None:
+            self.ctx.setShareContext(QOpenGLContext.globalShareContext())       # см. glview.py
         if not self.ctx.create():
             raise GLError("не удалось создать контекст OpenGL")
         self.surface = QOffscreenSurface()
@@ -639,7 +751,9 @@ class Device:
         if not self.surface.isValid() or not self.ctx.makeCurrent(self.surface):
             raise GLError("не удалось включить OpenGL")
         got = self.ctx.format()
-        self.gl, self.gx = self.ctx.functions(), self.ctx.extraFunctions()
+        self.closed = False
+        self.own = Home(self.ctx)
+        self.use(self.own)
         self.name = str(self.gl.glGetString(GL_RENDERER))
         if (got.majorVersion(), got.minorVersion()) < (3, 3):
             raise GLError(f"нужен OpenGL 3.3, есть {got.majorVersion()}.{got.minorVersion()}")
@@ -647,7 +761,8 @@ class Device:
             raise GLError(f"OpenGL без видеокарты ({self.name})")
         self.quality, self.adaptive = QUALITY, True
         self.times, self.fresh = [], True       # длительность последних кадров; fresh — кадр с загрузкой, не в счёт
-        self.meshes, self.textures, self.targets = {}, {}, {}
+        self.meshes, self.textures = {}, {}
+        self.pools = []                         # буферы вершин: [буфер, занято, размер]
         self.workshop = Workshop()
         loop = QAbstractEventDispatcher.instance()
         if loop is not None:
@@ -659,20 +774,37 @@ class Device:
         self.occlusion = Program(SCREEN, AO_FRAG, uGeom=T_GEOM)
         self.blur = Program(SCREEN, BLUR_FRAG, uAO=T_AO, uGeom=T_GEOM)
         self.bloom = Program(SCREEN, BLOOM_FRAG, uTex=T_TEX)
-        self.empty = QOpenGLVertexArrayObject()
-        self.empty.create()
+        self.shrink = Program(SHRINK, SHRINK_FRAG, uTex=T_TEX)
         self.inst = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
         self.inst.setUsagePattern(QOpenGLBuffer.StreamDraw)
         self.inst.create()
         self.inst_tex = QOpenGLTexture(QOpenGLTexture.TargetBuffer)
         self.inst_tex.create()
-        self.shadow = self.shadow_tex = None
+        self.shadow_tex = None
         self._shadow_map()
 
+    def use(self, home):
+        """Дальше рисовать в этом контексте (он уже включён)."""
+        self.home, self.gl, self.gx, self.empty = home, home.gl, home.gx, home.empty
+
+    def _current(self):
+        """Включить контекст. На экране он уже включён: переключение туда-обратно стоит треть миллисекунды."""
+        return self.home is not self.own or self.ctx.makeCurrent(self.surface)
+
     def _shadow_map(self):
-        size = SHADOW_SIZE[self.quality]
-        if self.shadow is not None and self.shadow.width() == size:
+        size, home = SHADOW_SIZE[self.quality], self.home
+        if self.shadow_tex is None or self.shadow_tex.width() != size:
+            self._new_shadow(size)
+        if home.shadow_of is self.shadow_tex:
             return
+        home.shadow, home.shadow_of = Target._fbo(size, size, GL_R8), self.shadow_tex
+        home.shadow.bind()
+        self.gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                       self.shadow_tex.textureId(), 0)
+        if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
+            raise GLError("видеокарта не поддерживает карту теней")
+
+    def _new_shadow(self, size):
         if self.shadow_tex is not None:
             self.shadow_tex.destroy()
         t = self.shadow_tex = QOpenGLTexture(QOpenGLTexture.Target2D)
@@ -684,11 +816,6 @@ class Device:
         t.setWrapMode(QOpenGLTexture.ClampToEdge)
         t.setComparisonMode(QOpenGLTexture.CompareRefToTexture)
         t.setComparisonFunction(QOpenGLTexture.CompareLessEqual)
-        self.shadow = Target._fbo(size, size, GL_R8)
-        self.shadow.bind()
-        self.gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t.textureId(), 0)
-        if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
-            raise GLError("видеокарта не поддерживает карту теней")
 
     def prepare(self, key, build):
         """Построить модель в фоне: она скоро понадобится."""
@@ -700,28 +827,51 @@ class Device:
         hit = self.meshes.get(key)
         if hit is None:
             raw = self.workshop.take(key) or build().data.tobytes()
-            self.ctx.makeCurrent(self.surface)
-            vao = QOpenGLVertexArrayObject()
-            vao.create()
-            vao.bind()
+            self._current()
+            hit = self.meshes[key] = self._store(raw)
+            self.fresh = True
+        return hit
+
+    def _store(self, raw):
+        """Вершины модели — в общий буфер: между моделями не надо переключать буферы, а это самая
+        долгая часть кадра. Возвращает (номер буфера, первая вершина, сколько вершин)."""
+        size = len(raw)
+        n = next((i for i, (_, used, room) in enumerate(self.pools) if used + size <= room), None)
+        if n is None:
             vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
             vbo.create()
             vbo.bind()
-            vbo.allocate(raw, len(raw))
+            room = max(self.POOL, size)
+            vbo.allocate(room)
+            n = len(self.pools)
+            self.pools.append([vbo, 0, room])
+        pool = self.pools[n]
+        first = pool[1]
+        pool[0].bind()
+        pool[0].write(first, raw, size)
+        pool[0].release()
+        pool[1] += size
+        return n, first // 40, size // 40
+
+    def _vao(self, n):
+        """Описание вершин буфера n в нынешнем контексте."""
+        vao = self.home.vaos.get(n)
+        if vao is None:
+            vao = self.home.vaos[n] = QOpenGLVertexArrayObject()
+            vao.create()
+            vao.bind()
+            self.pools[n][0].bind()
             for loc, off, size in ((0, 0, 3), (1, 12, 3), (2, 24, 4)):
                 self.main.pr.enableAttributeArray(loc)
                 self.main.pr.setAttributeBuffer(loc, GL_FLOAT, off, size, 40)
-            vao.release()
-            vbo.release()
-            hit = self.meshes[key] = (vao, vbo, len(raw) // 40)
-            self.fresh = True
-        return hit
+            self.pools[n][0].release()
+        return vao
 
     def texture(self, key, paint):
         """Картинка по ключу; paint() -> QImage вызывается один раз."""
         hit = self.textures.get(key)
         if hit is None:
-            self.ctx.makeCurrent(self.surface)
+            self._current()
             hit = QOpenGLTexture(paint())
             hit.setMinMagFilters(QOpenGLTexture.LinearMipMapLinear, QOpenGLTexture.Linear)
             hit.setWrapMode(QOpenGLTexture.ClampToEdge)
@@ -730,23 +880,22 @@ class Device:
             self.fresh = True
         return hit
 
-    @staticmethod
-    def _free(item):
-        for x in (item[:2] if isinstance(item, tuple) else (item,)):
-            x.destroy()
-
     def _target(self, w, h):
-        key = (w, h, self.quality)
-        hit = self.targets.pop(key, None)
+        scale = RENDER_SCALE[self.quality]
+        if scale > 1:                           # запас чёткости, но не больше MAX_PIXELS; мельче экрана не бывает
+            scale = max(1.0, min(scale, math.sqrt(MAX_PIXELS / (w * h))))
+        key = (w, h, self.quality, scale)
+        targets = self.home.targets
+        hit = targets.pop(key, None)
         if hit is None:
             self.fresh = True
-            hit = Target(self.gl, w, h, self.quality)
+            hit = Target(self.gl, w, h, self.quality, scale)
             if not hit.ok:                      # нет нужных форматов: обойдёмся без затенения углов
                 self.quality = 0
                 return self._target(w, h)
-        self.targets[key] = hit
-        while len(self.targets) > 2:            # игра и меню; при растягивании окна старые не копим
-            self.targets.pop(next(iter(self.targets)))
+        targets[key] = hit
+        while len(targets) > 2:                 # игра и меню; при растягивании окна старые не копим
+            targets.pop(next(iter(targets)))
         return hit
 
     def _upload(self, solid, clear):
@@ -768,16 +917,13 @@ class Device:
             else:
                 runs.append([d])
                 last = key
-        data, out, n = array("f"), [], 0
+        rows, out, n = [], [], 0
         for run in runs:
-            for d in run:
-                data.extend(d.model.data())
-                data.extend(d.tint.toTuple())
-                data.extend((d.gloss, 0.0, 0.0, 0.0))
+            rows += [d.raw() for d in run]
             d = run[0]
             out.append((d.mesh, d.tex, d.shadow, n, len(run)))
             n += len(run)
-        raw = data.tobytes()
+        raw = b"".join(rows)
         self.inst.bind()
         self.inst.allocate(raw, len(raw))
         self.inst.release()
@@ -788,8 +934,9 @@ class Device:
         return out[:first_clear], out[first_clear:]
 
     def _draw(self, pr, groups, shadow=False):
-        draw = self.gx.glDrawArraysInstanced
-        for mesh, tex, casts, base, count in groups:
+        draw, set_base, base_at = self.gx.glDrawArraysInstanced, pr.pr.setUniformValue1i, pr.at("uBase")
+        pool = None
+        for (n, first, size), tex, casts, base, count in groups:
             if shadow:
                 if not casts:
                     continue
@@ -797,9 +944,11 @@ class Device:
                 pr.int("uTextured", int(tex is not None))
                 if tex is not None:
                     tex.bind()
-            pr.int("uBase", base)
-            mesh[0].bind()
-            draw(GL_TRIANGLES, 0, mesh[2], count)
+            if n != pool:
+                self._vao(n).bind()
+                pool = n
+            set_base(base_at, base)
+            draw(GL_TRIANGLES, first, size, count)
 
     def _screen(self, target):
         """Проход по всем точкам буфера."""
@@ -865,20 +1014,28 @@ class Device:
         gl.glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         step(tg.bloom[0].texture(), tg.flat, 0.40)
 
-    def render(self, w, h, view_proj, eye, sun_proj, sun_dir, solid, clear=(), lights=(), bounce="#a08c84"):
-        """Кадр w×h с прозрачным фоном. solid — обычные модели, clear — прозрачные, рисуются последними.
+    def render(self, *args, **kw):
+        """Кадр картинкой QImage; параметры как у draw. None — видеокарта не отвечает."""
+        tg = self.draw(*args, **kw)
+        return None if tg is None else tg.read(self)
+
+    def draw(self, w, h, view_proj, eye, sun_proj, sun_dir, solid, clear=(), lights=(), bounce="#a08c84"):
+        """Рисует кадр w×h с прозрачным фоном и возвращает его Target (сам кадр — в flat).
+
+        solid — обычные модели, clear — прозрачные, рисуются последними.
 
         bounce — цвет света, отражённого от пола на бока и низ предметов.
         """
         start = time.perf_counter()
-        if not self.ctx.makeCurrent(self.surface):
+        if not self._current():
             return None
-        gl = self.gl
+        gl, clock = self.gl, self.home.clock
         try:
             self._shadow_map()
             tg = self._target(w, h)
         except GLError:
             return None
+        clock.begin()
         view_proj = FLIP * view_proj
         gl.glDisable(GL_CULL_FACE)
         gl.glEnable(GL_DEPTH_TEST)
@@ -887,8 +1044,8 @@ class Device:
         gl.glClearColor(0, 0, 0, 0)
         opaque, glass = self._upload(solid, clear)
 
-        self.shadow.bind()
-        size = self.shadow.width()
+        self.home.shadow.bind()
+        size = SHADOW_SIZE[self.quality]
         gl.glViewport(0, 0, size, size)
         gl.glClear(GL_DEPTH)
         self.depth.bind()
@@ -898,7 +1055,7 @@ class Device:
             self._corners(tg, view_proj, opaque)
 
         tg.ms.bind()
-        gl.glViewport(0, 0, w, h)
+        gl.glViewport(0, 0, *tg.size)
         gl.glEnable(GL_MULTISAMPLE)
         gl.glClear(GL_COLOR | GL_DEPTH)
         pr, taps = self.main, SHADOW_TAPS[self.quality]
@@ -929,9 +1086,10 @@ class Device:
             self._glow(tg)
         self.empty.bind()
         self.empty.release()
-        img = tg.read(gl)
-        self._watch(time.perf_counter() - start)
-        return img
+        clock.end()
+        gl.glFlush()                            # кадр покажет другой контекст: ему нужны готовые команды
+        self._watch(max(clock.spent, time.perf_counter() - start))
+        return tg
 
     def _watch(self, spent):
         """Медленная видеокарта: снижаем качество, пока кадры не станут быстрыми."""
@@ -945,16 +1103,20 @@ class Device:
             self.times.clear()
 
     def close(self):
+        """Освободить видеопамять. Второй вызов ничего не делает."""
         self.workshop.close()
+        if self.closed or QCoreApplication.instance() is None:
+            return
+        self.closed = True
         if self.ctx.makeCurrent(self.surface):
-            for store in (self.meshes, self.textures):
-                for item in store.values():
-                    self._free(item)
-                store.clear()
-            self.targets.clear()
-            for x in (self.shadow_tex, self.inst_tex, self.inst, self.empty):
+            self.use(self.own)
+            self.own.free()
+            for x in (*self.textures.values(), *(p[0] for p in self.pools), self.shadow_tex, self.inst_tex, self.inst):
                 x.destroy()
-            self.shadow = self.main = self.depth = self.geom = self.occlusion = self.blur = self.bloom = None
+            self.textures.clear()
+            self.meshes.clear()
+            self.pools.clear()
+            self.main = self.depth = self.geom = self.occlusion = self.blur = self.bloom = self.shrink = None
             self.ctx.doneCurrent()
 
 
@@ -968,6 +1130,7 @@ def device():
         try:
             _device = Device()
             QCoreApplication.instance().aboutToQuit.connect(_device.close)
+            atexit.register(_device.close)      # программа закончилась без цикла событий (тесты, скрипты)
         except GLError as e:
             _device = e
     if isinstance(_device, GLError):
