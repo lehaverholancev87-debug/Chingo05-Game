@@ -118,6 +118,17 @@ def _build(fn, *args):
     return m
 
 
+def _model(key):
+    """Модель по её ключу: (что, параметры...)."""
+    what, *args = key
+    if what == "island":
+        return M.island(*args)
+    if what == "shape":
+        return _build(SHAPES[args[0]])
+    fn = {"tray": M.tray, "desk": M.desk, "folder": M.folder, "leds": _leds, "code": _code_window}.get(what)
+    return _build(fn or getattr(M, "bot_" + what), *args)
+
+
 # ------------------------------------------------------------------ рисовальщик
 class Office3DRenderer(IsoOfficeRenderer):
     WORLD_W = WORLD_W
@@ -129,6 +140,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         self.lost = False               # видеокарта перестала отвечать: офис пора рисовать по-старому
         self._facing = {}               # id бота -> куда смотрит сейчас (угол)
         self._last_t = None
+        self._prepared = None           # для какого ранга модели уже заказаны
         self._kept = {}                 # модели, которые не меняются от кадра к кадру: готовые Draw
         self._sun = self._sun_proj()
         self.set_view(TURN, PITCH)
@@ -240,8 +252,29 @@ class Office3DRenderer(IsoOfficeRenderer):
         p.drawImage(QRectF(0, 0, vw, vh), img)
         p.restore()
 
+    def _mesh(self, *key):
+        return self.dev.mesh(key, lambda: _model(key))
+
     def _shape(self, name):
-        return self.dev.mesh(("shape", name), lambda: _build(SHAPES[name]))
+        return self._mesh("shape", name)
+
+    def _prepare(self, ti):
+        """Заказать в фоне всё, что может появиться: столы, любых ботов и офис следующего ранга."""
+        if self._prepared == ti:
+            return
+        self._prepared = ti
+        keys = [("desk", ti, kind) for kind in C.TASK_ORDER]
+        for i, c in enumerate(C.BOT_COLORS):
+            c = bot_color(c)
+            keys += [("torso", c, i + 1, True), ("head", c), ("arms", c), ("torso", c, i + 1, False), ("foot", c),
+                     ("arm", -1, c), ("arm", 1, c)]
+        keys += [("folder", kind) for kind in C.TASK_ORDER] + [("leds", i) for i in range(-1, 5)]
+        keys += [("eyes", mood) for mood in ("open", "happy", "tired", "error")]
+        keys += [("code", i) for i in range(CODE_STEPS)] + [("shape", name) for name in SHAPES]
+        if ti + 1 < len(THEMES):
+            keys += [("island", ti + 1)] + [("desk", ti + 1, kind) for kind in C.TASK_ORDER]
+        for key in keys:
+            self.dev.prepare(key, lambda key=key: _model(key))
 
     def _keep(self, key, make):
         """Неизменная часть кадра: make() вызывается один раз."""
@@ -275,14 +308,14 @@ class Office3DRenderer(IsoOfficeRenderer):
         if hover:
             clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
             clear.append(Draw(shape("border"), place(*hover), _tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
+        self._prepare(ti)
         return solid, clear, lights, heads
 
     def _still(self, ti):
         """То, что стоит на месте весь ранг: остров, приём, отправка и кофемашина."""
-        dev = self.dev
-        return [Draw(dev.mesh(("island", ti), lambda: M.island(ti)), gloss=0.12),
+        return [Draw(self._mesh("island", ti), gloss=0.12),
                 Draw(self._shape("coffee"), place(*C.COFFEE_POS), gloss=0.6),
-                *(Draw(dev.mesh(("tray", kind), lambda k=kind: _build(M.tray, k)), place(*pos), gloss=0.35)
+                *(Draw(self._mesh("tray", kind), place(*pos), gloss=0.35)
                   for kind, pos in (("in", C.INBOX_POS), ("out", C.OUTBOX_POS)))]
 
     @staticmethod
@@ -307,7 +340,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         if self._working(desk.user):
             col, c = T.TASK[kind], desk.user.cmd
             i = int(t * 0.42 / CODE_ROWS * CODE_STEPS * 5 + desk.x * 7) % CODE_STEPS          # код бежит вверх
-            solid.append(Draw(self.dev.mesh(("code", i), lambda: _build(_code_window, i)), idle.model,
+            solid.append(Draw(self._mesh("code", i), idle.model,
                               tex=self.dev.texture(("code", kind), lambda: self._code_picture(kind)), shadow=False,
                               gloss=0))
             pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
@@ -331,13 +364,13 @@ class Office3DRenderer(IsoOfficeRenderer):
         dev, kind, col = self.dev, desk.kind, T.TASK[desk.kind]
         base = place(desk.x + 0.5, desk.y + 0.5, scale=k) * place(-0.5, -0.5)
         x, z, w, h, y = M.SCREEN
-        body = Draw(dev.mesh(("desk", ti, kind), lambda: _build(M.desk, ti, kind)), base, gloss=0.35)
+        body = Draw(self._mesh("desk", ti, kind), base, gloss=0.35)
         idle = Draw(self._shape("photo"), base * place(x, y, z, scale=(w, 1.0, h)), shadow=False, gloss=0,
                     tex=dev.texture(("screen", kind), lambda: self._idle_picture(kind)))
         claimed = Draw(self._shape("glow"), base * place(x + w - 0.045, y + 0.004, z + h - 0.045,
                                                          scale=(0.026, 0.012, 0.026)),
                        _tint(T.WARN), shadow=False)
-        leds = [Draw(dev.mesh(("leds", i), lambda i=i: _build(_leds, i)), base, shadow=False, gloss=0)
+        leds = [Draw(self._mesh("leds", i), base, shadow=False, gloss=0)
                 for i in range(-1, 5)] if kind == "ai" else None
         track = Draw(self._shape("card"), base * place(x + 0.03, y + 0.003, z + 0.025, scale=(w - 0.06, 1.0, 0.065)),
                      _tint(darken(col, 0.6)), shadow=False, gloss=0)
@@ -388,7 +421,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         return img
 
     def _folder(self, kind):
-        return self.dev.mesh(("folder", kind), lambda: _build(M.folder, kind))
+        return self._mesh("folder", kind)
 
     def _add_trays(self, solid, clear, world, tick, t):
         x, y = C.INBOX_POS
@@ -420,9 +453,6 @@ class Office3DRenderer(IsoOfficeRenderer):
             now += math.remainder(want - now, math.tau) * (1 - math.exp(-self.dt * 14))
         self._facing[b.id] = now
         return now
-
-    def _bot_mesh(self, part, *args):
-        return self.dev.mesh((part, *args), lambda: _build(getattr(M, "bot_" + part), *args))
 
     def _add_bot(self, solid, clear, lights, b, frac, t, cells):
         """Добавляет бота в кадр и возвращает точку над его головой."""
@@ -467,26 +497,26 @@ class Office3DRenderer(IsoOfficeRenderer):
         sxy = 1.5 - sz / 2
         m = place(x, y, lift, turn, (sxy, sxy, sz), roll, lean)
         hue = _tint("#ffb3ad") if b.error else G.WHITE  # у бота с ошибкой краска краснеет
-        solid.append(Draw(self._bot_mesh("torso", color, b.id, not walking), m, hue, gloss=0.7))
+        solid.append(Draw(self._mesh("torso", color, b.id, not walking), m, hue, gloss=0.7))
         if walking:                                     # ступни переступают отдельно от тела
             ground = place(x, y, 0, turn)
             for s in (-1, 1):
                 step = s * math.sin(ph)
-                solid.append(Draw(self._bot_mesh("foot", color),
+                solid.append(Draw(self._mesh("foot", color),
                                   ground * place(s * 0.115, -0.12 * step, max(0.0, s * math.cos(ph)) * 0.09,
                                                                                  pitch=-14 * step), hue, gloss=0.7))
         px, pz = M.SHOULDER
         if left == right:
-            solid.append(Draw(self._bot_mesh("arms", color), m * place(0, 0, pz, pitch=left), hue, gloss=0.7))
+            solid.append(Draw(self._mesh("arms", color), m * place(0, 0, pz, pitch=left), hue, gloss=0.7))
         else:
             for s, a in ((-1, left), (1, right)):
-                solid.append(Draw(self._bot_mesh("arm", s, color), m * place(s * px, 0, pz, pitch=a), hue, gloss=0.7))
+                solid.append(Draw(self._mesh("arm", s, color), m * place(s * px, 0, pz, pitch=a), hue, gloss=0.7))
         head = m * place(0, 0, M.HEAD_Z, look, pitch=nod)
-        solid.append(Draw(self._bot_mesh("head", color), head, hue, gloss=0.9))
+        solid.append(Draw(self._mesh("head", color), head, hue, gloss=0.9))
         # лицо
         mood = "error" if b.error else "tired" if tired else "happy" if done else "open"
         blink = mood == "open" and (t + b.id * 0.83) % 4.3 < 0.13
-        solid.append(Draw(self._bot_mesh("eyes", mood),
+        solid.append(Draw(self._mesh("eyes", mood),
                           head * place(0, 0, M.EYES_Z, scale=(1.0, 1.0, 0.18) if blink else None),
                           _tint(O.EYE_ERR if b.error else O.EYE_TIRED if tired else O.EYE), shadow=False, gloss=0))
         # лампочка на антенне

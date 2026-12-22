@@ -11,11 +11,13 @@
 
 import functools
 import math
+import sys
 import statistics
+import threading
 import time
 from array import array
 
-from PySide6.QtCore import QCoreApplication, QSize
+from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QSize
 from PySide6.QtGui import (QColor, QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QVector2D,
                            QVector3D, QVector4D)
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
@@ -538,6 +540,85 @@ class Target:
 FLIP = QMatrix4x4(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)      # рисуем вверх ногами: так читает QImage
 
 
+class Workshop:
+    """Строит модели заранее в фоновом потоке, чтобы новый бот или ранг не задерживал кадр.
+
+    Поток делит с интерфейсом один интерпретатор, поэтому пока интерфейс занят, он ждёт.
+    """
+    WAIT_S, GRACE_S = 0.03, 0.002       # дольше не ждём; столько работаем, если не дождались
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.queue, self.ready = {}, {}         # ключ -> build и ключ -> байты вершин
+        self.now, self.done = None, None        # что строится сейчас и событие «построено»
+        self.closed = False
+        self.busy, self.free = False, threading.Event()
+        self.urgent = False                     # модель нужна кадру прямо сейчас: не уступать
+        self.grace = 0.0
+
+    def ui_begin(self):
+        self.free.clear()
+        self.busy = True
+
+    def ui_end(self):
+        self.busy = False
+        self.free.set()
+
+    def _yield(self, _frame, _event, _arg):
+        """Вызывается на входе в каждую функцию фонового потока (sys.settrace)."""
+        if self.busy and not self.urgent and time.perf_counter() >= self.grace:
+            if not self.free.wait(self.WAIT_S):
+                self.grace = time.perf_counter() + self.GRACE_S
+
+    def add(self, key, build):
+        with self.lock:
+            if self.closed or key in self.queue or key in self.ready or key == self.now:
+                return
+            self.queue[key] = build
+            if self.done is None:               # поток живёт, только пока есть работа
+                self.done = threading.Event()
+                threading.Thread(target=self._work, name="models", daemon=True).start()
+
+    def _work(self):
+        sys.settrace(self._yield)
+        while True:
+            with self.lock:
+                if self.closed or not self.queue:
+                    self.now = self.done = None
+                    return
+                self.now = next(iter(self.queue))
+                build, done = self.queue.pop(self.now), self.done
+            try:
+                raw = build().data.tobytes()
+            except Exception:                   # ошибку покажет обычная сборка в кадре
+                raw = None
+            with self.lock:
+                if raw is not None:
+                    self.ready[self.now] = raw
+                self.now, self.done = None, threading.Event()
+            done.set()
+
+    def take(self, key):
+        """Готовые вершины или None, если модель ещё не начинали. Начатую дожидается."""
+        with self.lock:
+            self.queue.pop(key, None)
+            done = self.done if key == self.now else None
+        if done is not None:
+            self.urgent = True
+            self.free.set()
+            done.wait()
+            self.urgent = False
+        with self.lock:
+            return self.ready.pop(key, None)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.free.set()
+            self.queue.clear()
+            self.ready.clear()
+
+
 class Device:
     """Невидимый OpenGL: шейдеры, загруженные модели и картинки. Один на всю игру.
 
@@ -567,6 +648,11 @@ class Device:
         self.quality, self.adaptive = QUALITY, True
         self.times, self.fresh = [], True       # длительность последних кадров; fresh — кадр с загрузкой, не в счёт
         self.meshes, self.textures, self.targets = {}, {}, {}
+        self.workshop = Workshop()
+        loop = QAbstractEventDispatcher.instance()
+        if loop is not None:
+            loop.awake.connect(self.workshop.ui_begin)
+            loop.aboutToBlock.connect(self.workshop.ui_end)
         self.main = Program(VERT, FRAG, uTex=T_TEX, uShadow=T_SHADOW, uInst=T_INST, uAO=T_AO, uGeom=T_GEOM)
         self.depth = Program(SHADOW_VERT, SHADOW_FRAG, uInst=T_INST)
         self.geom = Program(VERT, GEOM_FRAG, uTex=T_TEX, uInst=T_INST)
@@ -604,26 +690,30 @@ class Device:
         if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
             raise GLError("видеокарта не поддерживает карту теней")
 
+    def prepare(self, key, build):
+        """Построить модель в фоне: она скоро понадобится."""
+        if key not in self.meshes:
+            self.workshop.add(key, build)
+
     def mesh(self, key, build):
         """Модель по ключу; build() -> Mesh вызывается один раз."""
         hit = self.meshes.get(key)
         if hit is None:
+            raw = self.workshop.take(key) or build().data.tobytes()
             self.ctx.makeCurrent(self.surface)
-            data = build().data
             vao = QOpenGLVertexArrayObject()
             vao.create()
             vao.bind()
             vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
             vbo.create()
             vbo.bind()
-            raw = data.tobytes()
             vbo.allocate(raw, len(raw))
             for loc, off, size in ((0, 0, 3), (1, 12, 3), (2, 24, 4)):
                 self.main.pr.enableAttributeArray(loc)
                 self.main.pr.setAttributeBuffer(loc, GL_FLOAT, off, size, 40)
             vao.release()
             vbo.release()
-            hit = self.meshes[key] = (vao, vbo, len(data) // 10)
+            hit = self.meshes[key] = (vao, vbo, len(raw) // 40)
             self.fresh = True
         return hit
 
@@ -855,6 +945,7 @@ class Device:
             self.times.clear()
 
     def close(self):
+        self.workshop.close()
         if self.ctx.makeCurrent(self.surface):
             for store in (self.meshes, self.textures):
                 for item in store.values():

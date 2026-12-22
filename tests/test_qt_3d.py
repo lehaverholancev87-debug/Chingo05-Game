@@ -4,12 +4,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
 from office_game import config as C
 from office_game.engine import Task
-from tests.helpers import make_world
+from tests.helpers import make_world, wait_for
 from tests.test_qt_office import QApplication, busy_world
 
 if QApplication is not None:
@@ -59,6 +61,10 @@ class FakeDevice:
 
     def __init__(self):
         self.meshes, self.frames, self.fail = {}, [], False
+        self.ordered = []               # что заказано заранее
+
+    def prepare(self, key, build):
+        self.ordered.append(key)
 
     def mesh(self, key, build):
         if key not in self.meshes:
@@ -75,6 +81,59 @@ class FakeDevice:
         img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
         img.fill(0)
         return img
+
+
+@unittest.skipIf(QApplication is None, "PySide6 не установлен")
+class WorkshopTest(unittest.TestCase):
+    """Модели, которые строятся в фоне."""
+
+    def setUp(self):
+        self.shop = G.Workshop()
+        self.addCleanup(self.shop.close)
+
+    @staticmethod
+    def box():
+        return G.Mesh().box(0, 0, 0, 1, 1, 1, "#ffffff")
+
+    def test_ready_model_is_the_same(self):
+        self.shop.add("a", self.box)
+        self.assertTrue(wait_for(lambda: "a" in self.shop.ready))
+        self.assertEqual(self.shop.take("a"), self.box().data.tobytes())
+        self.assertIsNone(self.shop.take("a"))
+        self.assertTrue(wait_for(lambda: self.shop.done is None))       # работы нет — потока нет
+        self.shop.add("b", self.box)
+        self.assertTrue(wait_for(lambda: "b" in self.shop.ready))
+
+    def test_waits_while_ui_is_busy_but_not_when_needed_now(self):
+        steps, started = [], threading.Event()
+
+        def step():
+            steps.append(1)
+
+        def slow():
+            started.set()
+            for _ in range(200):
+                step()
+                time.sleep(0.001)
+            return self.box()
+        self.shop.WAIT_S = 30
+        self.shop.ui_begin()
+        self.shop.add("a", slow)
+        time.sleep(0.05)
+        self.assertEqual(steps, [])                     # интерфейс занят: стоим
+        self.shop.ui_end()
+        self.assertTrue(started.wait(3))
+        self.shop.ui_begin()
+        t = time.perf_counter()
+        self.assertTrue(self.shop.take("a"))            # модель нужна кадру: достраиваем сразу
+        self.assertLess(time.perf_counter() - t, 5)
+        self.assertEqual(len(steps), 200)
+
+    def test_broken_model_is_left_to_the_frame(self):
+        self.shop.add("bad", lambda: 1 / 0)
+        self.shop.add("good", self.box)
+        self.assertTrue(wait_for(lambda: "good" in self.shop.ready))
+        self.assertIsNone(self.shop.take("bad"))
 
 
 @unittest.skipIf(QApplication is None, "PySide6 не установлен")
@@ -239,6 +298,20 @@ class Office3DTest(unittest.TestCase):
         self.assertEqual(mood(), ["tired"])
         b.error = True
         self.assertEqual(mood(), ["error"])
+
+    def test_new_bots_and_next_rank_are_ordered_in_advance(self):
+        self.paint(make_world())
+        ordered = set(self.dev.ordered)
+        before = set(self.dev.meshes)
+        w = busy_world()
+        for rank in (0, 1):
+            w.rank_index = rank
+            for t in range(6):
+                self.paint(w, t=2 + t * 0.7, hover=(1, 1))
+        self.assertEqual(set(self.dev.meshes) - before - ordered, set())
+        self.dev.ordered.clear()
+        self.paint(w, t=9)
+        self.assertEqual(self.dev.ordered, [])          # один раз на ранг
 
     def test_bot_turns_smoothly_the_short_way(self):
         w = make_world()
