@@ -17,6 +17,7 @@ from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPaint
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from .. import config as C
+from ..i18n import tr
 from . import style as S
 from . import glview, theme as T
 from .widgets import Button
@@ -45,7 +46,7 @@ def make_renderer():
             r = Office3DRenderer()
             return r, r.room
         except (ImportError, RuntimeError) as e:     # нет видеокарты или OpenGL: играть всё равно можно
-            print(f"3D недоступно ({e}), офис будет плоским.", file=sys.stderr)
+            print(tr("3D недоступно ({e}), офис будет плоским.", e=e), file=sys.stderr)
             os.environ["OFFICE_VIEW"] = "2d"
     if view == "iso":                                # прототип: офис в изометрии
         from .office_iso import IsoOfficeRenderer
@@ -167,11 +168,11 @@ class StatsCard(Floating):
         for key in ("income", "rank"):
             x = ox + cols[key][0] - 18
             p.fillRect(QRectF(x, oy + 14, 1, self.ch - 28), S.qc(T.BORDER_SOFT))
-        cap("money", "Баланс")
+        cap("money", tr("Баланс"))
         val("money", self.v["money"], self.f_money, T.MONEY)
-        cap("income", "В минуту")
+        cap("income", tr("В минуту"))
         val("income", self.v["income"], self.f_val, T.TEXT)
-        cap("inbox", "Входящие")
+        cap("inbox", tr("Входящие"))
         val("inbox", self.v["inbox"], self.f_val, T.WARN if self.v["inbox_warn"] else T.TEXT)
         if self.v["inbox_warn"]:
             fm = QFontMetrics(self.f_val)
@@ -181,7 +182,7 @@ class StatsCard(Floating):
             p.drawEllipse(QPointF(x, oy + 37), 3, 3)
 
         rx, rw = cols["rank"]
-        cap("rank", "Ранг")
+        cap("rank", tr("Ранг"))
         p.setFont(self.f_small)
         p.setPen(S.qc(T.MUTED))
         p.drawText(QRectF(ox + rx, oy + 9, rw, 16), Qt.AlignRight | Qt.AlignVCenter, self.v["next"])
@@ -247,13 +248,13 @@ class ZoomBar(Floating):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(self.PAD + 5, self.PAD + 5, self.PAD + 5, self.PAD + 5)
         lay.setSpacing(2)
-        self.b_out = Button("", "minus", "ghost", tip="Отдалить (−)", height=30)
-        self.b_in = Button("", "plus", "ghost", tip="Приблизить (+)", height=30)
+        self.b_out = Button("", "minus", "ghost", tip=tr("Отдалить (−)"), height=30)
+        self.b_in = Button("", "plus", "ghost", tip=tr("Приблизить (+)"), height=30)
         self.lbl = QWidget()
         self.lbl.setFixedWidth(52)
         self.lbl.paintEvent = self._paint_pct
         self.pct = "100%"
-        self.b_fit = Button("Вписать", "fit", "ghost", tip="Вписать офис в окно (F или Home)", height=30)
+        self.b_fit = Button(tr("Вписать"), "fit", "ghost", tip=tr("Вписать офис в окно (F или Home)"), height=30)
         lay.addWidget(self.b_out)
         lay.addWidget(self.lbl)
         lay.addWidget(self.b_in)
@@ -563,24 +564,24 @@ class OfficeView(QWidget):
             return
         x, y = self.hover_cell
         w = self.app.world
-        what = "пол"
+        what = tr("пол")
         if (x, y) == C.INBOX_POS:
-            what = "«Входящие»: bot.take()"
+            what = tr("«Входящие»: bot.take()")
         elif (x, y) == C.OUTBOX_POS:
-            what = "«Отправка»: bot.deliver()"
+            what = tr("«Отправка»: bot.deliver()")
         elif (x, y) == C.COFFEE_POS:
-            what = "кофемашина: bot.drink()"
+            what = tr("кофемашина: bot.drink()")
         else:
             with w.lock:
                 d = w.desk_at(x, y)
             if d:
-                what = f"стол «{C.TASK_TYPES[d.kind]['name']}»: bot.work()"
+                what = tr("стол «{kind}»: bot.work()", kind=C.TASK_TYPES[d.kind]["name"])
             elif (x, y) in C.DESK_SLOTS:
-                what = "место под новый стол"
+                what = tr("место под новый стол")
         with w.lock:
             bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
-        extra = f"   ·   боты: {', '.join(bots)}" if bots else ""
-        self.hover_pill.set_text(f"Клетка ({x}, {y}) — {what}{extra}")
+        extra = tr("   ·   боты: {bots}", bots=", ".join(bots)) if bots else ""
+        self.hover_pill.set_text(tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))
         if not self.hover_pill.isVisible():
             self.hover_pill.show()
         self.layout_overlays()

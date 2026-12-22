@@ -60,6 +60,7 @@ from dataclasses import dataclass
 
 from . import theme as T
 from .editor import mono_family
+from .i18n import tr
 
 
 @dataclass(frozen=True)
@@ -153,13 +154,13 @@ class Debugger:
 def where_text(state):
     """«Бот 2 · main:14» для подписи; пусто, если показывать нечего."""
     if state.bot_id is None:
-        return "Нет ботов"
+        return tr("Нет ботов")
     if not state.running:
-        return f"Бот {state.bot_id} · не запущен"
+        return tr("Бот {n} · не запущен", n=state.bot_id)
     if state.line is None:
-        return f"Бот {state.bot_id} · закончил"
-    name = state.script if state.script is not None else "код"
-    return f"Бот {state.bot_id} · {name}:{state.line}"
+        return tr("Бот {n} · закончил", n=state.bot_id)
+    name = state.script if state.script is not None else tr("код")
+    return tr("Бот {n} · {name}:{line}", n=state.bot_id, name=name, line=state.line)
 
 
 # ------------------------------------------------------------------ виджеты
@@ -252,7 +253,7 @@ class _BotChip(tk.Frame):
         self.dot = tk.Canvas(self, width=10, height=10, highlightthickness=0, bg=T.SURFACE)
         self.dot.create_oval(1, 1, 9, 9, fill=color, outline="")
         self.dot.pack(side="left", padx=(pad, 2 if compact else T.SP1), pady=T.SP1)
-        text = str(bot_id) if compact else f"Бот {bot_id}"
+        text = str(bot_id) if compact else tr("Бот {n}", n=bot_id)
         self.lbl = tk.Label(self, text=text, font=T.FONT_SMALL, bg=T.SURFACE, fg=T.MUTED)
         self.lbl.pack(side="left", padx=(0, pad), pady=T.SP1)
         self.selected = None
@@ -287,9 +288,9 @@ class DebugBar(tk.Frame):
         self.on_select_bot = on_select_bot
         bg = self.cget("bg")
 
-        self.btn_pause = _FlatButton(self, "Пауза", debugger.toggle, icon="pause")
+        self.btn_pause = _FlatButton(self, tr("Пауза"), debugger.toggle, icon="pause")
         self.btn_pause.pack(side="left", padx=(T.SP2, T.SP1), pady=T.SP2)
-        self.btn_step = _FlatButton(self, "Шаг", debugger.step, icon="step")
+        self.btn_step = _FlatButton(self, tr("Шаг"), debugger.step, icon="step")
         self.btn_step.pack(side="left", padx=(0, T.SP2), pady=T.SP2)
         tk.Frame(self, width=1, bg=T.BORDER).pack(side="left", fill="y", pady=T.SP2)
 
@@ -333,16 +334,16 @@ class DebugBar(tk.Frame):
             c.set_selected(c.bot_id == st.bot_id)
 
         if st.paused:
-            self.btn_pause.set(text="Продолжить", kind="primary", icon="play")
+            self.btn_pause.set(text=tr("Продолжить"), kind="primary", icon="play")
         else:
-            self.btn_pause.set(text="Пауза", kind="secondary", icon="pause")
+            self.btn_pause.set(text=tr("Пауза"), kind="secondary", icon="pause")
         self.btn_step.set(enabled=st.running and st.bot_id is not None)
 
         if st.paused and st.running:
-            state_text = "шаг…" if st.stepping else ("пауза" if st.waiting else "доделывает команду")
+            state_text = tr("шаг…") if st.stepping else (tr("пауза") if st.waiting else tr("доделывает команду"))
             fg = T.ACCENT if st.waiting else T.MUTED
         elif st.paused:
-            state_text, fg = "пауза при запуске", T.MUTED
+            state_text, fg = tr("пауза при запуске"), T.MUTED
         else:
             state_text, fg = "", T.MUTED
         self.lbl_state.configure(text=state_text, fg=fg)

@@ -1,0 +1,584 @@
+"""Английские тексты игры: русский текст из кода -> перевод (см. i18n.py).
+
+Подстановки {имя} в обеих строках одинаковые. Справка и примеры кода — в docs_en.py."""
+
+TEXTS = {
+    # --- config.py
+    "Документы": "Documents",
+    "Код": "Code",
+    "Дизайн": "Design",
+    "Нейросети": "AI",
+    "Циклы": "Loops",
+    "Открывает while и for: программа повторяется сама": "Unlocks while and for: the program repeats by itself",
+    "Кофемашина": "Coffee machine",
+    "Открывает bot.drink(): энергия снова полная": "Unlocks bot.drink(): full energy again",
+    "Условия": "Conditions",
+    "if, not, сравнения, bot.wait": "if, not, comparisons, bot.wait",
+    "Открывает if, else, not, сравнения и bot.wait()": "Unlocks if, else, not, comparisons and bot.wait()",
+    "Датчики бота": "Bot sensors",
+    "Бот знает, где он, что несёт и сколько у него энергии":
+        "The bot knows where it is, what it carries and how much energy it has",
+    "Переменные и функции": "Variables and functions",
+    "Открывает переменные и свои команды через def": "Unlocks variables and your own commands with def",
+    "Карта офиса": "Office map",
+    "office и списки [ ]": "office and lists [ ]",
+    "Открывает office: где столы и лотки, какие задачи ждут. И списки":
+        "Unlocks office: where desks and trays are, which tasks are waiting. And lists",
+    "Окна кода": "Code windows",
+    "import и новые окна": "import and new windows",
+    "Новые окна кода, import и своя программа для каждого бота":
+        "New code windows, import and a separate program for each bot",
+    "Нанять бота": "Hire a bot",
+    "Ещё один бот. Он сразу выполняет вашу программу": "One more bot. It starts running your program right away",
+    "Стол «Документы»": "Documents desk",
+    "Ещё одно место для задач «Документы» ($12)": "One more place for Documents tasks ($12)",
+    "Стол «Код»": "Code desk",
+    "Открывает задачи «Код» ($35)": "Unlocks Code tasks ($35)",
+    "Стол «Дизайн»": "Design desk",
+    "Открывает задачи «Дизайн» ($90)": "Unlocks Design tasks ($90)",
+    "Стол «Нейросети»": "AI desk",
+    "Открывает задачи «Нейросети» ($260)": "Unlocks AI tasks ($260)",
+    "Быстрые моторы": "Fast motors",
+    "+20% к скорости ходьбы ботов": "Bots walk 20% faster",
+    "Мощные процессоры": "Powerful processors",
+    "+25% к скорости работы за столом": "Bots work 25% faster at desks",
+    "Выгодные контракты": "Better contracts",
+    "+20% к доходу с каждой задачи": "+20% income from every task",
+    "Маркетинг": "Marketing",
+    "Задачи приходят на 25% чаще": "Tasks arrive 25% more often",
+    "Аккумуляторы": "Bigger batteries",
+    "+50% к запасу энергии ботов": "Bots hold 50% more energy",
+    "Навигатор GPS": "GPS navigator",
+    "Открывает команду bot.go_to(x, y)": "Unlocks the bot.go_to(x, y) command",
+    "Сканер столов": "Desk scanner",
+    "Открывает bot.find_desk(): ближайший свободный стол": "Unlocks bot.find_desk(): the nearest free desk",
+    "Гараж": "Garage",
+    "Стартап": "Startup",
+    "Малый бизнес": "Small business",
+    "Компания": "Company",
+    "Корпорация": "Corporation",
+    "Техногигант": "Tech giant",
+    "Самые крутые": "The very best",
+
+    # --- quests.py
+    "Первая задача": "First task",
+    'Допишите программу: стол на клетке (3, 2), «Отправка» на (13, 4). Помогут bot.move("right", 3), '
+    "bot.work() и bot.deliver().":
+        "Finish the program: the desk is at (3, 2), the Outbox is at (13, 4). You will need "
+        'bot.move("right", 3), bot.work() and bot.deliver().',
+    "Голос бота": "The bot's voice",
+    'Добавьте в программу bot.say("Привет!"): бот скажет это над головой.':
+        'Add bot.say("Hello!") to your program: the bot will say it above its head.',
+    "Пусть сам": "On its own",
+    "Купите «Циклы» в магазине (M): с while True бот повторяет работу без вас.":
+        'Buy "Loops" in the shop (M): with while True the bot repeats the work without you.',
+    "Конвейер": "Conveyor",
+    "Сдайте 10 задач. Программа в цикле while True работает сама.":
+        "Deliver 10 tasks. A program inside while True works by itself.",
+    "Кофе-брейк": "Coffee break",
+    "Купите «Кофемашину», приведите бота на клетку (7, 0) и вызовите bot.drink().":
+        'Buy the "Coffee machine", bring the bot to (7, 0) and call bot.drink().',
+    "Если и когда": "If and when",
+    "Купите «Условия»: if и not помогут не ходить с пустыми руками.":
+        'Buy "Conditions": if and not help the bot avoid walking empty-handed.',
+    "Где я?": "Where am I?",
+    "Купите «Датчики бота»: while bot.x < 13 доведёт до нужной клетки откуда угодно.":
+        'Buy "Bot sensors": while bot.x < 13 gets the bot to the right cell from anywhere.',
+    "Свои команды": "Your own commands",
+    "Купите «Переменные и функции» и напишите def walk(x, y): дальше ходить станет просто.":
+        'Buy "Variables and functions" and write def walk(x, y): walking becomes easy.',
+    "Команда": "Team",
+    "Наймите второго бота в магазине. Он сразу выполняет вашу программу.":
+        "Hire a second bot in the shop. It starts running your program right away.",
+    "Купите «Карту офиса»: office.desks(bot.task) подскажет, где нужный стол.":
+        'Buy the "Office map": office.desks(bot.task) tells you where the right desk is.',
+    "Молния": "Lightning",
+    "Сдайте 5 задач в первую половину срока. Берите задачу и сразу несите её на стол.":
+        "Deliver 5 tasks in the first half of their time limit. Take a task and carry it straight to a "
+        "desk.",
+    "Без опозданий": "Never late",
+    "15 задач подряд без опоздания. Одно опоздание, и счёт начнётся заново.":
+        "15 tasks in a row on time. One late task, and the count starts over.",
+    "Программисты": "Programmers",
+    'Купите второй стол «Документы», затем стол «Код» и сдайте 5 задач «Код». bot.take("code") берёт '
+    "именно их.":
+        'Buy a second "Documents desk", then a "Code desk", and deliver 5 Code tasks. bot.take("code") '
+        "takes exactly those.",
+    "Навигатор": "Navigator",
+    "Купите «Навигатор GPS»: bot.go_to(x, y) заменит вашу функцию walk.":
+        'Buy the "GPS navigator": bot.go_to(x, y) replaces your walk function.',
+    "Ровный поток": "Steady flow",
+    "Выйдите на доход $300 в минуту. Раздайте ботам разные столы, чтобы не ждали друг друга.":
+        "Reach an income of $300 per minute. Give the bots different desks so they don't wait for each "
+        "other.",
+    "Аврал": "Rush hour",
+    "Сдайте 12 задач за одну минуту.": "Deliver 12 tasks in one minute.",
+    "Отдел": "Department",
+    "Соберите команду из 4 ботов.": "Build a team of 4 bots.",
+    "Сканер": "Scanner",
+    "Купите «Сканер столов»: bot.find_desk() найдёт свободный стол и забронирует его.":
+        'Buy the "Desk scanner": bot.find_desk() finds a free desk and reserves it.',
+    "Студия дизайна": "Design studio",
+    "Откройте стол «Дизайн» и сдайте 10 задач «Дизайн».": 'Unlock the "Design desk" and deliver 10 Design tasks.',
+    "Кофеманы": "Coffee lovers",
+    "Боты должны выпить кофе 20 раз. Бодрый бот работает в 2,5 раза быстрее сонного.":
+        "Bots must drink coffee 20 times. A fresh bot works 2.5 times faster than a sleepy one.",
+    "Серьёзный бизнес": "Serious business",
+    "Доход $3 000 в минуту.": "Earn $3,000 per minute.",
+    "Искусственный интеллект": "Artificial intelligence",
+    "Откройте стол «Нейросети» и сдайте 10 задач «Нейросети». Они самые дорогие.":
+        'Unlock the "AI desk" and deliver 10 AI tasks. They pay the most.',
+    "Швейцарские часы": "Like clockwork",
+    "100 задач подряд без единого опоздания.": "100 tasks in a row without a single late one.",
+    "Машина денег": "Money machine",
+    "Доход $20 000 в минуту.": "Earn $20,000 per minute.",
+    "Сдать {n} задач «{kind}»": "Deliver {n} {kind} tasks",
+    "Сдать {n} задач": "Deliver {n} tasks",
+    "Сдать задачу": "Deliver a task",
+    "Сдать {n} задач БЫСТРО": "Deliver {n} tasks FAST",
+    "{n} задач подряд без опоздания": "{n} tasks in a row on time",
+    "{n} задач за {sec} секунд": "{n} tasks in {sec} seconds",
+    "Выпить кофе {n} раз": "Drink coffee {n} times",
+    "Выпить кофе": "Drink coffee",
+    "Сказать что-нибудь через bot.say()": "Say something with bot.say()",
+    "Ботов в офисе: {n}": "Bots in the office: {n}",
+    "Купить «{title}»": 'Buy "{title}"',
+    "Доход {money} в минуту": "Earn {money} per minute",
+    "Задание! +${reward}": "Quest! +${reward}",
+    "Задание «{title}» выполнено! Награда ${reward}": 'Quest "{title}" complete! Reward: ${reward}',
+    "Все задания выполнены. Вы настоящий программист ботов!":
+        "All quests are complete. You are a real bot programmer!",
+    "Задание выполнено: {title}": "Quest complete: {title}",
+
+    # --- engine.py
+    "Бот {id}: {reason}": "Bot {id}: {reason}",
+    "Там стена!": "There's a wall!",
+    "Я не у «Входящих» {pos}": "I'm not at the Inbox {pos}",
+    "У меня уже есть задача": "I already have a task",
+    "Задач нет": "No tasks",
+    "Нет задачи в руках": "I have no task in hand",
+    "Задача уже готова — несите на выход": "The task is done: take it to the Outbox",
+    "Здесь нет стола": "There is no desk here",
+    "Нужен стол «{need}»": "I need the {need} desk",
+    "Стол занят": "The desk is busy",
+    "Я не у «Отправки» {pos}": "I'm not at the Outbox {pos}",
+    "Нечего сдавать": "Nothing to deliver",
+    "Задача ещё не сделана!": "The task isn't done yet!",
+    "Кофемашина в {pos}": "The coffee machine is at {pos}",
+    "Неизвестная команда {name}": "Unknown command {name}",
+    "Ммм, кофе!": "Mmm, coffee!",
+    "+${amount} БЫСТРО!": "+${amount} FAST!",
+    "+${amount} опоздание": "+${amount} late",
+    "ПОБЕДА! Ваш офис — САМЫЙ КРУТОЙ!": "VICTORY! Your office is THE BEST!",
+    "ПОБЕДА! Вы стали самой крутой компанией в мире!": "VICTORY! You are the coolest company in the world!",
+    "Новый ранг: {name}!": "New rank: {name}!",
+    "Новый ранг: «{name}». Доход +{bonus}% навсегда!": 'New rank: "{name}". +{bonus}% income forever!',
+    "Ошибка!": "Error!",
+    "Уже максимальный уровень": "Already at the maximum level",
+    "«{name}»": '"{name}"',
+    "«{title}» пока закрыто: сначала купите {names}": '"{title}" is still locked: first buy {names}',
+    "В офисе нет места для столов": "There is no room for more desks in the office",
+    "Не хватает денег: нужно ${cost}": "Not enough money: you need ${cost}",
+    "Куплено: {title} (ур. {level})": "Bought: {title} (level {level})",
+
+    # --- lessons.py
+    "нужно улучшение «{title}» ({code}). Откройте его в магазине, клавиша M":
+        'you need the "{title}" upgrade ({code}). Get it in the shop, key M',
+
+    # --- scripting.py
+    'Неизвестное направление {direction!r}. Используйте "up", "down", "left" или "right"':
+        'Unknown direction {direction!r}. Use "up", "down", "left" or "right"',
+    "bot.go_to() требует улучшение «Навигатор GPS» (вкладка «Магазин»)":
+        'bot.go_to() needs the "GPS navigator" upgrade (see the shop, key M)',
+    "Клетка ({x}, {y}) за пределами офиса": "Cell ({x}, {y}) is outside the office",
+    "Неизвестный тип задачи {kind!r}. Есть: {kinds}": "Unknown task type {kind!r}. Choose from: {kinds}",
+    "bot.find_desk() требует улучшение «Сканер столов» (вкладка «Магазин»)":
+        'bot.find_desk() needs the "Desk scanner" upgrade (see the shop, key M)',
+    "<Бот #{id} в ({x}, {y}), задача={task}, энергия={energy}>":
+        "<Bot #{id} at ({x}, {y}), task={task}, energy={energy}>",
+    "Синтаксическая ошибка в «{name}», строка {line}: {msg}": 'Syntax error in "{name}", line {line}: {msg}',
+    "Синтаксическая ошибка в строке {line}: {msg}": "Syntax error on line {line}: {msg}",
+    "«{name}», строка {line}: {text}": '"{name}", line {line}: {text}',
+    "Строка {line}: {text}": "Line {line}: {text}",
+    "▶ Программа запущена": "▶ Program started",
+    "■ Программа остановлена": "■ Program stopped",
+    "окно «{name}», строка {line}: {text}": 'window "{name}", line {line}: {text}',
+    "[Бот {id}] ": "[Bot {id}] ",
+    "Бот {id}: программа закончилась": "Bot {id}: the program has finished",
+    "Я всё!": "All done!",
+    "строка {line}": "line {line}",
+    "«{name}», {where}": '"{name}", {where}',
+    "Бот {id}: ошибка ({where}) {kind}: {error}": "Bot {id}: error ({where}) {kind}: {error}",
+
+    # --- news.py
+    "{title}: уровень {level} из {max}": "{title}: level {level} of {max}",
+    "Это последний уровень": "This is the last level",
+    "Теперь в коде: {code}": "New in your code: {code}",
+    "В магазине открылось: {names}": "Now available in the shop: {names}",
+    "Открыто: {title}": "Unlocked: {title}",
+    "Доход +{bonus}% навсегда, и у офиса новый вид": "+{bonus}% income forever, and the office has a new look",
+    "В справке открылось: {names}": "New in Help: {names}",
+    "Дальше «{name}»: заработать {money}": 'Next is "{name}": earn {money}',
+    "Новый ранг: {name}": "New rank: {name}",
+
+    # --- savefile.py
+    "Сохранение повреждено, начата новая игра.": "The save file was damaged, so a new game has started.",
+    "В сохранении были неверные значения, они заменены обычными.":
+        "The save file had some wrong values. They were replaced with normal ones.",
+    " Прежний файл остался в копии {copy}.": " The old file is kept as {copy}.",
+
+    # --- docs.py
+    "Откроется на ранге «{name}»": 'Opens at the "{name}" rank',
+    "Откроется после задания «{title}»": 'Opens after the "{title}" quest',
+    "Откроется после покупки «{title}»": 'Opens after you buy "{title}"',
+
+    # --- debugger.py
+    "Нет ботов": "No bots",
+    "Бот {n} · не запущен": "Bot {n} · not running",
+    "Бот {n} · закончил": "Bot {n} · finished",
+    "код": "code",
+    "Бот {n} · {name}:{line}": "Bot {n} · {name}:{line}",
+    "Бот {n}": "Bot {n}",
+    "Пауза": "Pause",
+    "Шаг": "Step",
+    "Продолжить": "Continue",
+    "шаг…": "step…",
+    "пауза": "paused",
+    "доделывает команду": "finishing a command",
+    "пауза при запуске": "will start paused",
+
+    # --- qt/app.py
+    "Вывод": "Output",
+    "Магазин": "Shop",
+    "Задания": "Quests",
+    "Карьера": "Career",
+    "Справка": "Help",
+    "# Окно «{name}». Кнопка «Запустить» в заголовке запускает этот код на всех ботах.\n"
+    "# А ещё его можно подключить из другого окна:\n"
+    "#     import {name}\n"
+    "#     {name}.привет()\n"
+    "\n"
+    "def привет():\n"
+    '    bot.say("Привет из окна {name}!")\n':
+        '# Window "{name}". The Run button in its title bar runs this code on all bots.\n'
+        "# You can also use it from another window:\n"
+        "#     import {name}\n"
+        "#     {name}.hello()\n"
+        "\n"
+        "def hello():\n"
+        '    bot.say("Hello from {name}!")\n',
+    "Запустить": "Run",
+    "Запустить ботов с кодом этого окна (Ctrl+Enter)": "Run the bots with the code in this window (Ctrl+Enter)",
+    "Остановить программу": "Stop the program",
+    "работает": "running",
+    "Вернуть стартовый пример кода": "Bring back the starter example",
+    "Удалить окно вместе с кодом": "Delete the window and its code",
+    "Двойной щелчок — переименовать": "Double-click to rename",
+    "Справка (H)": "Help (H)",
+    "Развернуть на весь экран": "Full size",
+    "Какой бот выполняет код этого окна": "Which bot runs the code in this window",
+    "все боты, кроме {bots}": "all bots except {bots}",
+    "все боты": "all bots",
+    "Выполняют: {who}   ·   Ctrl+Enter — запустить": "Run by: {who}   ·   Ctrl+Enter: run",
+    "   ·   Ctrl+N — новое окно": "   ·   Ctrl+N: new window",
+    "Все боты": "All bots",
+    "import {name} — подключить в другом окне": "import {name} to use it in another window",
+    "Открыть код": "Open the code",
+    "Свернуть: на экране останется шапка": "Collapse: only the title bar stays on screen",
+    "Вернуть прежний размер": "Back to the previous size",
+    "Отмена": "Cancel",
+    "Меню": "Menu",
+    "Главное меню: сохранить, настройки (Esc)": "Main menu: save, settings (Esc)",
+    "Бот-Офис": "Bot Office",
+    "Окна": "Windows",
+    "Магазин, задания, карьера, справка и окна кода (Tab)": "Shop, quests, career, help and code windows (Tab)",
+    "Подсказка": "Hint",
+    "Добро пожаловать в Бот-Офис!": "Welcome to Bot Office!",
+    "Не удалось сохранить: {e}": "Could not save: {e}",
+    "сохранено {when}": "saved {when}",
+    "Начать заново? Деньги, улучшения, ранг и код в окнах будут сброшены. Копия прежней игры "
+    "останется в файле {file}.":
+        "Start over? Your money, upgrades, rank and the code in all windows will be reset. A copy of the "
+        "old game will stay in the file {file}.",
+    "Новая игра": "New game",
+    "Начать заново": "Start over",
+    "Не удалось сделать копию сохранения: {e}": "Could not back up the save file: {e}",
+    "Новая игра. Начинаем с гаража!": "New game. It all starts in a garage!",
+    "Игра сохранена": "Game saved",
+    "Да": "Yes",
+    "Начать игру заново? Деньги, улучшения и ранг пропадут. Ваш код останется, но команды для него "
+    "придётся открыть заново.":
+        "Start the game over? Your money, upgrades and rank will be lost. Your code will stay, but you "
+        "will have to unlock its commands again.",
+    "Сброс прогресса": "Reset progress",
+    "Сбросить": "Reset",
+    "Прогресс сброшен. Начинаем с гаража!": "Progress reset. It all starts in a garage!",
+    "Подсказки (нажмите, чтобы открыть):": "Hints (click one to open it):",
+    "Очистить": "Clear",
+    "Очистить вывод": "Clear the output",
+    "Подсказки": "Hints",
+    "Показать список подсказок": "Show the list of hints",
+    "Новое окно кода": "New code window",
+    "Новые окна открывает улучшение «Окна кода» в магазине (M)":
+        'New windows need the "Code windows" upgrade from the shop (M)',
+    "код{n}": "code{n}",
+    "бот{n}": "bot{n}",
+    "# Этот код выполняет только бот {n}.": "# Only bot {n} runs this code.",
+    "Новое окно кода «{name}»": 'New code window "{name}"',
+    "Новое окно кода «{name}» для бота {n}": 'New code window "{name}" for bot {n}',
+    "Чтобы боты взяли новый код, запустите программу ещё раз":
+        "Run the program again so that the bots pick up the new code",
+    "Бот {n}  (сейчас «{name}»)": 'Bot {n}  (now runs "{name}")',
+    "Новые окна: купите «Окна кода» в магазине": 'New windows: buy "Code windows" in the shop',
+    "Бот {n}: открыть «{name}»": 'Bot {n}: open "{name}"',
+    "Отдельное окно для бота {n}": "A separate window for bot {n}",
+    "«{new}» не подходит: имя окна должно быть именем Python (буквы, цифры, _).":
+        "\"{new}\" won't work: a window name must be a Python name (letters, digits, _).",
+    "Имя «{new}» уже занято.": 'The name "{new}" is already taken.',
+    "Удалить окно кода «{name}» вместе с кодом?": 'Delete the code window "{name}" and its code?',
+    "Удалить окно": "Delete window",
+    "Удалить": "Delete",
+    "Пример кода": "Example code",
+    "Заменить код окна «main» стартовым примером?": 'Replace the code in the "main" window with the starter example?',
+    "Заменить": "Replace",
+    "до «{name}»: {money}": 'to "{name}": {money}',
+    "Вершина карьеры": "Top of the career",
+    "+{bonus}% к доходу": "+{bonus}% income",
+    "Пауза  ·  F6 продолжить": "Paused  ·  F6 to continue",
+    "Пауза при запуске": "Will start paused",
+    "Работает: {name}": "Running: {name}",
+    "Программа остановлена": "Program stopped",
+    "Остановить": "Stop",
+
+    # --- qt/codebar.py
+    "бот {n}": "bot {n}",
+    "все боты без своего окна": "all bots without their own window",
+    "Щелчок — свернуть": "Click to collapse",
+    "Щелчок — показать": "Click to bring to front",
+    "Щелчок — открыть": "Click to open",
+    "Новое окно кода: для всех или для одного бота": "New code window: for all bots or just one",
+
+    # --- qt/menu.py
+    "января": "January",
+    "февраля": "February",
+    "марта": "March",
+    "апреля": "April",
+    "мая": "May",
+    "июня": "June",
+    "июля": "July",
+    "августа": "August",
+    "сентября": "September",
+    "октября": "October",
+    "ноября": "November",
+    "декабря": "December",
+    "сегодня в {hm}": "today at {hm}",
+    "вчера в {hm}": "yesterday at {hm}",
+    "{day} {month} в {time}": "{month} {day} at {time}",
+    "{day} {month} {year} в {time}": "{month} {day}, {year} at {time}",
+    "Программируй ботов на Python и построй самую крутую компанию":
+        "Program bots in Python and build the coolest company ever",
+    "Настройки": "Settings",
+    "Выход": "Exit",
+    "Назад (Esc)": "Back (Esc)",
+    "Экран": "Display",
+    "Меняется сразу, перезапуск не нужен": "Changes right away, no restart needed",
+    "Окно": "Window",
+    "Полный экран": "Full screen",
+    "Режим экрана": "Screen mode",
+    "Окно во весь экран или полноэкранный режим": "A maximized window or full screen",
+    "Масштаб интерфейса": "Interface scale",
+    "Редактор кода": "Code editor",
+    "Размер шрифта": "Font size",
+    "Текст кода и номера строк": "Code text and line numbers",
+    "Игра": "Game",
+    "Частота кадров": "Frame rate",
+    "Чем меньше кадров, тем меньше занят процессор": "Fewer frames are easier on the processor",
+    "Макс.": "Max",
+    "Счётчик кадров": "Frame counter",
+    "Кадры в секунду в правом нижнем углу": "Frames per second in the bottom right corner",
+    "10 с": "10 s",
+    "20 с": "20 s",
+    "60 с": "60 s",
+    "Автосохранение": "Autosave",
+    "Как часто игра сохраняется сама": "How often the game saves itself",
+    "Анимации": "Animations",
+    "Плавное появление окон и переходы меню": "Smooth windows and menu transitions",
+    "Сбросить настройки": "Reset settings",
+    "Перезапустить": "Restart",
+    "Сохранить игру и перезапустить, чтобы применить масштаб": "Save the game and restart to apply the scale",
+    "Готово": "Done",
+    "Применится после перезапуска": "Takes effect after a restart",
+    "Размер текста, кнопок и окон": "Size of text, buttons and windows",
+    "Tab, стрелки — выбор   ·   Esc — назад": "Tab, arrows: select   ·   Esc: back",
+    "Стрелки — выбор   ·   Enter — открыть   ·   Esc — вернуться в игру":
+        "Arrows: select   ·   Enter: open   ·   Esc: back to the game",
+    "Стрелки — выбор   ·   Enter — открыть": "Arrows: select   ·   Enter: open",
+
+    # --- qt/officeview.py
+    "3D на экране не заработало ({e})": "3D could not start on the screen ({e})",
+    "3D недоступно ({e}), офис будет плоским.": "3D is not available ({e}), the office will be flat.",
+    "Баланс": "Balance",
+    "В минуту": "Per minute",
+    "Входящие": "Inbox",
+    "Ранг": "Rank",
+    "Отдалить (−)": "Zoom out (−)",
+    "Приблизить (+)": "Zoom in (+)",
+    "Вписать": "Fit",
+    "Вписать офис в окно (F или Home)": "Fit the office to the window (F or Home)",
+    "пол": "floor",
+    "«Входящие»: bot.take()": "Inbox: bot.take()",
+    "«Отправка»: bot.deliver()": "Outbox: bot.deliver()",
+    "кофемашина: bot.drink()": "coffee machine: bot.drink()",
+    "стол «{kind}»: bot.work()": "{kind} desk: bot.work()",
+    "место под новый стол": "place for a new desk",
+    "   ·   боты: {bots}": "   ·   bots: {bots}",
+    "Клетка ({x}, {y}) — {what}{extra}": "Cell ({x}, {y}): {what}{extra}",
+
+    # --- qt/pages.py
+    "Выполните цель, и награда сразу придёт на счёт. На место выполненного задания встанет следующее.":
+        "Reach a goal and the reward is yours at once. A new quest then takes its place.",
+    "Все задания выполнены": "All quests are complete",
+    "Недавно выполнено": "Recently completed",
+    "Пока ничего: первое задание уже ждёт.": "Nothing yet: the first quest is waiting.",
+    "выполнено {done} из {total}": "{done} of {total} complete",
+    "Путь к вершине": "The way to the top",
+    "Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса.":
+        "Every new rank gives +10% income forever and a new look for the office.",
+    "Статистика": "Statistics",
+    "Всего заработано": "Total earned",
+    "Задач сдано": "Tasks delivered",
+    "Ботов": "Bots",
+    "Столов": "Desks",
+    "Множитель дохода": "Income multiplier",
+    "Скорость ходьбы": "Walking speed",
+    "Скорость работы": "Working speed",
+    "Задача каждые": "New task every",
+    "Сбросить прогресс": "Reset progress",
+    "{n}  (быстро {pct:.0f}%)": "{n}  ({pct:.0f}% fast)",
+    "{n} из {max}": "{n} of {max}",
+    "{n:.1f} с": "{n:.1f} s",
+    "новое": "new",
+    "Следить за ботом {n}": "Follow bot {n}",
+    "Пауза / продолжить (F6)": "Pause / continue (F6)",
+    "Шаг: выполнить одну строку (F10)": "Step: run one line (F10)",
+
+    # --- qt/panel.py
+    "Закрыть (Esc)": "Close (Esc)",
+
+    # --- qt/shop.py
+    "Ваш офис": "Your office",
+    "разовая покупка": "one-time purchase",
+    "Купить · {cost}": "Buy · {cost}",
+    "Нет места": "No room",
+    "закрыто": "locked",
+    "куплено": "bought",
+    "максимум": "maximum",
+    "Дерево улучшений": "Upgrade tree",
+    "Ветки растут от вашего офиса: покупка открывает следующие улучшения. Наведите курсор на "
+    "карточку, чтобы прочитать описание; нажмите, чтобы купить.":
+        "Branches grow from your office: each purchase unlocks the next upgrades. Point at a card to read "
+        "about it; click it to buy.",
+    "Куплено {owned} из {total}": "{owned} of {total} bought",
+    "   ·   можно купить сейчас: {ready}": "   ·   you can buy now: {ready}",
+    "ур. {level} из {max}": "level {level} of {max}",
+    "Нужно купить: {names}": "Buy first: {names}",
+    "В офисе нет места для новых столов": "There is no room for new desks in the office",
+    "Куплено полностью": "Fully upgraded",
+    "Нажмите на карточку, чтобы купить за {cost}": "Click the card to buy for {cost}",
+    "Цена {cost}   ·   не хватает {short}": "Price {cost}   ·   you need {short} more",
+    "Улучшения": "Upgrades",
+    "Покупка открывает следующие улучшения на ветке.": "Each purchase unlocks the next upgrades on its branch.",
+
+    # --- qt/widgets.py
+    "Меньше": "Smaller",
+    "Больше": "Bigger",
+
+    # --- qt/office.py
+    "ДОК": "DOC",
+    "КОД": "CODE",
+    "ДИЗ": "ART",
+    "ИИ": "AI",
+    "Бот": "Bot",
+    "офис": "office",
+    "Отправка": "Outbox",
+    "Кофе": "Coffee",
+
+    # --- qt/office_iso.py
+    "Входящие {n}/{max}": "Inbox {n}/{max}",
+
+    # --- qt/gl3d.py
+    "шейдер не собрался: {log}": "the shader did not compile: {log}",
+    "видеокарте не хватило памяти на кадр": "the graphics card ran out of memory for the frame",
+    "не удалось создать контекст OpenGL": "could not create an OpenGL context",
+    "не удалось включить OpenGL": "could not turn on OpenGL",
+    "нужен OpenGL 3.3, есть {major}.{minor}": "OpenGL 3.3 is required, this is {major}.{minor}",
+    "OpenGL без видеокарты ({name})": "OpenGL runs without a graphics card ({name})",
+    "видеокарта не поддерживает карту теней": "the graphics card does not support shadow maps",
+
+    # --- techtree.py
+    "Каждое улучшение открывает следующие по стрелкам. Наведите курсор на карточку, чтобы прочитать "
+    "описание; нажмите, чтобы купить.":
+        "Each upgrade unlocks the next ones along the arrows. Point at a card to read about it; click it "
+        "to buy.",
+
+    # --- render.py
+    "КОФЕ": "COFFEE",
+    "БОТ": "BOT",
+    "ОФИС": "OFFICE",
+
+    # --- ui.py
+    "# Окно «{name}». Кнопка ▶ в заголовке запускает этот код на всех ботах.\n"
+    "# А ещё его можно подключить из другого окна:\n"
+    "#     import {name}\n"
+    "#     {name}.привет()\n"
+    "\n"
+    "def привет():\n"
+    '    bot.say("Привет из окна {name}!")\n':
+        '# Window "{name}". The ▶ button in its title bar runs this code on all bots.\n'
+        "# You can also use it from another window:\n"
+        "#     import {name}\n"
+        "#     {name}.hello()\n"
+        "\n"
+        "def hello():\n"
+        '    bot.say("Hello from {name}!")\n',
+    "▶  Запустить": "▶  Run",
+    "■  Стоп": "■  Stop",
+    "Пример": "Example",
+    "Ctrl+Enter — запустить   ·   Ctrl+N — новое окно   ·   Esc — скрыть окно":
+        "Ctrl+Enter: run   ·   Ctrl+N: new window   ·   Esc: hide the window",
+    "Подключить в другом окне: import {name}   ·   двойной щелчок по названию — переименовать":
+        "Use it in another window: import {name}   ·   double-click the title to rename",
+    "● работает": "● running",
+    "Кнопка ▶ в заголовке окна кода запускает его код, ■ останавливает. «+ Новое окно» или Ctrl+N: "
+    "ещё одно окно кода.":
+        "The ▶ button in a code window's title bar runs its code, ■ stops it. \"+ New window\" or Ctrl+N "
+        "opens one more code window.",
+    "Окна можно таскать за заголовок и растягивать за правый нижний угол.":
+        "Drag windows by the title bar and resize them by the bottom right corner.",
+    "Офис двигается мышью, колёсико приближает, F — вписать в окно.":
+        "Move the office with the mouse, zoom with the wheel, press F to fit it to the window.",
+    "Загляните в «Задания» (клавиша Q): там цели с денежными наградами.":
+        "Take a look at Quests (key Q): the goals there pay money.",
+    "Начать игру заново? Деньги, улучшения и ранг пропадут.\n"
+    "Ваш код останется, но команды для него придётся открыть заново.":
+        "Start the game over? Your money, upgrades and rank will be lost.\n"
+        "Your code will stay, but you will have to unlock its commands again.",
+    "+  Новое окно": "+  New window",
+    "Окна  ▾": "Windows  ▾",
+    "   (открыто)": "   (open)",
+    "+  Новое окно кода": "+  New code window",
+    "Покупка открывает следующие улучшения по стрелкам. Наведите мышь на карточку, чтобы прочитать, "
+    "что она даёт; щелчок по доступной — купить.":
+        "Each purchase unlocks the next upgrades along the arrows. Point at a card to see what it gives; "
+        "click an available one to buy it.",
+    "●  Пауза  ·  F6 продолжить": "●  Paused  ·  F6 to continue",
+    "●  Пауза при запуске": "●  Will start paused",
+    "■  Остановить": "■  Stop",
+    "●  Работает: {name}": "●  Running: {name}",
+    "●  Остановлена": "●  Stopped",
+
+    # --- main.py
+    "Qt недоступен ({e}), запускаю версию на Tkinter. Установите: pip install PySide6-Essentials":
+        "Qt is not available ({e}), starting the Tkinter version. To install it: pip install "
+        "PySide6-Essentials",
+}

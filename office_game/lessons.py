@@ -5,6 +5,7 @@
 import ast
 
 from . import config as C
+from .i18n import tr
 from .quests import LESSON_QUESTS
 
 # что открывает урок: части языка (узлы ast) и команды
@@ -56,7 +57,8 @@ def problem(world, source):
     for line, key in needed(source):
         if not world.has(key):
             u = C.UPGRADE_BY_KEY[key]
-            return line, f"нужно улучшение «{u['title']}» ({u['code']}). Откройте его в магазине, клавиша M"
+            return line, tr("нужно улучшение «{title}» ({code}). Откройте его в магазине, клавиша M",
+                            title=u["title"], code=u["code"])
     return None
 
 

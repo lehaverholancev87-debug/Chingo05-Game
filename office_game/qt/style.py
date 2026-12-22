@@ -9,6 +9,7 @@ from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPainterPath, QPixmap
 
 from . import theme as T
+from ..i18n import money as money_str  # noqa: F401
 
 
 # ------------------------------------------------------------------ цвета
@@ -26,10 +27,6 @@ def mix(a, b, t):
     g = round(ca.green() + (cb.green() - ca.green()) * t)
     bl = round(ca.blue() + (cb.blue() - ca.blue()) * t)
     return "#%02x%02x%02x" % (r, g, bl)
-
-
-def money_str(v):
-    return f"${v:,.0f}".replace(",", " ")
 
 
 # ------------------------------------------------------------------ шрифты

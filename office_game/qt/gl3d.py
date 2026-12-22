@@ -27,6 +27,8 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
                               QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLTimerQuery,
                               QOpenGLVertexArrayObject)
 
+from ..i18n import tr
+
 MAX_LIGHTS = 8
 MAX_PIXELS = 3840 * 2160            # больше точек не считаем: на огромном экране обойдёмся без запаса
 
@@ -654,7 +656,7 @@ class Program:
         self.pr = pr = QOpenGLShaderProgram()
         if not (pr.addShaderFromSourceCode(QOpenGLShader.Vertex, vert)
                 and pr.addShaderFromSourceCode(QOpenGLShader.Fragment, frag) and pr.link()):
-            raise GLError("шейдер не собрался: " + pr.log())
+            raise GLError(tr("шейдер не собрался: {log}", log=pr.log()))
         self.loc, self.last = {}, {}
         self.bind = pr.bind
         self.bind()
@@ -702,7 +704,7 @@ class Target:
         self.small = self.image = None          # нужны, только если кадр читают в память
         self.geom, self.ao, self.bloom = None, (), []
         if not (self.ms.isValid() and self.flat.isValid()):
-            raise GLError("видеокарте не хватило памяти на кадр")
+            raise GLError(tr("видеокарте не хватило памяти на кадр"))
         smooth = []
         if quality:
             hw, hh = (w + 1) // 2, (h + 1) // 2
@@ -899,21 +901,22 @@ class Device:
         if QOpenGLContext.globalShareContext() is not None:
             self.ctx.setShareContext(QOpenGLContext.globalShareContext())       # см. glview.py
         if not self.ctx.create():
-            raise GLError("не удалось создать контекст OpenGL")
+            raise GLError(tr("не удалось создать контекст OpenGL"))
         self.surface = QOffscreenSurface()
         self.surface.setFormat(self.ctx.format())
         self.surface.create()
         if not self.surface.isValid() or not self.ctx.makeCurrent(self.surface):
-            raise GLError("не удалось включить OpenGL")
+            raise GLError(tr("не удалось включить OpenGL"))
         got = self.ctx.format()
         self.closed, self.guests = False, []    # guests: как освободить слои на экране, пока всё живо
         self.own = Home(self.ctx)
         self.use(self.own)
         self.name = str(self.gl.glGetString(GL_RENDERER))
         if (got.majorVersion(), got.minorVersion()) < (3, 3):
-            raise GLError(f"нужен OpenGL 3.3, есть {got.majorVersion()}.{got.minorVersion()}")
+            raise GLError(tr("нужен OpenGL 3.3, есть {major}.{minor}", major=got.majorVersion(),
+                             minor=got.minorVersion()))
         if any(s in self.name.lower() for s in SOFTWARE):
-            raise GLError(f"OpenGL без видеокарты ({self.name})")
+            raise GLError(tr("OpenGL без видеокарты ({name})", name=self.name))
         self.quality, self.adaptive = QUALITY, True
         self.times, self.fresh = [], True       # длительность последних кадров; fresh — кадр с загрузкой, не в счёт
         self.meshes, self.textures = {}, {}
@@ -958,7 +961,7 @@ class Device:
         self.gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
                                        self.shadow_tex.textureId(), 0)
         if self.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) != 0x8CD5:
-            raise GLError("видеокарта не поддерживает карту теней")
+            raise GLError(tr("видеокарта не поддерживает карту теней"))
 
     def _new_shadow(self, size):
         if self.shadow_tex is not None:

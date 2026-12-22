@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
 
 from .. import config as C
 from .. import techtree as TT
+from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
@@ -254,7 +255,7 @@ class TreeCanvas(QWidget):
         icons.draw(p, "office", b.adjusted(7, 7, -7, -7), T.ON_ACCENT, stroke=1.8)
         p.setFont(self.f_root)
         p.setPen(S.qc(T.TEXT))
-        p.drawText(QRectF(b.right() + 10, y, w - h - 10, h), Qt.AlignLeft | Qt.AlignVCenter, "Ваш офис")
+        p.drawText(QRectF(b.right() + 10, y, w - h - 10, h), Qt.AlignLeft | Qt.AlignVCenter, tr("Ваш офис"))
 
     def _paint_node(self, p, key):
         s = self.states.get(key) or TT.node_state(self.world, key)
@@ -312,7 +313,7 @@ class TreeCanvas(QWidget):
         elif state != "maxed":
             p.setFont(self.f_small)
             p.setPen(S.qc(T.FAINT))
-            p.drawText(QRectF(x + 10, ly - 8, w - 20, 16), Qt.AlignLeft | Qt.AlignVCenter, "разовая покупка")
+            p.drawText(QRectF(x + 10, ly - 8, w - 20, 16), Qt.AlignLeft | Qt.AlignVCenter, tr("разовая покупка"))
         # низ карточки
         btn = QRectF(x + 9, y + h - 31, w - 18, 23)
         if state == "affordable":
@@ -321,25 +322,25 @@ class TreeCanvas(QWidget):
             p.drawRoundedRect(btn, btn.height() / 2, btn.height() / 2)
             p.setFont(self.f_pill)
             p.setPen(S.qc(T.ON_ACCENT))
-            p.drawText(btn, Qt.AlignCenter, "Купить · " + S.money_str(s["cost"]))
+            p.drawText(btn, Qt.AlignCenter, tr("Купить · {cost}", cost=S.money_str(s["cost"])))
         elif state in ("unaffordable", "noroom"):
             p.setPen(QPen(S.qc(T.BORDER_SOFT), 1))
             p.setBrush(S.qc(T.SURFACE))
             p.drawRoundedRect(btn, btn.height() / 2, btn.height() / 2)
             p.setFont(self.f_pill)
             p.setPen(S.qc(T.MUTED if state == "unaffordable" else T.FAINT))
-            p.drawText(btn, Qt.AlignCenter, S.money_str(s["cost"]) if state == "unaffordable" else "Нет места")
+            p.drawText(btn, Qt.AlignCenter, S.money_str(s["cost"]) if state == "unaffordable" else tr("Нет места"))
         elif state == "locked":
             icons.draw(p, "lock", QRectF(x + 10, btn.y() + 4, 14, 14), T.FAINT)
             p.setFont(self.f_small)
             p.setPen(S.qc(T.FAINT))
-            p.drawText(QRectF(x + 29, btn.y(), w - 38, btn.height()), Qt.AlignLeft | Qt.AlignVCenter, "закрыто")
+            p.drawText(QRectF(x + 29, btn.y(), w - 38, btn.height()), Qt.AlignLeft | Qt.AlignVCenter, tr("закрыто"))
         elif state == "maxed":
             icons.draw(p, "check", QRectF(x + 9, btn.y() + 3, 16, 16), T.GOOD)
             p.setFont(self.f_pill)
             p.setPen(S.qc(T.GOOD))
             p.drawText(QRectF(x + 29, btn.y(), w - 38, btn.height()), Qt.AlignLeft | Qt.AlignVCenter,
-                       "куплено" if s["max"] == 1 else "максимум")
+                       tr("куплено") if s["max"] == 1 else tr("максимум"))
 
     # ---------------------------------------------------------------- мышь
     def key_at(self, pt):
@@ -423,15 +424,15 @@ class InfoCard(QWidget):
             ready = sum(1 for v in states.values() if v["state"] == "affordable")
             p.setFont(self.f_title)
             p.setPen(S.qc(T.TEXT))
-            p.drawText(QRectF(x, r.y() + 10, wrap, 20), Qt.AlignLeft | Qt.AlignVCenter, "Дерево улучшений")
+            p.drawText(QRectF(x, r.y() + 10, wrap, 20), Qt.AlignLeft | Qt.AlignVCenter, tr("Дерево улучшений"))
             p.setFont(self.f)
             p.setPen(S.qc(T.MUTED))
             p.drawText(QRectF(x, r.y() + 32, wrap, 40), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
-                       "Ветки растут от вашего офиса: покупка открывает следующие улучшения. Наведите курсор на карточку, "
-                       "чтобы прочитать описание; нажмите, чтобы купить.")
-            summary = f"Куплено {owned} из {len(C.UPGRADES)}"
+                       tr("Ветки растут от вашего офиса: покупка открывает следующие улучшения. "
+                          "Наведите курсор на карточку, чтобы прочитать описание; нажмите, чтобы купить."))
+            summary = tr("Куплено {owned} из {total}", owned=owned, total=len(C.UPGRADES))
             if ready:
-                summary += f"   ·   можно купить сейчас: {ready}"
+                summary += tr("   ·   можно купить сейчас: {ready}", ready=ready)
             p.setFont(self.f_small)
             p.setPen(S.qc(T.FAINT if not ready else T.ACCENT))
             p.drawText(QRectF(x, r.bottom() - 26, wrap, 18), Qt.AlignLeft | Qt.AlignVCenter, summary)
@@ -445,23 +446,24 @@ class InfoCard(QWidget):
             p.setFont(self.f_small)
             p.setPen(S.qc(T.MUTED))
             p.drawText(QRectF(x + tw + T.SP2, r.y() + 11, 120, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                       f"ур. {s['level']} из {s['max']}")
+                       tr("ур. {level} из {max}", level=s['level'], max=s['max']))
         p.setFont(self.f)
         p.setPen(S.qc(T.TEXT))
         p.drawText(QRectF(x, r.y() + 34, wrap, 36), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, u["desc"])
         state = s["state"]
         if state == "locked":
-            line, color = "Нужно купить: " + ", ".join(s["missing"]), T.WARN
+            line, color = tr("Нужно купить: {names}", names=", ".join(s["missing"])), T.WARN
         elif state == "noroom":
-            line, color = "В офисе нет места для новых столов", T.MUTED
+            line, color = tr("В офисе нет места для новых столов"), T.MUTED
         elif state == "maxed":
-            line, color = "Куплено полностью", T.GOOD
+            line, color = tr("Куплено полностью"), T.GOOD
         elif state == "affordable":
-            line = f"Нажмите на карточку, чтобы купить за {S.money_str(s['cost'])}"
+            line = tr("Нажмите на карточку, чтобы купить за {cost}", cost=S.money_str(s['cost']))
             color = T.ACCENT
         else:
             short = s["cost"] - self.tree.money
-            line, color = f"Цена {S.money_str(s['cost'])}   ·   не хватает {S.money_str(short)}", T.MUTED
+            line = tr("Цена {cost}   ·   не хватает {short}", cost=S.money_str(s["cost"]), short=S.money_str(short))
+            color = T.MUTED
         p.setFont(self.f_small)
         p.setPen(S.qc(color))
         p.drawText(QRectF(x, r.bottom() - 26, wrap, 18), Qt.AlignLeft | Qt.AlignVCenter, line)
@@ -502,12 +504,12 @@ def build_shop(panel, world, on_buy):
     hl.setSpacing(2)
     from PySide6.QtWidgets import QHBoxLayout
     row = QHBoxLayout()
-    row.addWidget(label("Улучшения", size=13, weight=S.QFont.DemiBold))
+    row.addWidget(label(tr("Улучшения"), size=13, weight=S.QFont.DemiBold))
     row.addStretch(1)
     money = label("", tone="money", size=13, weight=S.QFont.DemiBold)
     row.addWidget(money)
     hl.addLayout(row)
-    hl.addWidget(label("Покупка открывает следующие улучшения на ветке.", tone="muted", size=9.5,
+    hl.addWidget(label(tr("Покупка открывает следующие улучшения на ветке."), tone="muted", size=9.5,
                        wrap=True))
     lay.addWidget(head)
     area = TreeArea(world, on_buy)

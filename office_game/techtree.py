@@ -38,6 +38,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from . import config as C
 from . import theme as T
+from .i18n import money as money_str, tr
 
 # --------------------------------------------------------------------- данные
 
@@ -75,10 +76,6 @@ def depth(key):
 
 def children(key):
     return [u["key"] for u in C.UPGRADES if key in u.get("requires", ())]
-
-
-def money_str(v):
-    return f"${v:,.0f}".replace(",", " ")
 
 
 def node_state(world, key):
@@ -421,7 +418,7 @@ class TechTree(tk.Frame):
             c.create_text(tx, y + 47, text=f"{s['level']}/{n}", anchor="w", font=SMALL_FONT,
                           fill=col, tags=tag)
         elif s["state"] != "maxed":
-            c.create_text(x + 10, y + 47, text="разовая покупка", anchor="w", font=SMALL_FONT,
+            c.create_text(x + 10, y + 47, text=tr("разовая покупка"), anchor="w", font=SMALL_FONT,
                           fill=T.FAINT, tags=tag)
         cy = y + h - 19.5
         state = s["state"]
@@ -431,11 +428,11 @@ class TechTree(tk.Frame):
         elif state == "unaffordable":
             c.create_text(x + w / 2, cy, text=money_str(s["cost"]), font=PILL_FONT, fill=T.MUTED, tags=tag)
         elif state == "noroom":
-            c.create_text(x + w / 2, cy, text="Нет места", font=PILL_FONT, fill=T.FAINT, tags=tag)
+            c.create_text(x + w / 2, cy, text=tr("Нет места"), font=PILL_FONT, fill=T.FAINT, tags=tag)
         elif state == "locked":
-            c.create_text(x + 25, cy, text="закрыто", anchor="w", font=SMALL_FONT, fill=T.FAINT, tags=tag)
+            c.create_text(x + 25, cy, text=tr("закрыто"), anchor="w", font=SMALL_FONT, fill=T.FAINT, tags=tag)
         elif state == "maxed":
-            txt = "куплено" if s["max"] == 1 else "максимум"
+            txt = tr("куплено") if s["max"] == 1 else tr("максимум")
             c.create_text(x + 26, cy, text=txt, anchor="w", font=(T.FAMILY_SEMI, 9), fill=T.GOOD, tags=tag)
 
     # ------------------------------------------------------------ описание
@@ -456,36 +453,37 @@ class TechTree(tk.Frame):
         if key is None:
             owned = sum(1 for v in self.states.values() if v["level"] > 0)
             ready = sum(1 for v in self.states.values() if v["state"] == "affordable")
-            ic.create_text(x, 14, text="Дерево улучшений", anchor="nw", font=(T.FAMILY_SEMI, 11), fill=T.TEXT)
+            ic.create_text(x, 14, text=tr("Дерево улучшений"), anchor="nw", font=(T.FAMILY_SEMI, 11), fill=T.TEXT)
             ic.create_text(x, 38, anchor="nw", width=wrap, font=T.FONT_SMALL, fill=T.MUTED,
-                           text="Каждое улучшение открывает следующие по стрелкам. Наведите курсор на "
-                                "карточку, чтобы прочитать описание; нажмите, чтобы купить.")
-            summary = f"Куплено {owned} из {len(C.UPGRADES)}"
+                           text=tr("Каждое улучшение открывает следующие по стрелкам. Наведите курсор на "
+                                   "карточку, чтобы прочитать описание; нажмите, чтобы купить."))
+            summary = tr("Куплено {owned} из {total}", owned=owned, total=len(C.UPGRADES))
             if ready:
-                summary += f"   ·   можно купить сейчас: {ready}"
+                summary += tr("   ·   можно купить сейчас: {ready}", ready=ready)
             ic.create_text(x, INFO_H - 16, text=summary, anchor="w", font=T.FONT_SMALL, fill=T.FAINT)
             return
         u = C.UPGRADE_BY_KEY[key]
         t = ic.create_text(x, 14, text=u["title"], anchor="nw", font=(T.FAMILY_SEMI, 11), fill=T.TEXT)
         if s["max"] > 1:
             bx = ic.bbox(t)[2]
-            ic.create_text(bx + T.SP2, 16, text=f"ур. {s['level']} из {s['max']}", anchor="nw",
+            ic.create_text(bx + T.SP2, 16, text=tr("ур. {level} из {max}", level=s['level'], max=s['max']), anchor="nw",
                            font=T.FONT_SMALL, fill=T.MUTED)
         ic.create_text(x, 38, text=u["desc"], anchor="nw", width=wrap, font=T.FONT_SMALL, fill=T.TEXT)
         state = s["state"]
         gx, gy = x, INFO_H - 16
         if state == "locked":
-            line, color = "Нужно купить: " + ", ".join(s["missing"]), T.WARN
+            line, color = tr("Нужно купить: {names}", names=", ".join(s["missing"])), T.WARN
         elif state == "noroom":
-            line, color = "В офисе нет места для новых столов", T.MUTED
+            line, color = tr("В офисе нет места для новых столов"), T.MUTED
         elif state == "maxed":
-            line, color = "Куплено полностью", T.GOOD
+            line, color = tr("Куплено полностью"), T.GOOD
         elif state == "affordable":
-            line = f"Нажмите на карточку, чтобы купить за {money_str(s['cost'])}"
+            line = tr("Нажмите на карточку, чтобы купить за {cost}", cost=money_str(s['cost']))
             color = T.ACCENT
         else:
             short = s["cost"] - getattr(self, "_money", 0)
-            line, color = f"Цена {money_str(s['cost'])}   ·   не хватает {money_str(short)}", T.MUTED
+            line = tr("Цена {cost}   ·   не хватает {short}", cost=money_str(s["cost"]), short=money_str(short))
+            color = T.MUTED
         ic.create_text(gx, gy, text=line, anchor="w", width=wrap, font=T.FONT_SMALL, fill=color)
 
     # --------------------------------------------------------------- события
