@@ -8,6 +8,7 @@ import traceback
 import types
 
 from . import config as C
+from . import lessons
 from .engine import StopScript
 
 CODE_FILENAME = "<ваш код>"
@@ -70,12 +71,20 @@ class BotAPI:
         return cmd.result
 
     # --- действия ---
-    def move(self, direction):
+    def move(self, direction, steps=1):
+        """steps: сколько шагов сделать. Дошёл до стены раньше — остановился там, вернул False."""
         d = DIRECTIONS.get(str(direction).lower())
         if d is None:
             raise ValueError(f'Неизвестное направление {direction!r}. '
                              f'Используйте "up", "down", "left" или "right"')
-        return self._act("move", d)
+        b, n = self._bot, int(steps)
+        room = max((C.GRID_W - 1 - b.x) * d[0], -b.x * d[0], (C.GRID_H - 1 - b.y) * d[1], -b.y * d[1])
+        if n > 1 and room == 0:
+            return False                # длинный ход от стены: идти некуда, но это не ошибка
+        for _ in range(n if n == 1 else min(n, room)):
+            if not self._act("move", d):
+                return False
+        return n <= room
 
     def go_to(self, x, y=None):
         if y is None:              # можно передать кортеж: bot.go_to(office.inbox)
@@ -411,6 +420,11 @@ class ScriptRunner:
                 where = f"«{n}», строка" if n else "строке"
                 self._log_error(f"Синтаксическая ошибка в {where} {e.lineno}: {e.msg}", e.lineno, n)
                 return False
+            locked = lessons.problem(self.world, src)
+            if locked:
+                where = f"«{n}», строка" if n else "Строка"
+                self._log_error(f"{where} {locked[0]}: {locked[1]}", locked[0], n)
+                return False
         self.name = name
         self.own = {bot_id: (n, compiled[n]) for bot_id, n in (own or {}).items()}
         self.modules = dict(modules)
@@ -420,6 +434,8 @@ class ScriptRunner:
         self.code_obj = compiled[name]
         self.running = True
         self.world.reset_errors()
+        if not self.world.has("sensors"):       # без датчиков бот не знает, где он: начинает со своего места
+            self.world.bots_home()
         for b in list(self.world.bots):
             self._spawn(b)
         self.log("▶ Программа запущена", "info")
@@ -457,6 +473,9 @@ class ScriptRunner:
     def _module_code(self, name):
         with self._compile_lock:
             if name not in self._compiled:
+                locked = lessons.problem(self.world, self.modules[name])
+                if locked:
+                    raise PermissionError(f"окно «{name}», строка {locked[0]}: {locked[1]}")
                 self._compiled[name] = compile(self.modules[name], script_filename(name), "exec")
             return self._compiled[name]
 

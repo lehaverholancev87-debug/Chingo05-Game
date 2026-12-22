@@ -18,10 +18,11 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QM
 
 from .. import config as C
 from .. import docs as D
+from .. import news
 from .. import savefile
 from .. import techtree
 from ..debugger import Debugger
-from ..docs import DEFAULT_CODE
+from ..docs import STARTER_CODE, start_code
 from ..engine import World
 from ..scripting import ScriptRunner
 from . import icons
@@ -34,7 +35,8 @@ from .officeview import OfficeView
 from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, QuestsPage
 from .panel import GAP, PANEL_ICONS, Panel
 from .settings import Settings, default_path as default_settings_path
-from .shop import build_shop
+from .shop import ICON as UPGRADE_ICONS, build_shop
+from .toast import Toast
 from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, label
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -146,7 +148,9 @@ class CodeWindow(Panel):
         if self.script == MAIN_SCRIPT:
             own = sorted(self.app.own_scripts())
             who = "все боты" + (f", кроме {', '.join(map(str, own))}" if own else "")
-            text = f"Выполняют: {who}   ·   Ctrl+Enter — запустить   ·   Ctrl+N — новое окно"
+            text = f"Выполняют: {who}   ·   Ctrl+Enter — запустить"
+            if self.app.world.has("windows"):
+                text += "   ·   Ctrl+N — новое окно"
         else:
             self.btn_bot.setText("Все боты" if self.bot_id is None else f"Бот {self.bot_id}")
             text = f"import {self.script} — подключить в другом окне"
@@ -441,6 +445,8 @@ class App(QWidget):
         self.runner = ScriptRunner(self.world, self.log)
         self.debugger = Debugger(self.runner, self.world)
         self.help_seen = {s for s in save.get("help_seen", []) if isinstance(s, str)}
+        if self.world.older_save:
+            self.help_seen |= D.LESSON_SECTIONS     # это игрок уже знает: разделы не «новые»
         self.help_selected = None
         self.active_panel = None
         self.active_code = None
@@ -544,6 +550,8 @@ class App(QWidget):
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self.autosave)
         self.apply_settings()
+        self.toast = Toast(self, TOPBAR_H + 12)
+        self._rank_told = self.world.rank_index     # о каком ранге уже рассказали
         self.menu = MenuScreen(self)
         # пока у интерфейса есть работа, боты ему не мешают (см. ScriptRunner.ui_begin)
         sys.setswitchinterval(SWITCH_S)
@@ -593,6 +601,8 @@ class App(QWidget):
         menu = getattr(self, "menu", None)
         if menu is not None and menu.isVisible():
             menu.setGeometry(self.rect())
+        if getattr(self, "toast", None) is not None:
+            self.toast.place()
 
     # ------------------------------------------------------------ меню
     def open_menu(self):
@@ -615,6 +625,7 @@ class App(QWidget):
         self.autosave_timer.stop()
         self._set_shortcuts(False)
         self.desk.clear_hover()
+        self.toast.clear()
         self.menu.open(from_game=True)
 
     def resume_game(self):
@@ -677,7 +688,7 @@ class App(QWidget):
         self.running_script = None
         self.running_own = {}
         self.scripts[MAIN_SCRIPT].update_hint()
-        self.editor.set(DEFAULT_CODE)
+        self.editor.set(start_code(self.world))
         self.editor.clear_error()
         self.help_seen = set()
         self.help_selected = None
@@ -765,7 +776,7 @@ class App(QWidget):
                 out.append((name, code))
                 seen.add(name)
         if MAIN_SCRIPT not in seen:
-            out.insert(0, (MAIN_SCRIPT, save.get("code", DEFAULT_CODE)))
+            out.insert(0, (MAIN_SCRIPT, save.get("code", STARTER_CODE)))
         return out
 
     def save(self):
@@ -822,7 +833,7 @@ class App(QWidget):
 
     def reset_progress(self):
         if not self.ask("Сброс прогресса", "Начать игру заново? Деньги, улучшения и ранг пропадут. "
-                        "Ваш код останется.", "Сбросить", danger=True):
+                        "Ваш код останется, но команды для него придётся открыть заново.", "Сбросить", danger=True):
             return
         self._reset_world()
         self.save()
@@ -836,6 +847,9 @@ class App(QWidget):
         self.debugger.runner, self.debugger.world = self.runner, self.world
         self.debugger.selected_bot = None
         self.tree.set_world(self.world)
+        self.scripts[MAIN_SCRIPT].update_hint()
+        self.toast.clear()
+        self._rank_told = self.world.rank_index
         self._quests_seen = None
 
     # ------------------------------------------------------------------ лог
@@ -1110,6 +1124,9 @@ class App(QWidget):
 
     def new_script(self, bot_id=None):
         """Новое окно кода. bot_id: окно отдельного бота, в нём копия main, чтобы бот не остался без дела."""
+        if not self.world.has("windows"):
+            self.log("Новые окна открывает улучшение «Окна кода» в магазине (M)", "warn")
+            return None
         n = 2
         if bot_id is None:
             while f"код{n}" in self.scripts:
@@ -1121,7 +1138,7 @@ class App(QWidget):
             while name in self.scripts:
                 name = f"бот{bot_id}_{n}"
                 n += 1
-            code = self.editor.get().replace(DEFAULT_CODE.split("\n")[0] + "\n", "", 1)
+            code = self.editor.get().replace("# Этот код выполняет КАЖДЫЙ бот одновременно.\n", "", 1)
             code = f"# Этот код выполняет только бот {bot_id}.\n" + code
         cw = self._add_script(name, code)
         if bot_id is not None:
@@ -1162,6 +1179,11 @@ class App(QWidget):
     def show_new_menu(self):
         """«+» на нижней полосе: новое окно для всех или для одного бота."""
         m, own = self._menu(), self.own_scripts()
+        if not self.world.has("windows"):
+            act = m.addAction(icons.icon("lock", T.MUTED), "Новые окна: купите «Окна кода» в магазине")
+            act.triggered.connect(lambda: self.panels["shop"].show())
+            m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
+            return
         act = m.addAction(icons.icon("code", T.ACCENT), "Новое окно кода")
         act.setShortcut(QKeySequence("Ctrl+N"))
         act.triggered.connect(lambda: self.new_script())
@@ -1235,7 +1257,7 @@ class App(QWidget):
 
     def restore_example(self):
         if self.ask("Пример кода", "Заменить код окна «main» стартовым примером?", "Заменить"):
-            self.editor.set(DEFAULT_CODE)
+            self.editor.set(start_code(self.world))
 
     # ------------------------------------------------------------ магазин
     def buy(self, key):
@@ -1245,6 +1267,23 @@ class App(QWidget):
             self.runner.bot_added(new_bot)
         self.refresh_shop()
         self.refresh_menu()
+        if ok and C.UPGRADE_BY_KEY[key].get("code"):    # новое в коде: сразу показать, как этим пользоваться
+            self.scripts[MAIN_SCRIPT].update_hint()
+            self.panels["help"].show()
+            self.select_help(D.lesson(key))
+        if ok:
+            self.toast.push(key, UPGRADE_ICONS.get(key, "gear"), T.ACCENT_HOVER, *news.bought(self.world, key))
+
+    def tell_rank(self):
+        """Ранг вырос: уведомление вместо надписи в офисе. О победе офис сообщает сам."""
+        w = self.world
+        if w.rank_index == self._rank_told:
+            return
+        self._rank_told = w.rank_index
+        if w.rank_index < len(C.RANKS) - 1:
+            with w.lock:
+                w.banner = None
+        self.toast.push("rank", "trophy", T.GOLD, *news.ranked(w))
 
     def refresh_shop(self):
         w = self.world
@@ -1414,6 +1453,7 @@ class App(QWidget):
         if self._closing:
             return
         self.desk.frac = self.tick_world()
+        self.tell_rank()
         self.desk.request_frame()
         self.drain_log()
         self.frame_no += 1

@@ -30,14 +30,14 @@ class TreeDataTest(unittest.TestCase):
                 self.assertIn(r, C.UPGRADE_BY_KEY)
                 self.assertNotEqual(r, u["key"])
         self.assertEqual(len(topo_order()), len(C.UPGRADES))
-        self.assertEqual({k for k in C.UPGRADE_BY_KEY if TT.depth(k) == 0}, {"hire", "desk_doc"})
+        self.assertEqual({k for k in C.UPGRADE_BY_KEY if TT.depth(k) == 0}, {"loops", "desk_doc"})
 
     def test_children(self):
         self.assertIn("gps", TT.children("motors"))
         self.assertEqual(TT.children("scanner"), [])
 
     def test_whole_tree_can_be_bought_in_order(self):
-        w = make_world(money=10**12)
+        w = make_world(money=10**12, code=False)
         for k in topo_order():
             ok, msg, _ = w.buy(k)
             self.assertTrue(ok, f"{k}: {msg}")

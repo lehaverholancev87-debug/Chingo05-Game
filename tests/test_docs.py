@@ -136,8 +136,8 @@ class TestNew(unittest.TestCase):
         self.assertFalse(is_new("nope", []))
 
     def test_newly_unlocked(self):
-        w = make_world()
-        self.assertEqual(newly_unlocked(w, []), [])
+        self.assertEqual(newly_unlocked(make_world(code=False), []), [])
+        w = make_world(code=False)
         w.levels["gps"] = 1
         self.assertEqual(newly_unlocked(w, []), ["go_to"])
         self.assertEqual(newly_unlocked(w, {"go_to"}), [])

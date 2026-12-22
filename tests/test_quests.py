@@ -22,6 +22,11 @@ def finish(world, *ids):
     world.quests.done.extend(ids)
 
 
+def before(quest_id):
+    """Все задания цепочки до этого."""
+    return Q.QUESTS[:Q.QUESTS.index(Q.QUEST_BY_ID[quest_id])]
+
+
 class QuestChainTest(unittest.TestCase):
     def test_definitions_are_valid(self):
         ids = [q["id"] for q in Q.QUESTS]
@@ -86,7 +91,7 @@ class QuestChainTest(unittest.TestCase):
 
     def test_streak_resets_on_late(self):
         w = make_world(quests=True)
-        finish(w, *[q["id"] for q in Q.QUESTS[:6]])
+        finish(w, *[q["id"] for q in before("streak15")])
         self.assertIn("streak15", w.quests.active_ids())
         b = w.bots[0]
         for _ in range(5):
@@ -97,7 +102,7 @@ class QuestChainTest(unittest.TestCase):
 
     def test_task_kind_filter(self):
         w = make_world(quests=True)
-        finish(w, *[q["id"] for q in Q.QUESTS[:7]])
+        finish(w, *[q["id"] for q in before("code5")])
         self.assertIn("code5", w.quests.active_ids())
         b = w.bots[0]
         deliver(w, b, "doc")
@@ -108,7 +113,7 @@ class QuestChainTest(unittest.TestCase):
     def test_burst_window(self):
         w = make_world(quests=True)
         q = w.quests
-        finish(w, *[x["id"] for x in Q.QUESTS[:10]])
+        finish(w, *[x["id"] for x in before("burst12")])
         self.assertEqual(q.active_ids()[0], "burst12")
         q.recent.extend([w.tick] * 11)
         w.tick += Q.BURST_WINDOW * C.TICKS_PER_SEC + 1   # старые сдачи выпали из окна
@@ -134,16 +139,16 @@ class QuestSaveTest(unittest.TestCase):
         deliver(w, b)
         data = w.to_save()
         w2 = World(data)
-        self.assertEqual(w2.quests.done, ["first"])
+        self.assertEqual(w2.quests.done, Q.LESSON_QUESTS + ["first"])
         self.assertEqual(w2.quests.progress["deliver10"], 2)
 
     def test_old_save_without_quests(self):
         w = World({"money": 50})
-        self.assertEqual(w.quests.done, [])
+        self.assertEqual(w.quests.done, Q.LESSON_QUESTS)      # весь код был открыт: покупать уроки не просим
 
     def test_broken_quest_save(self):
         w = World({"quests": {"done": ["нет такого", "first"], "progress": {"deliver10": -3, "x": 1}}})
-        self.assertEqual(w.quests.done, ["first"])
+        self.assertEqual(w.quests.done, ["first"] + Q.LESSON_QUESTS)
         self.assertEqual(w.quests.progress, {})
 
 
