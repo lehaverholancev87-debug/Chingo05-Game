@@ -13,16 +13,17 @@ from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QT
                             QVariantAnimation)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen,
                            QPixmap, QRadialGradient, QTransform)
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from .. import config as C
 from .. import i18n
+from ..engine import World
 from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
-from .widgets import Button, Divider, ScrollPage, Segmented, Stepper, Switch, label, remember
+from .widgets import Button, Divider, ScrollPage, Segmented, Stepper, Switch, label, remember, set_tone
 
 FADE_MS = 200
 PAGE_MS = 170
@@ -184,7 +185,7 @@ class MainPage(QWidget):
         self.b_settings = MenuButton(tr("Настройки"), "gear")
         self.b_exit = MenuButton(tr("Выход"), "exit")
         self.b_continue.clicked.connect(app.resume_game)
-        self.b_new.clicked.connect(app.new_game)
+        self.b_new.clicked.connect(screen.show_new_game)
         self.b_settings.clicked.connect(screen.show_settings)
         self.b_exit.clicked.connect(app.quit_game)
 
@@ -244,35 +245,209 @@ class MainPage(QWidget):
             self.current.click()
 
 
-# ------------------------------------------------------------------ настройки
-class SettingsCard(QWidget):
-    """Карточка настроек по центру экрана. Всё применяется сразу и пишется в settings.json."""
+# ------------------------------------------------------------------ сохранения
+class SavesPage(ScrollPage):
+    """Открытая игра и список остальных. Во вкладке настроек сверху кнопка «Добавить сейв»,
+    в окне «Новая игра» (new=True) — «Начать», а открытая игра стоит первой в списке."""
+
+    def __init__(self, app, new=False):
+        super().__init__(margins=(T.SP5, T.SP4, T.SP5, T.SP3))
+        self.app = app
+        self.new = new
+        self.b_resume = None
+        self.rows = {}                  # имя сохранения -> (открыть, удалить)
+        head = QHBoxLayout()
+        head.setSpacing(T.SP4)
+        if new:
+            self.b_main = Button(tr("Начать"), "play", "primary", height=34)
+            self.b_main.clicked.connect(lambda: self._try(app.new_game))
+            col, self.cur_title, self.cur_note = self._texts(tr("Начать с нуля"), tr("Гараж, один бот и чистый код"))
+        else:
+            self.b_main = Button(tr("Добавить сейв"), "plus", "primary", height=34)
+            self.b_main.clicked.connect(lambda: self._try(app.add_save))
+            col, self.cur_title, self.cur_note = self._texts()
+        head.addLayout(col, 1)
+        head.addWidget(self.b_main, 0, Qt.AlignVCenter)
+        self.layout_.addLayout(head)
+        self.layout_.addSpacing(T.SP3)
+        self.layout_.addWidget(Divider())
+        self.note = label("", tone="muted", size=9.5, wrap=True)
+        self.note.setContentsMargins(0, T.SP3, 0, T.SP2)
+        self.layout_.addWidget(self.note)
+        self.box = None
+        self.layout_.addStretch(1)
+
+    @staticmethod
+    def _texts(title="", note=""):
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        a, b = label(title, size=10.5, weight=QFont.DemiBold), label(note, tone="muted", size=9)
+        col.addWidget(a)
+        col.addWidget(b)
+        return col, a, b
+
+    @staticmethod
+    def _describe(money, rank, bots, when):
+        note = [tr("Ботов: {n}", n=bots)]
+        if when is not None:
+            note.append(tr("сохранено {when}", when=saved_when(when)))
+        return f"{C.RANKS[rank][1]}  ·  {S.money_str(money)}", "  ·  ".join(note)
+
+    def refresh(self, error=None):
+        app = self.app
+        if app.has_game():
+            w = app.world
+            with w.lock:
+                title, note = self._describe(w.money, w.rank_index, len(w.bots), None)
+            note = tr("Открыта сейчас") + "  ·  " + note
+        else:
+            title, note = tr("Игра ещё не начата"), ""
+        if not self.new:
+            self.b_main.setEnabled(app.has_game())
+            self.cur_title.setText(title)
+            self.cur_note.setText(note)
+
+        if self.box is not None:
+            self.box.hide()
+            self.box.deleteLater()
+        self.box = QWidget()
+        lay = QVBoxLayout(self.box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.rows = {}
+        self.b_resume = None
+        if self.new and app.has_game():
+            self.b_resume = Button(tr("Продолжить"), None, "secondary", height=32)
+            self.b_resume.clicked.connect(app.resume_game)
+            lay.addWidget(self._line(title, note, self.b_resume))
+        for sid, when, data in app.saves.list():
+            if lay.count():
+                lay.addWidget(Divider())
+            lay.addWidget(self._row(sid, when, data))
+        self.layout_.insertWidget(self.layout_.count() - 1, self.box)
+        set_tone(self.note, "warn" if error else "muted")
+        self.note.setText(error or self.new and tr("Или вернитесь к прежней игре. Текущая останется в списке.") or
+                          (tr("Откроете другую игру — текущая останется в этом списке.") if self.rows
+                                    else tr("Других сохранений пока нет.")))
+
+    def _row(self, sid, when, data):
+        if data is None:
+            title, note = tr("Сохранение повреждено"), saved_when(when)
+        else:
+            title, note = self._describe(data.get("money", C.START_MONEY),
+                                         World._rank_for(data.get("total_earned", 0)),
+                                         1 + int(data.get("levels", {}).get("hire", 0)), when)
+        b_open = Button(tr("Открыть"), None, "secondary", height=32)
+        b_open.setEnabled(data is not None)
+        b_open.clicked.connect(lambda: self._open(sid))
+        b_del = Button("", "trash", "ghost", height=32, tip=tr("Удалить сейв"))
+        b_del.clicked.connect(lambda: self._delete(sid, title))
+        self.rows[sid] = (b_open, b_del)
+        return self._line(title, note, b_open, b_del)
+
+    def _line(self, title, note, *buttons):
+        w = QWidget()
+        hl = QHBoxLayout(w)
+        hl.setContentsMargins(0, 10, 0, 10)
+        hl.setSpacing(T.SP2)
+        hl.addLayout(self._texts(title, note)[0], 1)
+        for b in buttons:
+            hl.addWidget(b)
+        return w
+
+    def _try(self, fn, *args):
+        error = None
+        try:
+            fn(*args)
+        except OSError as e:
+            error = tr("Не получилось: {e}", e=e)
+        self.refresh(error)
+        if self.app.in_menu:                # не ушли в игру, а прежней кнопки больше нет
+            (self.b_main if self.b_main.isEnabled() else self).setFocus()
+
+    def _open(self, sid):
+        self._try(self.app.open_save, sid)
+
+    def _delete(self, sid, title):
+        if self.app.ask(tr("Удалить сейв?"), tr("«{title}» удалится навсегда.", title=title), tr("Удалить"),
+                        danger=True):
+            self._try(self.app.saves.delete, sid)
+
+
+# ------------------------------------------------------------------ карточки
+class Card(QWidget):
+    """Карточка по центру экрана: шапка с кнопкой «Назад», под ней страница с прокруткой."""
 
     PAD = 30
     W = 660
 
-    def __init__(self, screen):
+    def __init__(self, screen, title):
         super().__init__(screen)
-        self.screen_ = screen
-        app = screen.app
-        self.app = app
-        st = app.settings
+        self.app = screen.app
         self.setAttribute(Qt.WA_TranslucentBackground)
-        outer = QVBoxLayout(self)
+        self.outer = outer = QVBoxLayout(self)
         p = self.PAD
         outer.setContentsMargins(p, p, p, p)
         outer.setSpacing(0)
 
-        head = QHBoxLayout()
+        self.head = head = QHBoxLayout()
         head.setContentsMargins(T.SP5 - 6, T.SP4 + 2, T.SP5, T.SP3)
         head.setSpacing(T.SP2)
         self.b_back = Button("", "chevron_left", "ghost", height=34, tip=tr("Назад (Esc)"), icon_size=16)
         self.b_back.clicked.connect(screen.show_main)
         head.addWidget(self.b_back)
-        head.addWidget(label(tr("Настройки"), size=17, weight=QFont.DemiBold))
+        head.addWidget(label(title, size=17, weight=QFont.DemiBold))
         head.addStretch(1)
         outer.addLayout(head)
         outer.addWidget(Divider())
+
+    def current_page(self):
+        return self.page
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        card = self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+        S.shadows()[1].paint(p, card)
+        r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(S.qc(T.BORDER), 1))
+        p.setBrush(S.qc(T.SURFACE))
+        p.drawRoundedRect(r, T.RADIUS_L, T.RADIUS_L)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Down, Qt.Key_Up):
+            self.focusNextPrevChild(e.key() == Qt.Key_Down)
+            return
+        super().keyPressEvent(e)
+
+
+class NewGameCard(Card):
+    """«Новая игра»: начать с нуля или вернуться к одной из прежних игр."""
+
+    def __init__(self, screen):
+        super().__init__(screen, tr("Новая игра"))
+        self.page = SavesPage(self.app, new=True)
+        self.outer.addWidget(self.page, 1)
+        self.outer.addSpacing(T.SP4)
+
+    def sync(self):
+        self.page.refresh()
+
+    def first_focus(self):
+        self.page.b_main.setFocus()
+
+
+class SettingsCard(Card):
+    """Настройки. Всё применяется сразу и пишется в settings.json."""
+
+    def __init__(self, screen):
+        super().__init__(screen, tr("Настройки"))
+        app = self.app
+        st = app.settings
+        outer = self.outer
+        self.tabs = Segmented([("common", tr("Общие")), ("saves", tr("Сохранения"))], "common")
+        self.tabs.changed.connect(self.show_tab)
+        self.head.addWidget(self.tabs)
 
         page = ScrollPage(margins=(T.SP5, T.SP2, T.SP5, T.SP3))
         body = page.layout_
@@ -337,8 +512,12 @@ class SettingsCard(QWidget):
         anim.toggled.connect(lambda v: app.change_setting("animations", bool(v)))
         row(tr("Анимации"), tr("Плавное появление окон и переходы меню"), anim, "animations", last=True)
         body.addStretch(1)
-        outer.addWidget(page, 1)
         self.page = page
+        self.saves = SavesPage(app)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(page)
+        self.stack.addWidget(self.saves)
+        outer.addWidget(self.stack, 1)
 
         outer.addWidget(Divider())
         foot = QHBoxLayout()
@@ -358,6 +537,17 @@ class SettingsCard(QWidget):
         foot.addWidget(self.b_done)
         outer.addLayout(foot)
         self._sync_scale_note()
+
+    def show_tab(self, tab):
+        self.tabs.set_value(tab)
+        saves = tab == "saves"
+        if saves:
+            self.saves.refresh()
+        self.stack.setCurrentWidget(self.saves if saves else self.page)
+        self.b_reset.setVisible(not saves)
+
+    def current_page(self):
+        return self.stack.currentWidget()
 
     def natural_height(self):
         return self.layout().sizeHint().height() + self.page.widget().sizeHint().height() - \
@@ -385,6 +575,8 @@ class SettingsCard(QWidget):
 
     def sync(self):
         """Показать текущие значения (после сброса)."""
+        if self.tabs.value == "saves":
+            self.saves.refresh()
         st = self.app.settings
         for key, c in self.ctrls.items():
             if isinstance(c, Switch):
@@ -398,22 +590,6 @@ class SettingsCard(QWidget):
 
     def first_focus(self):
         self.ctrls["fullscreen"].setFocus()
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        card = self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-        S.shadows()[1].paint(p, card)
-        r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(S.qc(T.BORDER), 1))
-        p.setBrush(S.qc(T.SURFACE))
-        p.drawRoundedRect(r, T.RADIUS_L, T.RADIUS_L)
-
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Down, Qt.Key_Up):
-            self.focusNextPrevChild(e.key() == Qt.Key_Down)
-            return
-        super().keyPressEvent(e)
 
 
 # ------------------------------------------------------------------ экран меню
@@ -442,7 +618,10 @@ class MenuScreen(QWidget):
 
         self.main = MainPage(self)
         self.settings_card = SettingsCard(self)
-        self.settings_card.hide()
+        self.new_card = NewGameCard(self)
+        self.cards = {"settings": self.settings_card, "new": self.new_card}
+        for c in self.cards.values():
+            c.hide()
         self.footer = label("Python 3 · PySide6", tone="faint", size=9, parent=self)
         self.keys_hint = label("", tone="faint", size=9, parent=self)
 
@@ -461,7 +640,8 @@ class MenuScreen(QWidget):
         self.from_game = from_game
         self.is_open = True
         self.page = "main"
-        self.settings_card.hide()
+        for c in self.cards.values():
+            c.hide()
         self.main.show()
         self.main.current = None
         self.main.refresh()
@@ -529,15 +709,26 @@ class MenuScreen(QWidget):
 
     # ------------------------------------------------------------ страницы
     def show_settings(self):
-        self._switch(self.settings_card, self.main)
-        self.page = "settings"
         self.settings_card.sync()
-        self.settings_card.first_focus()
+        self.settings_card.show_tab("common")
+        self._show_card("settings")
+
+    def show_new_game(self):
+        if not self.app.has_game() and not self.app.saves.list():
+            self.app.new_game()                 # выбирать не из чего
+            return
+        self.new_card.sync()
+        self._show_card("new")
+
+    def _show_card(self, page):
+        self._switch(self.cards[page], self.main)
+        self.page = page
+        self.cards[page].first_focus()
         self._update_hint()
         self.update()
 
     def show_main(self):
-        self._switch(self.main, self.settings_card)
+        self._switch(self.main, self.cards.get(self.page, self.settings_card))
         self.page = "main"
         self.main.refresh()
         self.setFocus()
@@ -580,7 +771,7 @@ class MenuScreen(QWidget):
         a.start()
 
     def _update_hint(self):
-        if self.page == "settings":
+        if self.page in self.cards:
             text = "Tab, стрелки — выбор   ·   Esc — назад"
         elif self.from_game:
             text = "Стрелки — выбор   ·   Enter — открыть   ·   Esc — вернуться в игру"
@@ -594,6 +785,8 @@ class MenuScreen(QWidget):
         """Язык сменили: обновить то, что меню пишет само."""
         self.main.refresh()
         self.settings_card.sync()
+        if self.page == "new":
+            self.new_card.sync()
         self._update_hint()
         self._relayout()
 
@@ -617,13 +810,13 @@ class MenuScreen(QWidget):
 
     def _relayout(self):
         self._place_main()
-        c = self.settings_card
         W, H = self.width(), self.height()
-        cw = min(SettingsCard.W + 2 * c.PAD, W - T.SP4)
-        want = c.layout().sizeHint().height() + 80
-        ch = min(max(want, 560), H - 2 * T.SP4 + 2 * c.PAD - 40)
-        c.setFixedSize(cw, ch)
-        c.move((W - cw) // 2, (H - ch) // 2 - 6)
+        for c in self.cards.values():
+            cw = min(c.W + 2 * c.PAD, W - T.SP4)
+            want = c.layout().sizeHint().height() + 80
+            ch = min(max(want, 560), H - 2 * T.SP4 + 2 * c.PAD - 40)
+            c.setFixedSize(cw, ch)
+            c.move((W - cw) // 2, (H - ch) // 2 - 6)
         self._place_footer()
 
     def resizeEvent(self, e):
@@ -715,13 +908,13 @@ class MenuScreen(QWidget):
             p.fillRect(self.rect(), S.qc(T.CANVAS))
             p.drawPixmap(QPoint(-BG_MARGIN + ox, -BG_MARGIN + oy), self._bg)
         p.drawPixmap(0, 0, self._shade_pixmap())
-        if self.page == "settings":
+        if self.page in self.cards:
             p.fillRect(self.rect(), S.qc(T.SHADOW, 90))
 
     # ------------------------------------------------------------ клавиши
     def keyPressEvent(self, e):
         k = e.key()
-        if self.page == "settings":
+        if self.page in self.cards:
             if k == Qt.Key_Escape:
                 self.show_main()
                 return
@@ -742,8 +935,8 @@ class MenuScreen(QWidget):
     def focusNextPrevChild(self, nxt):
         if self.page == "main":
             return False            # Tab на главной странице двигает выбор (см. keyPressEvent)
-        # фокус ходит только по карточке настроек, не уходя в окна игры под меню
-        card = self.settings_card
+        # фокус ходит только по открытой карточке, не уходя в окна игры под меню
+        card = self.cards[self.page]
         items = [w for w in card.findChildren(QWidget)
                  if w.focusPolicy() & Qt.TabFocus and w.isVisibleTo(card) and w.isEnabled()]
         if not items:
@@ -752,5 +945,5 @@ class MenuScreen(QWidget):
         i = items.index(cur) if cur in items else (-1 if nxt else 0)
         w = items[(i + (1 if nxt else -1)) % len(items)]
         w.setFocus(Qt.TabFocusReason if nxt else Qt.BacktabFocusReason)
-        card.page.ensureWidgetVisible(w, 0, 24)
+        card.current_page().ensureWidgetVisible(w, 0, 24)
         return True

@@ -143,14 +143,14 @@ class QtMenuTest(unittest.TestCase):
                          "scripts": [["main", "print(1)"], ["код2", "x = 2"]]})
         a = self.make()
         self.assertEqual(a.world.money, 5000)
-        asked = []
-        a.ask = lambda *args, **kw: asked.append(args) or True
         a.menu.main.b_new.click()
         pump(10)
-        self.assertEqual(len(asked), 1)
-        backup = os.path.join(self.tmp.name, "save.backup.json")
-        with open(backup, encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["money"], 5000)
+        self.assertTrue(a.in_menu)                  # сначала окно со старыми играми
+        self.assertEqual(a.menu.page, "new")
+        self.assertEqual(a.world.money, 5000)
+        a.menu.new_card.page.b_main.click()
+        pump(10)
+        self.assertEqual([d["money"] for _, _, d in a.saves.list()], [5000])
         self.assertFalse(a.in_menu)
         from office_game import config as C
         from office_game.docs import STARTER_CODE
@@ -164,12 +164,144 @@ class QtMenuTest(unittest.TestCase):
     def test_new_game_cancel_keeps_everything(self):
         self.write_save({"money": 5000})
         a = self.make()
-        a.ask = lambda *args, **kw: False
         a.menu.main.b_new.click()
         pump(10)
+        self.key(QApplication.focusWidget() or a.menu, Qt.Key_Escape)
+        self.assertEqual(a.menu.page, "main")
+        self.assertFalse(a.menu.new_card.isVisibleTo(a.menu))
         self.assertTrue(a.in_menu)
         self.assertEqual(a.world.money, 5000)
-        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "save.backup.json")))
+        self.assertEqual(a.saves.list(), [])
+
+    # ---------------------------------------------------------- сохранения
+    OLD = {"money": 5000, "total_earned": 9000, "code": "print(1)", "levels": {"loops": 1, "windows": 1, "hire": 2},
+           "scripts": [["main", "print(1)"], ["код2", "x = 2"]], "script_bots": {"код2": 2}, "wide_shop": True,
+           "layout": {"output": [40, 50, 400, 260, True], "code": [500, 60, 600, 500, True],
+                      "code:код2": [60, 400, 500, 300, False]}, "help_seen": ["start"]}
+
+    def saves_tab(self, a):
+        if not a.in_menu:
+            a.open_menu()
+        a.menu.show_settings()
+        a.menu.settings_card.show_tab("saves")
+        pump(10)
+        return a.menu.settings_card.saves
+
+    def test_switch_between_old_and_new_game(self):
+        self.write_save(self.OLD)
+        a = self.make()
+        shown = {n: p.layout_data() for n, p in a.panels.items() if p.placed}
+        a.menu.main.b_new.click()
+        a.menu.new_card.page.b_main.click()
+        pump(10)
+        a.editor.set("print('new')")
+        page = self.saves_tab(a)
+        (sid, (b_open, _)), = page.rows.items()
+        b_open.click()
+        pump(10)
+        self.assertFalse(a.in_menu)
+        self.assertEqual((a.world.money, len(a.world.bots)), (5000, 3))
+        self.assertIs(a.runner.world, a.world)
+        self.assertEqual({n: cw.editor.get() for n, cw in a.scripts.items()}, {"main": "print(1)", "код2": "x = 2"})
+        self.assertEqual(a.scripts["код2"].bot_id, 2)
+        self.assertEqual(a.help_seen, {"start"})
+        self.assertEqual({n: p.layout_data() for n, p in a.panels.items() if p.placed}, shown)
+        # новая игра заняла в списке место старой, вместе с кодом
+        (sid2, _, data), = a.saves.list()
+        self.assertNotEqual(sid, sid2)
+        self.assertEqual(data["code"], "print('new')")
+        page = self.saves_tab(a)
+        page.rows[sid2][0].click()
+        pump(10)
+        self.assertEqual(a.editor.get(), "print('new')")
+        self.assertEqual(list(a.scripts), ["main"])
+        self.assertEqual([d["money"] for _, _, d in a.saves.list()], [5000])
+
+    def test_add_and_delete_save(self):
+        self.write_save(self.OLD)
+        a = self.make()
+        page = self.saves_tab(a)
+        page.b_main.click()
+        page.b_main.click()
+        self.assertEqual(len(page.rows), 2)
+        a.ask = lambda *args, **kw: False
+        list(page.rows.values())[0][1].click()
+        self.assertEqual(len(page.rows), 2)
+        a.ask = lambda *args, **kw: True
+        sid = list(page.rows)[0]
+        page.rows[sid][1].click()
+        self.assertNotIn(sid, page.rows)
+        self.assertEqual(len(a.saves.list()), 1)
+        self.assertEqual(a.world.money, 5000)
+
+    def test_saves_page_without_a_game_and_with_a_broken_file(self):
+        os.makedirs(os.path.join(self.tmp.name, "saves"))
+        with open(os.path.join(self.tmp.name, "saves", "bad.json"), "w") as f:
+            f.write("{")
+        a = self.make()
+        page = self.saves_tab(a)
+        self.assertFalse(page.b_main.isEnabled())
+        self.assertFalse(page.rows["bad"][0].isEnabled())
+        self.assertTrue(page.rows["bad"][1].isEnabled())
+
+    def test_failed_save_keeps_the_game(self):
+        self.write_save(self.OLD)
+        a = self.make()
+        page = self.saves_tab(a)
+        page.b_main.click()
+        old = a.world
+
+        def fail(*_):
+            raise OSError("нет места")
+        a.saves._copy = fail
+        list(page.rows.values())[0][0].click()
+        self.assertIs(a.world, old)
+        self.assertTrue(a.in_menu)
+        self.assertIn("нет места", page.note.text())
+        a.menu.show_main()
+        a.menu.main.b_new.click()
+        a.menu.new_card.page.b_main.click()
+        self.assertIs(a.world, old)
+        self.assertIn("нет места", a.menu.new_card.page.note.text())
+
+    def test_new_game_window_opens_old_saves(self):
+        self.write_save(self.OLD)
+        a = self.make()
+        a.menu.main.b_new.click()
+        a.menu.new_card.page.b_main.click()
+        pump(10)
+        a.open_menu()
+        a.menu.main.b_new.click()
+        pump(10)
+        page = a.menu.new_card.page
+        self.assertEqual(len(page.rows), 1)
+        page.b_resume.click()                       # текущая игра стоит в списке первой
+        pump(10)
+        self.assertFalse(a.in_menu)
+        self.assertEqual(a.world.total_earned, 0)
+        a.open_menu()
+        self.assertFalse(a.menu.new_card.isVisibleTo(a.menu))
+        a.menu.main.b_new.click()
+        list(page.rows.values())[0][0].click()
+        pump(10)
+        self.assertFalse(a.in_menu)
+        self.assertEqual(a.world.money, 5000)
+
+    def test_old_backup_moves_to_saves(self):
+        self.write_save({"money": 20})
+        backup = os.path.join(self.tmp.name, "save.backup.json")
+        with open(backup, "w", encoding="utf-8") as f:
+            json.dump(self.OLD, f)
+        a = self.make()
+        self.assertFalse(os.path.exists(backup))
+        self.assertEqual([d["money"] for _, _, d in a.saves.list()], [5000])
+
+    def test_reset_progress_keeps_a_save(self):
+        self.write_save(self.OLD)
+        a = self.make(menu=False)
+        a.reset_progress()
+        self.assertEqual(a.world.total_earned, 0)
+        self.assertEqual([d["money"] for _, _, d in a.saves.list()], [5000])
 
     # ------------------------------------------------------------ настройки
     def test_settings_persist_and_reload(self):
