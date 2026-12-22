@@ -910,15 +910,22 @@ class Device:
         if not self.surface.isValid() or not self.ctx.makeCurrent(self.surface):
             raise GLError(tr("не удалось включить OpenGL"))
         got = self.ctx.format()
-        self.closed, self.guests = False, []    # guests: как освободить слои на экране, пока всё живо
-        self.own = Home(self.ctx)
-        self.use(self.own)
-        self.name = str(self.gl.glGetString(GL_RENDERER))
+        self.name = str(self.ctx.functions().glGetString(GL_RENDERER))
         if (got.majorVersion(), got.minorVersion()) < (3, 3):
             raise GLError(tr("нужен OpenGL 3.3, есть {major}.{minor}", major=got.majorVersion(),
                              minor=got.minorVersion()))
         if any(s in self.name.lower() for s in SOFTWARE):
             raise GLError(tr("OpenGL без видеокарты ({name})", name=self.name))
+        self.closed, self.guests = False, []    # guests: как освободить слои на экране, пока всё живо
+        self.own = Home(self.ctx)               # только после проверок: на негодном OpenGL это роняет программу
+        self.use(self.own)
+        try:
+            self._build()
+        except GLError:
+            self.own.free()
+            raise
+
+    def _build(self):
         self.quality, self.adaptive = QUALITY, True
         self.times, self.fresh = [], True       # длительность последних кадров; fresh — кадр с загрузкой, не в счёт
         self.meshes, self.textures = {}, {}
@@ -1304,7 +1311,7 @@ def device():
             QCoreApplication.instance().aboutToQuit.connect(_device.close)
             atexit.register(_device.close)      # программа закончилась без цикла событий (тесты, скрипты)
         except GLError as e:
-            _device = e
+            _device = GLError(*e.args)          # без следа вызовов: он держал бы негодный контекст до выхода
     if isinstance(_device, GLError):
         raise _device
     return _device
