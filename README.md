@@ -26,11 +26,12 @@
 
 ## Запуск
 
-Нужен Python 3.10 или новее.
+Нужен [Python](https://www.python.org/downloads/) 3.10 или новее.
 
-**Windows:** скачайте проект и откройте `run.bat`.
+**Windows:** [скачайте архив](https://github.com/lehaverholancev87-debug/Chingo05-Game/archive/refs/heads/main.zip), распакуйте его целиком и откройте `run.bat`.
+В первый раз игра сама поставит всё нужное, поэтому запуск займёт чуть дольше.
 
-**Linux и macOS:**
+**Linux и macOS:** скачайте тот же архив и выполните в папке игры:
 
 ```bash
 python3 -m venv .venv
@@ -40,6 +41,15 @@ python main.py
 ```
 
 Если 3D тормозит, запустите плоский офис: `python main.py --2d`
+
+<details>
+<summary><b>Как обновить и не потерять игру?</b></summary>
+
+<br>
+
+Скачайте новую версию и перенесите в неё из старой папки `save.json`, `settings.json` и папку `saves`.
+
+</details>
 
 <details>
 <summary><b>Не запускается?</b></summary>
