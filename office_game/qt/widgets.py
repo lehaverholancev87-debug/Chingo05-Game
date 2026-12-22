@@ -6,6 +6,8 @@ from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
+from .. import i18n
+from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
@@ -29,8 +31,29 @@ def repolish(w):
     w.update()
 
 
+def remember(w, text=None, tip=None):
+    """Запомнить русский исходник надписи и подсказки: retranslate() покажет их на другом языке."""
+    for name, s in (("tr_text", text), ("tr_tip", tip)):
+        if isinstance(s, i18n.Text):
+            w.setProperty(name, s.source)
+
+
+def retranslate(root):
+    """Перевести всё неизменное на экране: подписи, кнопки, подсказки, варианты выбора."""
+    for w in root.findChildren(QWidget):
+        text, tip = w.property("tr_text"), w.property("tr_tip")
+        if text:
+            w.setText(tr(text))
+        if tip:
+            w.setToolTip(tr(tip))
+        if isinstance(w, Segmented):
+            w.retranslate()
+        w.update()
+
+
 def label(text="", tone=None, size=10.0, weight=None, wrap=False, parent=None, selectable=False):
     lbl = QLabel(text, parent)
+    remember(lbl, text)
     lbl.setFont(S.font(size, weight) if weight is not None else S.font(size))
     if tone:
         lbl.setProperty("tone", tone)
@@ -53,6 +76,7 @@ class Button(QPushButton):
     def __init__(self, text="", icon=None, kind="secondary", parent=None, tip=None, height=30,
                  icon_size=14):
         super().__init__(text, parent)
+        remember(self, text, tip)
         self._icon_name = icon
         self._hover = False
         self._icon_size = icon_size
@@ -441,12 +465,20 @@ class Segmented(QWidget):
         self.value = value if value is not None else self.options[0][0]
         self._hover = -1
         self._font = S.semi(9.5)
-        fm = QFontMetrics(self._font)
-        self._seg_w = max(min_seg, max(fm.horizontalAdvance(t) for _, t in self.options) + 28)
-        self.setFixedSize(self._seg_w * len(self.options) + 6, self.H)
+        self._min_seg = min_seg
+        self._measure()
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
+
+    def _measure(self):
+        fm = QFontMetrics(self._font)
+        self._seg_w = max(self._min_seg, max(fm.horizontalAdvance(t) for _, t in self.options) + 28)
+        self.setFixedSize(self._seg_w * len(self.options) + 6, self.H)
+
+    def retranslate(self):
+        self.options = [(v, tr(getattr(t, "source", t))) for v, t in self.options]
+        self._measure()
 
     def index(self):
         for i, (v, _) in enumerate(self.options):
@@ -535,8 +567,8 @@ class Stepper(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        self.b_minus = Button("", "minus", "secondary", height=32, tip="Меньше")
-        self.b_plus = Button("", "plus", "secondary", height=32, tip="Больше")
+        self.b_minus = Button("", "minus", "secondary", height=32, tip=tr("Меньше"))
+        self.b_plus = Button("", "plus", "secondary", height=32, tip=tr("Больше"))
         self.lbl = QLabel()
         self.lbl.setFont(S.semi(10.5))
         self.lbl.setAlignment(Qt.AlignCenter)

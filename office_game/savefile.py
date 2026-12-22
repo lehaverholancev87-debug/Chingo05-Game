@@ -7,6 +7,7 @@ import os
 import shutil
 
 from . import config as C
+from .i18n import tr
 
 MONEY_MAX = 10 ** 30            # с запасом: в старых сохранениях бывают и квадриллионы
 PIXELS_MAX = 100_000            # координаты и размеры окон
@@ -116,6 +117,6 @@ def read(path):
     if good is not None and {**good, "help_seen": 0} == {**data, "help_seen": 0}:
         return good, None
     copy = keep_copy(path)
-    what = "Сохранение повреждено, начата новая игра." if good is None else \
-        "В сохранении были неверные значения, они заменены обычными."
-    return good, what + (f" Прежний файл остался в копии {copy}." if copy else "")
+    what = tr("Сохранение повреждено, начата новая игра.") if good is None else \
+        tr("В сохранении были неверные значения, они заменены обычными.")
+    return good, what + (tr(" Прежний файл остался в копии {copy}.", copy=copy) if copy else "")

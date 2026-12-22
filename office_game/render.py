@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from . import config as C
 from . import theme as T
+from .i18n import data, tr
 
 SS = 3                      # суперсэмплинг спрайтов
 BS = 2                      # суперсэмплинг фона
@@ -26,7 +27,7 @@ WIDTH = OX + FLOOR_W + 8
 HEIGHT = OY + FLOOR_H + 8
 ROOM_R = 12                 # радиус скругления комнаты
 
-SHORT = {"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"}
+SHORT = data({"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"})
 
 # Цвета, которых нет в theme.py (используются только в отрисовке офиса):
 INK = "#2a3140"             # корпус монитора, визор робота, тёмные детали
@@ -296,7 +297,7 @@ def coffee_sprite():
     d = ImageDraw.Draw(img)
     d.rounded_rectangle(s(10, 2, 42, 58), radius=7 * SS, outline=rgb("#c9d0da"), width=SS)
     d.rounded_rectangle(s(14, 6, 38, 15), radius=3 * SS, fill=rgb(COFFEE_BROWN))
-    d.text(s(26, 10.5), "КОФЕ", font=font(6 * SS), fill=rgb("#fff3e6"), anchor="mm")
+    d.text(s(26, 10.5), tr("КОФЕ"), font=font(6 * SS), fill=rgb("#fff3e6"), anchor="mm")
     d.ellipse(s(15, 18, 19, 22), fill=rgb(T.GOOD))
     d.ellipse(s(21, 18, 25, 22), fill=rgb(LIGHT_DRINK))
     d.rounded_rectangle(s(29, 18, 37, 22), radius=SS, fill=rgb(INK))
@@ -843,8 +844,8 @@ class Background:
             if compact:
                 return
             tx = (ix + 12 + x + w / 2) / 2
-            d.text(b(tx, TOP + 18), "БОТ", font=font(8 * BS), fill=rgb(T.TEXT), anchor="mm")
-            d.text(b(tx, TOP + 27), "ОФИС", font=font(6 * BS), fill=rgb(darken(acc, 0.1)), anchor="mm")
+            d.text(b(tx, TOP + 18), tr("БОТ"), font=font(8 * BS), fill=rgb(T.TEXT), anchor="mm")
+            d.text(b(tx, TOP + 27), tr("ОФИС"), font=font(6 * BS), fill=rgb(darken(acc, 0.1)), anchor="mm")
         elif item == "trophy":
             gold = t["accent"]
             overlay(img, lambda dd: dd.ellipse(b(x - 10, TOP + 37, x + 10, TOP + 42), fill=shade(45)), blur=BS)
@@ -893,11 +894,11 @@ class Background:
 
     def _pills(self, img):
         ix, iy = C.INBOX_POS
-        p = pill_sprite("Входящие", darken(T.ACCENT, 0.1), "#ffffff", T.BORDER, dot=T.ACCENT)
+        p = pill_sprite(tr("Входящие"), darken(T.ACCENT, 0.1), "#ffffff", T.BORDER, dot=T.ACCENT)
         x = int(max(2, cx(ix) + CELL / 2 + 6 - p.width / 2))
         img.paste(p, (x, cy(iy) - 7 - p.height // 2 - 1), p)
         ox_, oy_ = C.OUTBOX_POS
-        p = pill_sprite("Отправка", darken(T.GOOD, 0.1), "#ffffff", T.BORDER, dot=T.GOOD)
+        p = pill_sprite(tr("Отправка"), darken(T.GOOD, 0.1), "#ffffff", T.BORDER, dot=T.GOOD)
         x = int(min(WIDTH - 2 - p.width, cx(ox_) + CELL / 2 - 6 - p.width / 2))
         img.paste(p, (x, cy(oy_) - 7 - p.height // 2 - 1), p)
 

@@ -13,6 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QFont, QImage, QMatrix4x4, QPainter, QVector3D
 
 from .. import config as C
+from ..i18n import language
 from . import gl3d as G
 from . import models_3d as M
 from . import office as O
@@ -332,7 +333,7 @@ class Office3DRenderer(IsoOfficeRenderer):
                 self._desk_born[(desk.x, desk.y)] = None
         kind = desk.kind
         if k == 1.0:
-            kept = self._keep(("desk", ti, desk.x, desk.y, kind), lambda: self._desk_parts(ti, desk, 1.0))
+            kept = self._keep(("desk", ti, desk.x, desk.y, kind, language()), lambda: self._desk_parts(ti, desk, 1.0))
         else:
             kept = self._desk_parts(ti, desk, k)
         base, body, idle, claimed, leds, track = kept
@@ -366,7 +367,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         x, z, w, h, y = M.SCREEN
         body = Draw(self._mesh("desk", ti, kind), base, gloss=0.35)
         idle = Draw(self._shape("photo"), base * place(x, y, z, scale=(w, 1.0, h)), shadow=False, gloss=0,
-                    tex=dev.texture(("screen", kind), lambda: self._idle_picture(kind)))
+                    tex=dev.texture(("screen", kind, language()), lambda: self._idle_picture(kind)))
         claimed = Draw(self._shape("glow"), base * place(x + w - 0.045, y + 0.004, z + h - 0.045,
                                                          scale=(0.026, 0.012, 0.026)),
                        _tint(T.WARN), shadow=False)

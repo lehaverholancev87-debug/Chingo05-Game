@@ -16,7 +16,9 @@ def main():
     try:
         import PySide6  # noqa: F401
     except ImportError as e:            # PySide6 не установлен: запускаем Tk-версию
-        print(f"Qt недоступен ({e}), запускаю версию на Tkinter. Установите: pip install PySide6-Essentials")
+        from office_game.i18n import apply, pick, system_locale, tr
+        apply(pick(system_locale()))
+        print(tr("Qt недоступен ({e}), запускаю версию на Tkinter. Установите: pip install PySide6-Essentials", e=e))
         from office_game.ui import run
         return run()
     for view in ("2d", "iso"):

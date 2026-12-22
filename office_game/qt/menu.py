@@ -17,10 +17,12 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEf
                                QWidget)
 
 from .. import config as C
+from .. import i18n
+from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
-from .widgets import Button, Divider, ScrollPage, Segmented, Stepper, Switch, label
+from .widgets import Button, Divider, ScrollPage, Segmented, Stepper, Switch, label, remember
 
 FADE_MS = 200
 PAGE_MS = 170
@@ -30,8 +32,8 @@ BG_SCALE = 0.5              # фон рисуется в половинном р
 BG_MARGIN = 56              # запас картинки фона по краям под панорамирование
 BLUR = 2.6                  # радиус размытия в пикселях уменьшенной картинки
 
-MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
-          "сентября", "октября", "ноября", "декабря")
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+          "сентября", "октября", "ноября", "декабря"]
 
 
 def saved_when(ts, now=None):
@@ -41,14 +43,12 @@ def saved_when(ts, now=None):
     hm = time.strftime("%H:%M", lt)
     day = (lt.tm_year, lt.tm_yday)
     if day == (now_t.tm_year, now_t.tm_yday):
-        return f"сегодня в {hm}"
+        return tr("сегодня в {hm}", hm=hm)
     y = time.localtime((now if now is not None else time.time()) - 86400)
     if day == (y.tm_year, y.tm_yday):
-        return f"вчера в {hm}"
-    d = f"{lt.tm_mday} {MONTHS[lt.tm_mon - 1]}"
-    if lt.tm_year != now_t.tm_year:
-        d += f" {lt.tm_year}"
-    return f"{d} в {hm}"
+        return tr("вчера в {hm}", hm=hm)
+    text = "{day} {month} в {time}" if lt.tm_year == now_t.tm_year else "{day} {month} {year} в {time}"
+    return tr(text, day=lt.tm_mday, month=tr(MONTHS[lt.tm_mon - 1]), year=lt.tm_year, time=hm)
 
 
 def _blur_image(img, radius):
@@ -76,6 +76,7 @@ class MenuButton(QAbstractButton):
     def __init__(self, text, icon, primary=False, parent=None):
         super().__init__(parent)
         self.setText(text)
+        remember(self, text)
         self.icon_name = icon
         self.primary = primary
         self.selected = False
@@ -166,22 +167,22 @@ class MainPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        word = label("Бот-Офис", size=40, weight=QFont.DemiBold)
+        word = label(tr("Бот-Офис"), size=40, weight=QFont.DemiBold)
         word.setObjectName("wordmark")
         lay.addWidget(word)
         lay.addSpacing(6)
-        tag = label("Программируй ботов на Python и построй самую крутую компанию", tone="muted", size=12.5,
+        tag = label(tr("Программируй ботов на Python и построй самую крутую компанию"), tone="muted", size=12.5,
                     wrap=True)
         tag.setFixedWidth(self.COL_W)
         lay.addWidget(tag)
         lay.addSpacing(40)
 
-        self.b_continue = MenuButton("Продолжить", "play", primary=True)
+        self.b_continue = MenuButton(tr("Продолжить"), "play", primary=True)
         self.caption = label("", tone="muted", size=9.5)
         self.caption.setContentsMargins(4, 0, 0, 0)
-        self.b_new = MenuButton("Новая игра", "plus")
-        self.b_settings = MenuButton("Настройки", "gear")
-        self.b_exit = MenuButton("Выход", "exit")
+        self.b_new = MenuButton(tr("Новая игра"), "plus")
+        self.b_settings = MenuButton(tr("Настройки"), "gear")
+        self.b_exit = MenuButton(tr("Выход"), "exit")
         self.b_continue.clicked.connect(app.resume_game)
         self.b_new.clicked.connect(app.new_game)
         self.b_settings.clicked.connect(screen.show_settings)
@@ -265,10 +266,10 @@ class SettingsCard(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(T.SP5 - 6, T.SP4 + 2, T.SP5, T.SP3)
         head.setSpacing(T.SP2)
-        self.b_back = Button("", "chevron_left", "ghost", height=34, tip="Назад (Esc)", icon_size=16)
+        self.b_back = Button("", "chevron_left", "ghost", height=34, tip=tr("Назад (Esc)"), icon_size=16)
         self.b_back.clicked.connect(screen.show_main)
         head.addWidget(self.b_back)
-        head.addWidget(label("Настройки", size=17, weight=QFont.DemiBold))
+        head.addWidget(label(tr("Настройки"), size=17, weight=QFont.DemiBold))
         head.addStretch(1)
         outer.addLayout(head)
         outer.addWidget(Divider())
@@ -302,31 +303,34 @@ class SettingsCard(QWidget):
             self.ctrls[key] = ctrl
             return d
 
-        section("Экран")
-        mode = Segmented([(False, "Окно"), (True, "Полный экран")], st["fullscreen"])
+        section(tr("Экран"))
+        lang = Segmented([("ru", "Русский"), ("en", "English")], i18n.language())
+        lang.changed.connect(lambda v: app.change_setting("language", v))
+        row("Язык / Language", tr("Меняется сразу, перезапуск не нужен"), lang, "language")
+        mode = Segmented([(False, tr("Окно")), (True, tr("Полный экран"))], st["fullscreen"])
         mode.changed.connect(lambda v: app.change_setting("fullscreen", v))
-        row("Режим экрана", "Окно во весь экран или полноэкранный режим", mode, "fullscreen")
+        row(tr("Режим экрана"), tr("Окно во весь экран или полноэкранный режим"), mode, "fullscreen")
         scale = Segmented([(v, f"{v}%") for v in (90, 100, 110, 125)], st["ui_scale"], min_seg=60)
         scale.changed.connect(self._scale_changed)
-        self.scale_desc = row("Масштаб интерфейса", "", scale, "ui_scale", last=True)
+        self.scale_desc = row(tr("Масштаб интерфейса"), "", scale, "ui_scale", last=True)
 
-        section("Редактор кода")
+        section(tr("Редактор кода"))
         font = Stepper(10, 18, st["editor_font"], " pt")
         font.changed.connect(lambda v: app.change_setting("editor_font", v))
-        row("Размер шрифта", "Текст кода и номера строк", font, "editor_font", last=True)
+        row(tr("Размер шрифта"), tr("Текст кода и номера строк"), font, "editor_font", last=True)
 
-        section("Игра")
+        section(tr("Игра"))
         fps = Segmented([(30, "30"), (60, "60")], st["fps"])
         fps.changed.connect(lambda v: app.change_setting("fps", v))
-        row("Частота кадров", "30 кадров в секунду меньше нагружают процессор", fps, "fps")
-        auto = Segmented([(10, "10 с"), (20, "20 с"), (60, "60 с")], st["autosave"])
+        row(tr("Частота кадров"), tr("30 кадров в секунду меньше нагружают процессор"), fps, "fps")
+        auto = Segmented([(10, tr("10 с")), (20, tr("20 с")), (60, tr("60 с"))], st["autosave"])
         auto.changed.connect(lambda v: app.change_setting("autosave", v))
-        row("Автосохранение", "Как часто игра сохраняется сама", auto, "autosave")
+        row(tr("Автосохранение"), tr("Как часто игра сохраняется сама"), auto, "autosave")
         anim = Switch("")
         anim.setFixedWidth(36)
         anim.setChecked(st["animations"])
         anim.toggled.connect(lambda v: app.change_setting("animations", bool(v)))
-        row("Анимации", "Плавное появление окон и переходы меню", anim, "animations", last=True)
+        row(tr("Анимации"), tr("Плавное появление окон и переходы меню"), anim, "animations", last=True)
         body.addStretch(1)
         outer.addWidget(page, 1)
         self.page = page
@@ -335,15 +339,15 @@ class SettingsCard(QWidget):
         foot = QHBoxLayout()
         foot.setContentsMargins(T.SP5 - 4, T.SP3, T.SP5, T.SP4)
         foot.setSpacing(T.SP2)
-        self.b_reset = Button("Сбросить настройки", "reset", "ghost", height=34)
+        self.b_reset = Button(tr("Сбросить настройки"), "reset", "ghost", height=34)
         self.b_reset.clicked.connect(self._reset)
         foot.addWidget(self.b_reset)
         foot.addStretch(1)
-        self.b_restart = Button("Перезапустить", "reset", "secondary", height=34,
-                                tip="Сохранить игру и перезапустить, чтобы применить масштаб")
+        self.b_restart = Button(tr("Перезапустить"), "reset", "secondary", height=34,
+                                tip=tr("Сохранить игру и перезапустить, чтобы применить масштаб"))
         self.b_restart.clicked.connect(app.restart_app)
         foot.addWidget(self.b_restart)
-        self.b_done = Button("Готово", None, "primary", height=34)
+        self.b_done = Button(tr("Готово"), None, "primary", height=34)
         self.b_done.setMinimumWidth(110)
         self.b_done.clicked.connect(screen.show_main)
         foot.addWidget(self.b_done)
@@ -361,10 +365,10 @@ class SettingsCard(QWidget):
     def _sync_scale_note(self):
         pending = self.app.settings["ui_scale"] != self.app.ui_scale_applied
         if pending:
-            self.scale_desc.setText("Применится после перезапуска")
+            self.scale_desc.setText(tr("Применится после перезапуска"))
             self.scale_desc.setProperty("tone", "warn")
         else:
-            self.scale_desc.setText("Размер текста, кнопок и окон")
+            self.scale_desc.setText(tr("Размер текста, кнопок и окон"))
             self.scale_desc.setProperty("tone", "muted")
         self.scale_desc.style().unpolish(self.scale_desc)
         self.scale_desc.style().polish(self.scale_desc)
@@ -384,7 +388,7 @@ class SettingsCard(QWidget):
                 c.blockSignals(False)
                 c.update()
             else:
-                c.set_value(st[key])
+                c.set_value(i18n.language() if key == "language" else st[key])
         self._sync_scale_note()
 
     def first_focus(self):
@@ -577,9 +581,16 @@ class MenuScreen(QWidget):
             text = "Стрелки — выбор   ·   Enter — открыть   ·   Esc — вернуться в игру"
         else:
             text = "Стрелки — выбор   ·   Enter — открыть"
-        self.keys_hint.setText(text)
+        self.keys_hint.setText(tr(text))
         self.keys_hint.adjustSize()
         self._place_footer()
+
+    def retranslate(self):
+        """Язык сменили: обновить то, что меню пишет само."""
+        self.main.refresh()
+        self.settings_card.sync()
+        self._update_hint()
+        self._relayout()
 
     # ------------------------------------------------------------ раскладка
     _slide = 0.0

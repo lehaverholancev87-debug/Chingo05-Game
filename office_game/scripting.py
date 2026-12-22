@@ -10,6 +10,7 @@ import types
 from . import config as C
 from . import lessons
 from .engine import StopScript
+from .i18n import tr
 
 CODE_FILENAME = "<ваш код>"
 
@@ -75,8 +76,8 @@ class BotAPI:
         """steps: сколько шагов сделать. Дошёл до стены раньше — остановился там, вернул False."""
         d = DIRECTIONS.get(str(direction).lower())
         if d is None:
-            raise ValueError(f'Неизвестное направление {direction!r}. '
-                             f'Используйте "up", "down", "left" или "right"')
+            raise ValueError(tr('Неизвестное направление {direction!r}. '
+                                'Используйте "up", "down", "left" или "right"', direction=direction))
         b, n = self._bot, int(steps)
         room = max((C.GRID_W - 1 - b.x) * d[0], -b.x * d[0], (C.GRID_H - 1 - b.y) * d[1], -b.y * d[1])
         if n > 1 and room == 0:
@@ -90,10 +91,10 @@ class BotAPI:
         if y is None:              # можно передать кортеж: bot.go_to(office.inbox)
             x, y = x
         if not self._ctx.world.has("gps"):
-            raise PermissionError("bot.go_to() требует улучшение «Навигатор GPS» (вкладка «Магазин»)")
+            raise PermissionError(tr("bot.go_to() требует улучшение «Навигатор GPS» (вкладка «Магазин»)"))
         x, y = int(x), int(y)
         if not (0 <= x < C.GRID_W and 0 <= y < C.GRID_H):
-            raise ValueError(f"Клетка ({x}, {y}) за пределами офиса")
+            raise ValueError(tr("Клетка ({x}, {y}) за пределами офиса", x=x, y=y))
         b = self._bot
         while b.x != x:
             if not self.move("right" if b.x < x else "left"):
@@ -105,7 +106,8 @@ class BotAPI:
 
     def take(self, kind=None):
         if kind is not None and kind not in C.TASK_TYPES:
-            raise ValueError(f"Неизвестный тип задачи {kind!r}. Есть: {', '.join(C.TASK_TYPES)}")
+            raise ValueError(tr("Неизвестный тип задачи {kind!r}. Есть: {kinds}", kind=kind,
+                                kinds=", ".join(C.TASK_TYPES)))
         return self._act("take", kind)
 
     def work(self):
@@ -126,7 +128,7 @@ class BotAPI:
 
     def find_desk(self, kind=None):
         if not self._ctx.world.has("scanner"):
-            raise PermissionError("bot.find_desk() требует улучшение «Сканер столов» (вкладка «Магазин»)")
+            raise PermissionError(tr("bot.find_desk() требует улучшение «Сканер столов» (вкладка «Магазин»)"))
         if kind is None:
             if self._bot.task is None:
                 return None
@@ -170,7 +172,8 @@ class BotAPI:
         return bool(t and t.done)
 
     def __repr__(self):
-        return f"<Бот #{self.id} в ({self.x}, {self.y}), задача={self.task}, энергия={self.energy}>"
+        return tr("<Бот #{id} в ({x}, {y}), задача={task}, энергия={energy}>", id=self.id, x=self.x, y=self.y,
+                  task=self.task, energy=self.energy)
 
 
 class OfficeAPI:
@@ -417,13 +420,14 @@ class ScriptRunner:
             try:
                 compiled[n] = compile(src, script_filename(n), "exec")
             except SyntaxError as e:
-                where = f"«{n}», строка" if n else "строке"
-                self._log_error(f"Синтаксическая ошибка в {where} {e.lineno}: {e.msg}", e.lineno, n)
+                text = "Синтаксическая ошибка в «{name}», строка {line}: {msg}" if n else \
+                    "Синтаксическая ошибка в строке {line}: {msg}"
+                self._log_error(tr(text, name=n, line=e.lineno, msg=e.msg), e.lineno, n)
                 return False
             locked = lessons.problem(self.world, src)
             if locked:
-                where = f"«{n}», строка" if n else "Строка"
-                self._log_error(f"{where} {locked[0]}: {locked[1]}", locked[0], n)
+                text = "«{name}», строка {line}: {text}" if n else "Строка {line}: {text}"
+                self._log_error(tr(text, name=n, line=locked[0], text=locked[1]), locked[0], n)
                 return False
         self.name = name
         self.own = {bot_id: (n, compiled[n]) for bot_id, n in (own or {}).items()}
@@ -438,7 +442,7 @@ class ScriptRunner:
             self.world.bots_home()
         for b in list(self.world.bots):
             self._spawn(b)
-        self.log("▶ Программа запущена", "info")
+        self.log(tr("▶ Программа запущена"), "info")
         return True
 
     def stop(self, quiet=False):
@@ -456,7 +460,7 @@ class ScriptRunner:
             t.join(0.3)
         self.threads = [t for t in self.threads if t.is_alive()]
         if was and not quiet:
-            self.log("■ Программа остановлена", "info")
+            self.log(tr("■ Программа остановлена"), "info")
 
     def bot_added(self, bot):
         if self.running and self.code_obj is not None:
@@ -475,7 +479,8 @@ class ScriptRunner:
             if name not in self._compiled:
                 locked = lessons.problem(self.world, self.modules[name])
                 if locked:
-                    raise PermissionError(f"окно «{name}», строка {locked[0]}: {locked[1]}")
+                    raise PermissionError(tr("окно «{name}», строка {line}: {text}", name=name,
+                                             line=locked[0], text=locked[1]))
                 self._compiled[name] = compile(self.modules[name], script_filename(name), "exec")
             return self._compiled[name]
 
@@ -505,7 +510,7 @@ class ScriptRunner:
 
         def bot_print(*args, sep=" ", end="\n", **_):
             if ctx.alive():
-                self.log(f"[Бот {bot.id}] " + sep.join(str(a) for a in args), "print")
+                self.log(tr("[Бот {id}] ", id=bot.id) + sep.join(str(a) for a in args), "print")
 
         own_builtins = dict(builtins.__dict__)
         ns = {
@@ -520,8 +525,8 @@ class ScriptRunner:
         try:
             exec(code_obj, ns)
             if ctx.alive():
-                self.log(f"Бот {bot.id}: программа закончилась", "info")
-                self.world.say(bot, "Я всё!")
+                self.log(tr("Бот {id}: программа закончилась", id=bot.id), "info")
+                self.world.say(bot, tr("Я всё!"))
         except StopScript:
             pass
         except Exception as e:  # ошибка в коде игрока
@@ -532,10 +537,11 @@ class ScriptRunner:
                     frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename in self.filenames]
                     script = self.filenames[frames[-1].filename] if frames else name
                     line = frames[-1].lineno if frames else None
-                where = f"строка {line}" if line else "?"
+                where = tr("строка {line}", line=line) if line else "?"
                 if script is not None and script != self.name:
-                    where = f"«{script}», {where}"
-                self._log_error(f"Бот {bot.id}: ошибка ({where}) {type(e).__name__}: {e}", line, script)
+                    where = tr("«{name}», {where}", name=script, where=where)
+                self._log_error(tr("Бот {id}: ошибка ({where}) {kind}: {error}", id=bot.id, where=where,
+                                   kind=type(e).__name__, error=e), line, script)
                 self.world.set_error(bot)
         finally:
             sys.settrace(None)

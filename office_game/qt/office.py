@@ -18,6 +18,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinear
                            QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
 
 from .. import config as C
+from ..i18n import data, language, tr
 from . import theme as T
 
 # ------------------------------------------------------------------ геометрия
@@ -36,7 +37,7 @@ WORLD_H = OY + FLOOR_H + RIM + 12
 ROOM_R = 16
 WORK_DY = 7                 # бот за столом сидит ниже, чтобы монитор был виден
 
-SHORT = {"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"}
+SHORT = data({"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"})
 
 # ------------------------------------------------------------------ цвета офиса
 # Цвета, которых нет в theme.py: только для иллюстрации офиса.
@@ -389,7 +390,7 @@ class OfficeRenderer:
 
     # ================================================================ СТАТИКА
     def _draw_static(self, p, ti, empty):
-        key = (ti, empty)
+        key = (ti, empty, language())
         if self._static is None or self._static_key != key:
             img = self._image(WORLD_W, WORLD_H)
             q = self._begin(img, self._rs)
@@ -809,10 +810,10 @@ class OfficeRenderer:
                 tx = QRectF(ix + 14, r.top() + 4, r.right() - ix - 16, 12)
                 p.setFont(font(9, QFont.Bold))
                 p.setPen(qc(LABEL_INK))
-                p.drawText(tx, Qt.AlignCenter, "Бот")
+                p.drawText(tx, Qt.AlignCenter, tr("Бот"))
                 p.setFont(font(7, QFont.DemiBold))
                 p.setPen(qc(darken(acc, 0.15)))
-                p.drawText(tx.translated(0, 10), Qt.AlignCenter, "офис")
+                p.drawText(tx.translated(0, 10), Qt.AlignCenter, tr("офис"))
         elif item == "tv":
             w = min(gap - 8, 48)
             r = QRectF(x - w / 2, y0 + 9, w, 30)
@@ -972,10 +973,10 @@ class OfficeRenderer:
 
     def _labels(self, p, world):
         ix, iy = C.INBOX_POS
-        self._pill(p, max(OX + 4, cx(ix) + 4), cy(iy) - 7, "Входящие", darken(T.ACCENT, 0.42), dot=T.ACCENT,
+        self._pill(p, max(OX + 4, cx(ix) + 4), cy(iy) - 7, tr("Входящие"), darken(T.ACCENT, 0.42), dot=T.ACCENT,
                    align="l")
         ox_, oy_ = C.OUTBOX_POS
-        self._pill(p, min(OX + FLOOR_W - 4, cx(ox_) + CELL - 4), cy(oy_) - 7, "Отправка",
+        self._pill(p, min(OX + FLOOR_W - 4, cx(ox_) + CELL - 4), cy(oy_) - 7, tr("Отправка"),
                    darken(T.GOOD, 0.45), dot=T.GOOD, align="r")
         full = len(world.inbox) >= C.INBOX_CAPACITY
         txt = f"{len(world.inbox)}/{C.INBOX_CAPACITY}"
@@ -1092,7 +1093,7 @@ class OfficeRenderer:
         rrect(q, 12, -11, 28, 11, 4, vgrad(-11, 0, lighten(COFFEE, 0.12), darken(COFFEE, 0.1)))
         q.setFont(font(7, QFont.Bold))
         q.setPen(qc("#fbeee0"))
-        q.drawText(QRectF(12, -11, 28, 11), Qt.AlignCenter, "Кофе")
+        q.drawText(QRectF(12, -11, 28, 11), Qt.AlignCenter, tr("Кофе"))
         # кнопки
         for i, col in enumerate((T.GOOD, LIGHT_DRINK)):
             q.setPen(Qt.NoPen)
@@ -1115,7 +1116,7 @@ class OfficeRenderer:
     def _coffee(self, p, world, t):
         x, y = C.COFFEE_POS
         X, Y = cx(x), cy(y)
-        self._sprite(p, ("coffee",), (2, -18, 48, 72), self._coffee_sprite, X, Y)
+        self._sprite(p, ("coffee", language()), (2, -18, 48, 72), self._coffee_sprite, X, Y)
         drinking = any(b.cmd is not None and b.cmd.name == "drink" and b.cmd.result is None for b in world.bots)
         n, alpha = (6, 0.75) if drinking else (3, 0.42)
         p.setPen(Qt.NoPen)
