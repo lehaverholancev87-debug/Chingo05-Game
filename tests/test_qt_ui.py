@@ -394,6 +394,7 @@ class QtUiTest(unittest.TestCase):
         self.assertEqual(a.world.levels["hire"], 1)
         self.assertEqual(len(a.world.bots), 2)
         self.assertEqual(a.editor.get(), "print('старый код')\n")
+        a.drain_log()                       # ошибка в журнале открыла бы «Вывод»
         self.assertTrue(a.panels["shop"].visible)
         self.assertFalse(a.panels["output"].visible)
         self.assertEqual(a.help_seen, {"go_to"})

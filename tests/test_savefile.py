@@ -86,6 +86,12 @@ class SaveFileTest(unittest.TestCase):
         self.assertEqual((data, problem), (save, None))
         self.assertEqual(World(data).rank_index, len(C.RANKS) - 1)
 
+    def test_wrong_help_marks_are_dropped_silently(self):
+        for marks, left in ((["go_to", 5], {"help_seen": ["go_to"]}), (5, {})):
+            self.write(json.dumps({"money": 5, "help_seen": marks}))
+            self.assertEqual(savefile.read(self.path), ({"money": 5, **left}, None))
+        self.assertEqual(self.copies(), [])
+
     def test_different_broken_files_do_not_overwrite_each_other(self):
         for text in ("{1", "{2", "{2", "{1"):
             self.write(text)
