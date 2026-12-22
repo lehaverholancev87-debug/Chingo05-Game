@@ -506,6 +506,10 @@ class SettingsCard(Card):
         auto = Segmented([(10, tr("10 с")), (20, tr("20 с")), (60, tr("60 с"))], st["autosave"])
         auto.changed.connect(lambda v: app.change_setting("autosave", v))
         row(tr("Автосохранение"), tr("Как часто игра сохраняется сама"), auto, "autosave")
+        sound = Segmented([(0, tr("Выкл.")), (30, tr("Тихо")), (60, tr("Средне")), (100, tr("Громко"))], st["sound"],
+                          min_seg=60)
+        sound.changed.connect(self._sound_changed)
+        row(tr("Звук"), tr("Сигналы о деньгах, заданиях и ошибках"), sound, "sound")
         anim = Switch("")
         anim.setFixedWidth(36)
         anim.setChecked(st["animations"])
@@ -552,6 +556,10 @@ class SettingsCard(Card):
     def natural_height(self):
         return self.layout().sizeHint().height() + self.page.widget().sizeHint().height() - \
             self.page.sizeHint().height()
+
+    def _sound_changed(self, v):
+        self.app.change_setting("sound", v)
+        self.app.sounds.play("deliver")         # сразу слышно, какая теперь громкость
 
     def _scale_changed(self, v):
         self.app.change_setting("ui_scale", v)

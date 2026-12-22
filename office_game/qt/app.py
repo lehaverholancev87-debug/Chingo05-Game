@@ -13,7 +13,7 @@ import time
 
 from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
 
 from .. import config as C
 from .. import docs as D
@@ -27,6 +27,7 @@ from ..engine import World
 from ..i18n import tr
 from ..saves import Saves
 from ..scripting import ScriptRunner
+from ..sound import Sounds
 from . import glview, icons
 from . import style as S
 from . import theme as T
@@ -446,6 +447,7 @@ class App(QWidget):
         i18n.apply(self.settings["language"])
         self.ui_scale_applied = self.settings["ui_scale"]   # масштаб, с которым запущен Qt
         self.animations = self.settings["animations"]
+        self.sounds = Sounds()           # молчит, пока run() его не включит
         self.in_menu = menu
         self._played = not menu          # игрок заходил в игру: только тогда сохраняем при выходе
         self._menu_paused_runner = False
@@ -803,7 +805,7 @@ class App(QWidget):
         """Применить настройку key (или все). Экран переключается только по ключу (при запуске
         режим окна выбирает run()), масштаб интерфейса — после перезапуска."""
         st = self.settings
-        keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations"]
+        keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations", "sound"]
         for k in keys:
             if k == "fps":
                 self._period = 1 / st["fps"] if st["fps"] else 0.0
@@ -816,6 +818,8 @@ class App(QWidget):
                     cw.editor.set_font_size(st["editor_font"])
             elif k == "animations":
                 self.animations = st["animations"]
+            elif k == "sound":
+                self.sounds.volume = st["sound"] / 100
             elif k == "language" and i18n.apply(st["language"]):
                 self.retranslate()
             elif k == "fullscreen" and self.isVisible():
@@ -911,6 +915,7 @@ class App(QWidget):
         self._dispatcher.aboutToBlock.disconnect(self._ui_idle)
         self.runner.ui_end()
         self.runner.stop(quiet=True)
+        self.sounds.close()
         if not self._played:
             return                       # из меню в игру не заходили: сохранение не трогаем
         try:
@@ -992,6 +997,7 @@ class App(QWidget):
         for text, kind, line, script in items:
             if kind != "error":
                 continue
+            self.sounds.play("error")
             cw = self.scripts.get(script) or self.scripts.get(self.running_script)
             if line and cw:
                 cw.editor.mark_error(line)
@@ -1116,6 +1122,9 @@ class App(QWidget):
             if not ev.isAutoRepeat():
                 QTimer.singleShot(0, lambda: self.show_windows_menu(keyboard=True))
             return True
+        if t == ev.Type.MouseButtonPress and isinstance(obj, QAbstractButton) and obj.isEnabled() \
+                and ev.button() == Qt.LeftButton:
+            self.sounds.play("click")
         if t == ev.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self:
             p = self.panel_of(obj)
             if p is not None and p.visible and obj is not p:
@@ -1360,6 +1369,7 @@ class App(QWidget):
     def buy(self, key):
         ok, msg, new_bot = self.world.buy(key)
         self.log(msg, "buy" if ok else "warn")
+        self.sounds.play("buy" if ok else "deny")
         if new_bot is not None:
             self.runner.bot_added(new_bot)
         self.refresh_shop()
@@ -1377,6 +1387,7 @@ class App(QWidget):
         if w.rank_index == self._rank_told:
             return
         self._rank_told = w.rank_index
+        self.sounds.play("rank" if w.rank_index < len(C.RANKS) - 1 else "victory")
         if w.rank_index < len(C.RANKS) - 1:
             with w.lock:
                 w.banner = None
@@ -1515,10 +1526,13 @@ class App(QWidget):
         bots = self.debugger.bot_ids()
         own = self.own_scripts()
         self.running_own = {i: n for i, n in own.items() if i in bots}
-        self.runner.start(cw.editor.get(), modules, name=cw.script, own=own)
+        if self.runner.start(cw.editor.get(), modules, name=cw.script, own=own):
+            self.sounds.play("start")
         self.refresh_top()
 
     def stop_code(self):
+        if self.runner.running:
+            self.sounds.play("stop")
         self.runner.stop()
         self.refresh_top()
 
@@ -1553,11 +1567,17 @@ class App(QWidget):
         self._loop_t = now = time.perf_counter()
         self.desk.frac = self.tick_world()
         self.tell_rank()
+        self._play_events()
         self._drawing = self.desk.request_frame()
         self.drain_log()
         self._do_chores(now)
         # следующий круг начнётся, когда этот кадр окажется на экране, см. _presented
         self.timer.start(LOST_MS if self._drawing else max(HIDDEN_MS, round(self._period * 1000)))
+
+    def _play_events(self):
+        events = self.world.events
+        while events:
+            self.sounds.play(events.popleft())
 
     def _do_chores(self, now):
         """Редкие обновления по часам, а не по кадрам, и по одному за кадр: чтобы не было рывков."""
@@ -1661,6 +1681,7 @@ def run(argv=None):
         os.environ["QT_SCALE_FACTOR"] = f"{scale / 100:g}"     # масштаб интерфейса — до создания Qt
     qapp = setup_qapp(argv)
     win = App(menu=True)
+    win.sounds.open()
     show_popups_in_fullscreen(win)
     if win.settings["fullscreen"]:
         win.showFullScreen()

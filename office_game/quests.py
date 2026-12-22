@@ -235,6 +235,7 @@ class Quests:
         self.done.append(q["id"])
         self.progress.pop(q["id"], None)
         w.money += q["reward"]
+        w.events.append("quest")
         w.floaters.append({"x": C.OUTBOX_POS[0] - 2, "y": C.OUTBOX_POS[1] - 1,
                            "text": tr("Задание! +${reward}", reward=q['reward']), "color": "#7dd3fc", "born": w.tick})
         w.log(tr("Задание «{title}» выполнено! Награда ${reward}", title=q['title'], reward=q['reward']), "quest")

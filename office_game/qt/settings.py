@@ -15,6 +15,7 @@ SPEC = {
     "fps": (0, (0, 30, 60, 120)),       # 0 — без ограничения
     "show_fps": (False, (False, True)),
     "autosave": (20, (10, 20, 60)),
+    "sound": (60, (0, 30, 60, 100)),    # громкость в процентах, 0 — без звука
     "animations": (True, (False, True)),
     "language": ("auto", ("auto", "ru", "en")),       # auto: язык системы
 }

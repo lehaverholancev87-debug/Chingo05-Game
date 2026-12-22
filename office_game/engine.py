@@ -75,6 +75,7 @@ class World:
         self.desks = []
         self.bots = []
         self.floaters = []
+        self.events = deque(maxlen=64)      # что случилось: имена звуков, их забирает интерфейс
         self.earn_history = deque()
         self.spawn_acc = 0.0
         self.banner = None          # (текст, до какого тика)
@@ -312,6 +313,7 @@ class World:
             c.result = True
         elif name == "take":
             bot.task = c.data
+            self.events.append("take")
             c.result = True
         elif name == "work":
             desk = c.data
@@ -319,12 +321,14 @@ class World:
             if desk.claimed_by is bot:
                 desk.claimed_by = None
             bot.task.done = True
+            self.events.append("done")
             bot.energy = max(0, bot.energy - C.ENERGY_WORK)
             c.result = True
         elif name == "deliver":
             c.result = self._pay(bot)
         elif name == "drink":
             bot.energy = self.max_energy
+            self.events.append("coffee")
             self.say(bot, tr("Ммм, кофе!"), 1.2)
             self.quests.on_drink()
             c.result = True
@@ -354,6 +358,7 @@ class World:
         self.money += amount
         self.total_earned += amount
         self.delivered += 1
+        self.events.append("fast" if fast else "deliver")
         self.earn_history.append((self.tick, amount))
         self.floaters.append({"x": C.OUTBOX_POS[0], "y": C.OUTBOX_POS[1],
                               "text": tr(text, amount=amount), "color": color, "born": self.tick})
