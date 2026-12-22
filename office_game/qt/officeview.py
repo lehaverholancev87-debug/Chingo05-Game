@@ -5,6 +5,7 @@
 и всплывающие суммы тоже рисует он)."""
 
 import math
+import os
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
@@ -24,6 +25,9 @@ GAP = T.SP4
 
 
 def make_renderer():
+    if os.environ.get("OFFICE_VIEW") == "iso":       # прототип: офис в изометрии
+        from .office_iso import IsoOfficeRenderer
+        return IsoOfficeRenderer(), IsoOfficeRenderer.ROOM
     from . import office as O
     r = O.OfficeRenderer()
     # комната с номерами строк слева: её «Вписать» ставит в свободное место

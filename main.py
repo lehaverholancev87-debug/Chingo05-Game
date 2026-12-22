@@ -1,8 +1,10 @@
 """Бот-Офис: запуск игры.
 
     python main.py        интерфейс на Qt (PySide6)
+    python main.py --iso  офис в изометрии (прототип)
     python main.py --tk   прежний интерфейс на Tkinter
 """
+import os
 import sys
 
 
@@ -16,8 +18,10 @@ def main():
         print(f"Qt недоступен ({e}), запускаю версию на Tkinter. Установите: pip install PySide6-Essentials")
         from office_game.ui import run
         return run()
+    if "--iso" in sys.argv[1:]:
+        os.environ["OFFICE_VIEW"] = "iso"
     from office_game.qt.app import run as run_qt
-    return run_qt([a for a in sys.argv if a != "--qt"])
+    return run_qt([a for a in sys.argv if a not in ("--qt", "--iso")])
 
 
 if __name__ == "__main__":
