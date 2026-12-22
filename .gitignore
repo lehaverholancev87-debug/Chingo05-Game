@@ -8,3 +8,4 @@ Thumbs.db
 settings.json
 settings.json.tmp
 save.backup.json
+save.broken*.json

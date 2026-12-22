@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QM
 
 from .. import config as C
 from .. import docs as D
+from .. import savefile
 from .. import techtree
 from ..debugger import Debugger
 from ..docs import DEFAULT_CODE
@@ -521,6 +522,8 @@ class App(QWidget):
 
         self.log("Добро пожаловать в Бот-Офис!", "rank")
         self.print_hints()
+        if self._save_problem:
+            self.log(self._save_problem, "error")
 
         layout = save.get("layout", {}) if isinstance(save.get("layout"), dict) else {}
         self._to_open = [n for n, p in self.panels.items()
@@ -747,12 +750,8 @@ class App(QWidget):
 
     # ------------------------------------------------------------ сохранение
     def _load_save(self):
-        try:
-            with open(self.save_path, encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else None
-        except (OSError, ValueError):
-            return None
+        data, self._save_problem = savefile.read(self.save_path)
+        return data
 
     @staticmethod
     def _saved_scripts(save):
