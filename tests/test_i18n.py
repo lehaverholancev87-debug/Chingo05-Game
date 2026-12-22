@@ -249,6 +249,7 @@ class SwitchTest(LanguageTest):
         out = []
         for w in a.findChildren(QWidget):
             text = w.text() if hasattr(w, "text") and callable(w.text) else ""
+            text = re.sub(r"\d\d:\d\d", "00:00", str(text))       # время сохранения: минута может смениться
             options = [t for _, t in getattr(w, "options", ())]
             out.append((type(w).__name__, str(text), w.toolTip(), [str(t) for t in options]))
         return out

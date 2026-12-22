@@ -12,7 +12,7 @@ import shutil
 import sys
 import time
 
-from PySide6.QtCore import QAbstractEventDispatcher, QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
 
@@ -1056,6 +1056,13 @@ class App(QWidget):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == ev.Type.UpdateRequest and obj is self and not self._drawing and self.desk.scene is not None \
+                and self.devicePixelRatioF() < 1:
+            # Масштаб 90%: Qt отправляет в видеокарту прямоугольник изменений, забыв его уменьшить, и левый
+            # верхний край не обновляется. Точка в углу окна растягивает прямоугольник от самого начала.
+            # Кадрам со сценой это не нужно: у них прямоугольник и так во весь стол.
+            self.update(0, 0, 1, 1)
+            QCoreApplication.removePostedEvents(self, ev.Type.UpdateRequest)    # эта точка уже войдёт в нынешний кадр
         if t == ev.Type.KeyPress and ev.key() == Qt.Key_Tab and self._tab_opens_menu(obj, ev):
             if not ev.isAutoRepeat():
                 QTimer.singleShot(0, lambda: self.show_windows_menu(keyboard=True))

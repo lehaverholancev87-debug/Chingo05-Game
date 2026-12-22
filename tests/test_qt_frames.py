@@ -280,6 +280,22 @@ class FramesTest(unittest.TestCase):
         app.desk.presented.emit()
         self.assertFalse(app.timer.isActive())
 
+    def test_small_scale_refreshes_from_the_corner(self):
+        """Масштаб 90%: обновлениям без сцены нужна точка в углу окна, иначе при прокрутке остаются следы.
+        Кадрам со сценой она мешает: перерисовались бы все окна."""
+        from PySide6.QtCore import QEvent
+        app, ask = self.app, QEvent(QEvent.UpdateRequest)
+        app.timer.stop()
+        for ratio, scene, drawing, want in ((0.9, True, False, 1), (0.9, True, True, 0), (1.0, True, False, 0),
+                                            (1.25, True, False, 0), (0.9, False, False, 0)):
+            app._drawing = drawing
+            with mock.patch.object(app.desk, "scene", object() if scene else None), \
+                    mock.patch.object(app, "devicePixelRatioF", lambda r=ratio: r), \
+                    mock.patch.object(app, "update") as update:
+                self.assertFalse(app.eventFilter(app, ask))
+            self.assertEqual(update.call_count, want, (ratio, scene, drawing))
+        app._drawing = False
+
     def test_chores_follow_the_clock_not_the_frames(self):
         app = self.app
         app.timer.stop()
