@@ -32,7 +32,7 @@ MAX_PIXELS = 3840 * 2160            # больше точек не считае�
 
 # Качество: 2 — всё, 1 — дешёвые тени и затенение углов, 0 — без затенения углов и ореолов.
 QUALITY = 2
-SLOW_FRAME = 0.024                  # кадр дольше (секунды) — качество само снижается
+SLOW_FRAME = 0.016                  # кадр дольше (секунды) — качество само снижается
 SLOW_COUNT = 40                     # по стольким кадрам судим
 SHADOW_SIZE = (1024, 2048, 3072)
 SHADOW_TAPS, SHADOW_FEW = 12, 6     # выборок на размытие тени: при лучшем качестве и при остальных
@@ -40,7 +40,8 @@ SHADOW_FIND = 7                     # выборок на поиск того, �
 SHADOW_SOFT = (0.010, 0.055)        # полутень у самого предмета и самая широкая, в клетках
 SHADOW_GROW = 0.040                 # насколько тень мягче с каждой клеткой до предмета
 AO_SAMPLES = (0, 6, 9)
-SAMPLES = (4, 4, 8)                 # сглаживание краёв
+SAMPLES = (4, 4, 4)                 # сглаживание краёв; при лучшем качестве его добавляет RENDER_SCALE
+SHARP = 0.75                        # резкость при переносе на экран: 0.5 — нейтрально, 1 — уже видна кайма
 RENDER_SCALE = (1.0, 1.0, 1.5)      # во столько раз кадр внутри больше экрана: мелкое выходит чётче
 
 GL_TRIANGLE_STRIP = 0x0005
@@ -438,15 +439,37 @@ void main() {
 }
 """
 
-# Большой кадр в точки экрана: среднее по площади точки. uStep = 0 — размеры равны, просто копия.
+# Большой кадр в точки экрана. Обычное усреднение мылит, поэтому веса кубические: у соседей за краем
+# они отрицательные, и это возвращает резкость. Ограничение по ближним точкам убирает светлую кайму.
 SHRINK_FRAG = """#version 330 core
 in vec2 vUV;
 uniform sampler2D uTex;
-uniform vec2 uStep;              // четверть точки экрана в координатах текстуры
+uniform float uRatio;            // точек кадра на точку экрана; 1 — просто копия
+uniform float uSharp;
 out vec4 frag;
+float weight(float x) {
+    x = abs(x);
+    return x < 1.0 ? ((2.0 - uSharp) * x - 3.0 + uSharp) * x * x + 1.0
+         : x < 2.0 ? -uSharp * (((x - 5.0) * x + 8.0) * x - 4.0) : 0.0;
+}
 void main() {
-    frag = 0.25 * (texture(uTex, vUV + uStep) + texture(uTex, vUV - uStep)
-                   + texture(uTex, vUV + vec2(uStep.x, -uStep.y)) + texture(uTex, vUV + vec2(-uStep.x, uStep.y)));
+    ivec2 size = textureSize(uTex, 0), top = size - 1;
+    vec2 at = vUV * vec2(size);
+    if (uRatio == 1.0) { frag = texelFetch(uTex, min(ivec2(at), top), 0); return; }
+    ivec2 from = ivec2(ceil(at - 0.5 - 2.0 * uRatio)), to = ivec2(floor(at - 0.5 + 2.0 * uRatio));
+    vec4 sum = vec4(0.0), lo = vec4(1.0), hi = vec4(0.0);
+    float all = 0.0;
+    for (int y = from.y; y <= to.y; y++) {
+        float dy = (float(y) + 0.5 - at.y) / uRatio, wy = weight(dy);
+        for (int x = from.x; x <= to.x; x++) {
+            float dx = (float(x) + 0.5 - at.x) / uRatio, w = wy * weight(dx);
+            vec4 c = texelFetch(uTex, clamp(ivec2(x, y), ivec2(0), top), 0);
+            sum += w * c;
+            all += w;
+            if (abs(dx) < 1.0 && abs(dy) < 1.0) { lo = min(lo, c); hi = max(hi, c); }
+        }
+    }
+    frag = clamp(sum / all, lo, hi);
 }
 """
 
@@ -680,7 +703,7 @@ class Target:
         self.geom, self.ao, self.bloom = None, (), []
         if not (self.ms.isValid() and self.flat.isValid()):
             raise GLError("видеокарте не хватило памяти на кадр")
-        smooth = [self.flat.texture()]
+        smooth = []
         if quality:
             hw, hh = (w + 1) // 2, (h + 1) // 2
             self.geom = fbo(hw, hh, GL_RGBA32F, depth=True)
@@ -695,9 +718,11 @@ class Target:
             gl.glTexParameteri(GL_TEXTURE_2D, GL_MAG_FILTER, GL_LINEAR)
         self.ok = all(f.isValid() for f in (self.geom, *self.ao, *self.bloom) if f)
 
-    def step(self, w, h):
-        """uStep для SHRINK_FRAG: четверть точки экрана w×h."""
-        return (0.0, 0.0) if self.size == (w, h) else (0.25 / w, 0.25 / h)
+    def shrink(self, pr):
+        """Настроить SHRINK_FRAG на перенос flat в точки экрана."""
+        pr.bind()
+        pr.float("uRatio", self.size[0] / self.out[0])
+        pr.float("uSharp", SHARP)
 
     def read(self, dev):
         """Готовый кадр. Память картинки одна на все кадры: это вдвое быстрее, чем toImage()."""
@@ -710,8 +735,7 @@ class Target:
             gl.glDisable(GL_DEPTH_TEST)
             gl.glDisable(GL_BLEND)
             dev.empty.bind()
-            dev.shrink.bind()
-            dev.shrink.set("uStep", QVector2D(*self.step(*self.out)))
+            self.shrink(dev.shrink)
             gl.glBindTexture(GL_TEXTURE_2D, src.texture())
             dev._screen(self.small)
             dev.empty.release()
@@ -882,7 +906,7 @@ class Device:
         if not self.surface.isValid() or not self.ctx.makeCurrent(self.surface):
             raise GLError("не удалось включить OpenGL")
         got = self.ctx.format()
-        self.closed = False
+        self.closed, self.guests = False, []    # guests: как освободить слои на экране, пока всё живо
         self.own = Home(self.ctx)
         self.use(self.own)
         self.name = str(self.gl.glGetString(GL_RENDERER))
@@ -1244,6 +1268,8 @@ class Device:
         if self.closed or QCoreApplication.instance() is None:
             return
         self.closed = True
+        for release in list(self.guests):
+            release()
         if self.ctx.makeCurrent(self.surface):
             self.use(self.own)
             self.own.free()

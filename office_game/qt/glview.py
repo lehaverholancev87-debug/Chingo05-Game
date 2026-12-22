@@ -10,7 +10,7 @@ import os
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QOpenGLContext, QSurfaceFormat, QTransform, QVector2D, QVector4D
+from PySide6.QtGui import QImage, QOpenGLContext, QSurfaceFormat, QTransform, QVector4D
 from PySide6.QtOpenGL import QOpenGLTexture, QOpenGLVertexArrayObject
 
 from . import gl3d as G
@@ -148,11 +148,14 @@ if QOpenGLWidget is not None:
             self.home = G.Home(self.context())
             self.n = 0
             self.context().aboutToBeDestroyed.connect(self.release)
+            self.guests = self.desk.renderer.dev.guests
+            self.guests.append(self.release)
 
         def release(self):
             """Вернуть видеопамять, пока контекст ещё жив."""
             if getattr(self, "quad", None) is None:
                 return
+            self.guests.remove(self.release)
             self.makeCurrent()
             for t, _ in self.sprites.values():
                 t.destroy()
@@ -160,7 +163,7 @@ if QOpenGLWidget is not None:
                 self.bg.destroy()
             self.vao.destroy()
             self.home.free()
-            self.sprites, self.bg, self.quad, self.shrink = {}, None, None, None
+            self.sprites, self.bg, self.quad, self.shrink, self.home = {}, None, None, None, None
             self.doneCurrent()
 
         # --- кадр ---
@@ -218,8 +221,7 @@ if QOpenGLWidget is not None:
             self._quad(self.quad, 0, 0, w, h)
             gl.glEnable(G.GL_BLEND)
             gl.glBlendFunc(G.GL_ONE, G.GL_ONE_MINUS_SRC_ALPHA)
-            self.shrink.bind()
-            self.shrink.set("uStep", QVector2D(*tg.step(w, h)))
+            tg.shrink(self.shrink)
             gl.glBindTexture(G.GL_TEXTURE_2D, tg.flat.texture())
             self._quad(self.shrink, 0, 0, w, h)
             self.quad.bind()                    # дальше идут только подписи

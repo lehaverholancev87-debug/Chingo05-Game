@@ -11,6 +11,8 @@ from tests.test_qt_ui import HAS_QT, pump
 if HAS_QT:
     from PySide6.QtCore import QRect
 
+    from office_game.qt.app import REST_MS as A_REST
+
 # всё, что движется в 3D-офисе, обязано попадать в live_rect: сравниваем кадры попиксельно
 LIVE = """
 import random, sys
@@ -93,6 +95,75 @@ assert moved > 60, moved
 print("OK")
 """
 
+# кадр прямо на экран (glview.py) обязан выглядеть так же, как собранный в памяти
+SAME = """
+import os, sys, tempfile
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from office_game.qt import app as A, gl3d, glview
+qapp = A.setup_qapp([])
+try:
+    dev = gl3d.device()
+except gl3d.GLError as e:
+    print("SKIP", e)
+    sys.exit(0)
+from office_game.qt.panel import Panel
+from tests.test_qt_office import busy_world
+assert glview.usable(dev)
+Panel.animate = False
+dev.adaptive = False
+shots = []
+for mode in ("", "copy"):
+    os.environ["OFFICE_GL"] = mode
+    tmp = tempfile.mkdtemp()
+    a = A.App(save_path=os.path.join(tmp, "s.json"), settings_path=os.path.join(tmp, "t.json"))
+    a.setAttribute(Qt.WA_DontShowOnScreen)
+    a.resize(1100, 700)
+    a.show()
+    qapp.processEvents()
+    a.timer.stop()
+    a.world = busy_world()
+    a.world.bots[0].speech, a.world.bots[0].speech_until = "Привет", 10 ** 9
+    assert (a.desk.scene is None) == (mode == "copy")
+    import time
+    clock, time.perf_counter = time.perf_counter, lambda: a.desk.t0 + 3.0
+    a.grab()
+    shots.append(a.grab().toImage().convertToFormat(QImage.Format_RGB32))
+    time.perf_counter = clock
+    if a.desk.scene is not None:
+        assert dev.home is dev.own and dev.gl.glGetError() == 0
+        a.resize(1000, 650)
+        qapp.processEvents()
+        assert a.desk.scene.size() == a.desk.size()
+        a.desk._drop_3d()                   # видеокарта пропала: офис плоский, слоя нет
+        assert a.desk.scene is None and not a.desk.can_orbit()
+        a.grab()
+        os.environ["OFFICE_VIEW"] = "3d"
+    a.close()
+    a.deleteLater()
+    qapp.processEvents()
+x, y = (bytes(s.constBits()) for s in shots)
+far = sum(abs(p - q) > 40 for p, q in zip(x[::7], y[::7]))
+assert len(x) == len(y) and far < len(x) / 7 * 0.002, (far, len(x) // 7)
+print("OK")
+"""
+
+
+def on_gpu(test, script):
+    """Выполнить script в отдельном процессе с настоящей видеокартой; без неё тест пропускается."""
+    env = dict(os.environ)
+    env.pop("OFFICE_VIEW", None)
+    if sys.platform == "win32":
+        env.pop("QT_QPA_PLATFORM", None)
+    env["PYTHONIOENCODING"] = "utf-8"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, encoding="utf-8",
+                       timeout=180)
+    if r.stdout.startswith("SKIP"):
+        test.skipTest(r.stdout.strip())
+    test.assertEqual(r.returncode, 0, r.stderr[-2000:])
+    test.assertIn("OK", r.stdout)
+
 
 @unittest.skipUnless(HAS_QT, "нет PySide6")
 class FramesTest(unittest.TestCase):
@@ -156,39 +227,66 @@ class FramesTest(unittest.TestCase):
                     desk.request_frame()
         self.assertEqual(got[-2:], [big, small])
 
-    def test_frame_rate_does_not_flap(self):
+    def simulate(self, fps, cost_ms, seconds=2.0):
+        """Сколько кадров выйдет за секунду, если кадр занимает cost_ms."""
+        app, now, n = self.app, 100.0, 0
+        app.change_setting("fps", fps)
+        app._due = 0.0
+        while now < 100.0 + seconds:
+            app._loop_t = now
+            now += cost_ms / 1000
+            wait = app._wait_ms(now)
+            self.assertGreaterEqual(wait, A_REST)
+            self.assertGreaterEqual(wait + 1, cost_ms * 0.25)       # ботам и мыши тоже нужно время
+            now += wait / 1000
+            n += 1
+        return n / seconds
+
+    def test_frame_rate_limits(self):
+        self.app.timer.stop()
+        for fps in (30, 60, 120):
+            self.assertAlmostEqual(self.simulate(fps, 2.0), fps, delta=fps * 0.03)
+        self.assertGreater(self.simulate(0, 3.5), 200)      # без ограничения
+        self.assertLess(self.simulate(0, 30.0), 28)         # слабая видеокарта: не весь процессор кадрам
+
+    def test_next_frame_waits_for_the_previous(self):
+        """Пока кадр не показан, новый не начинается; на паузе показанный кадр цикл не будит."""
         app = self.app
         app.timer.stop()
+        with mock.patch.object(app.desk, "request_frame", lambda: True):
+            app.loop()
+        self.assertGreater(app.timer.interval(), 20)
+        app.desk.presented.emit()
+        self.assertLess(app.timer.interval(), 20)
+        app.timer.stop()
+        app._drawing = True
+        app.desk.presented.emit()
+        self.assertFalse(app.timer.isActive())
 
-        def rate(*times):
-            app.desk.paint_times = list(times)
-            app._adapt_fps()
-            return app.timer.interval()
-        self.assertEqual(rate(*[9.0] * 30), 16)
-        self.assertEqual(rate(*[9.0] * 29, 400.0), 16)      # один долгий кадр не повод
-        self.assertEqual(rate(*[14.0] * 30), 33)
-        for ms in (10.5, 9.5, 10.5, 9.5):                   # около порога частота не прыгает
-            self.assertEqual(rate(*[ms] * 30), 33)
-        self.assertEqual(rate(*[6.0] * 30), 16)
-        app.change_setting("fps", 30)
-        self.assertEqual(rate(*[1.0] * 30), 33)
+    def test_chores_follow_the_clock_not_the_frames(self):
+        app = self.app
+        app.timer.stop()
+        for fps in (60, 250):
+            done = [0] * len(app._chores)
+            for i, c in enumerate(app._chores):
+                c[0] = 0.0
+                c[2] = lambda i=i: done.__setitem__(i, done[i] + 1)
+            for k in range(fps * 2):
+                before = sum(done)
+                app._do_chores(1000 + k / fps)
+                self.assertLessEqual(sum(done) - before, 1)     # по одному за кадр: без рывков
+            for n, (_, period, _fn) in zip(done, app._chores):
+                self.assertLessEqual(n, 2 / period + 1)
+                self.assertGreater(n, 2 / period * 0.5)
 
 
 @unittest.skipUnless(HAS_QT, "нет PySide6")
 class LiveRectTest(unittest.TestCase):
     def test_everything_that_moves_is_inside(self):
-        env = dict(os.environ)
-        env.pop("OFFICE_VIEW", None)
-        if sys.platform == "win32":
-            env.pop("QT_QPA_PLATFORM", None)
-        env["PYTHONIOENCODING"] = "utf-8"
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        r = subprocess.run([sys.executable, "-c", LIVE], cwd=root, env=env, capture_output=True, encoding="utf-8",
-                           timeout=180)
-        if r.stdout.startswith("SKIP"):
-            self.skipTest(r.stdout.strip())
-        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
-        self.assertIn("OK", r.stdout)
+        on_gpu(self, LIVE)
+
+    def test_screen_frame_matches_the_copied_one(self):
+        on_gpu(self, SAME)
 
 
 if __name__ == "__main__":
