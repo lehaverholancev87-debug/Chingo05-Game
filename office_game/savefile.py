@@ -1,0 +1,120 @@
+"""Чтение save.json. Файл мог испортиться или прийти от другого человека, поэтому всему, что в нём
+записано, верить нельзя: неверные значения отбрасываются, а сам файл остаётся в копии."""
+
+import json
+import math
+import os
+import shutil
+
+from . import config as C
+
+MONEY_MAX = 10 ** 15
+PIXELS_MAX = 100_000            # координаты и размеры окон
+COPIES = 9                      # больше разных испорченных копий не храним
+
+
+def _number(v, lo=0, hi=MONEY_MAX):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi and math.isfinite(v)
+
+
+def _strings(v):
+    return [s for s in v if isinstance(s, str)] if isinstance(v, list) else None
+
+
+def _levels(v):
+    if not isinstance(v, dict):
+        return None
+    return {k: max(0, min(C.UPGRADE_BY_KEY[k]["max"], int(n))) if k in C.UPGRADE_BY_KEY else n
+            for k, n in v.items() if _number(n, -MONEY_MAX)}
+
+
+def _quests(v):
+    if not isinstance(v, dict):
+        return None
+    progress = v.get("progress")
+    progress = {k: n for k, n in progress.items() if _number(n)} if isinstance(progress, dict) else {}
+    return {**v, "done": _strings(v.get("done")) or [], "progress": progress}
+
+
+def _scripts(v):
+    if not isinstance(v, list):
+        return None
+    return [s for s in v if isinstance(s, list) and len(s) == 2 and all(isinstance(x, str) for x in s)]
+
+
+def _camera(v):
+    if isinstance(v, dict) and all(isinstance(x, (str, bool)) or _number(x, -1e9, 1e9) for x in v.values()):
+        return v
+    return None
+
+
+def _layout(v):
+    if not isinstance(v, dict):
+        return None
+    return {k: p for k, p in v.items()
+            if p is None or isinstance(p, list) and all(_number(x, -PIXELS_MAX, PIXELS_MAX)
+                                                        or isinstance(x, bool) for x in p)}
+
+
+def _money(v):
+    return v if _number(v) else None
+
+
+# поле -> функция: исправленное значение или None, если его не спасти
+FIELDS = {
+    "money": _money, "total_earned": _money, "delivered": _money, "fast_delivered": _money,
+    "levels": _levels, "desk_order": _strings, "quests": _quests,
+    "code": lambda v: v if isinstance(v, str) else None, "scripts": _scripts,
+    "script_bots": lambda v: v if isinstance(v, dict) else None,
+    "help_seen": _strings, "camera": _camera, "layout": _layout,
+}
+
+
+def clean(data):
+    """Копия сохранения только с верными значениями. Незнакомые поля не трогаем."""
+    out = {}
+    for k, v in data.items():
+        if k in FIELDS:
+            v = FIELDS[k](v)
+            if v is None:
+                continue
+        out[k] = v
+    return out
+
+
+def keep_copy(path):
+    """Копия испорченного файла рядом: save.broken.json, save.broken2.json... Возвращает имя или None."""
+    base = os.path.splitext(path)[0]
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        for i in range(1, COPIES + 1):
+            name = f"{base}.broken{i if i > 1 else ''}.json"
+            if os.path.exists(name):
+                with open(name, "rb") as f:
+                    if f.read() == raw:
+                        return os.path.basename(name)
+            elif raw:
+                shutil.copy2(path, name)
+                return os.path.basename(name)
+    except OSError:
+        pass
+    return None
+
+
+def read(path):
+    """(сохранение или None, сообщение для игрока или None)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, RecursionError):
+        data = None
+    good = clean(data) if isinstance(data, dict) else None
+    if good is not None and good == data:
+        return good, None
+    copy = keep_copy(path)
+    what = "Сохранение повреждено, начата новая игра." if good is None else \
+        "В сохранении были неверные значения, они заменены обычными."
+    return good, what + (f" Прежний файл остался в копии {copy}." if copy else "")

@@ -23,6 +23,7 @@ from . import config as C
 from . import docs as D
 from . import quests as Q
 from . import render as R
+from . import savefile
 from . import techtree
 from . import theme as T
 from .debugger import DebugBar, Debugger
@@ -660,6 +661,9 @@ class App:
         self.log("Офис двигается мышью, колёсико приближает, F — вписать в окно.", "info")
         self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
 
+        if self._save_problem:
+            self.log(self._save_problem, "error")
+
         # окна: как были при выходе, а в первый раз Код и Вывод
         layout = save.get("layout", {})
         opened = [n for n, p in self.panels.items() if n in layout and p.restore(layout[n])]
@@ -689,11 +693,8 @@ class App:
 
     # ------------------------------------------------------------ сохранение
     def _load_save(self):
-        try:
-            with open(SAVE_PATH, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return None
+        data, self._save_problem = savefile.read(SAVE_PATH)
+        return data
 
     @staticmethod
     def _saved_scripts(save):
