@@ -112,7 +112,8 @@ def read(path):
     except (OSError, ValueError, RecursionError):
         data = None
     good = clean(data) if isinstance(data, dict) else None
-    if good is not None and good == data:
+    # лишнее среди отметок о прочитанной справке ни на что не влияет: игрока не беспокоим
+    if good is not None and {**good, "help_seen": 0} == {**data, "help_seen": 0}:
         return good, None
     copy = keep_copy(path)
     what = "Сохранение повреждено, начата новая игра." if good is None else \
