@@ -619,7 +619,7 @@ class MenuScreen(QWidget):
     # ------------------------------------------------------------ фон
     def refresh_bg(self):
         """Нарисовать офис в низком разрешении, размыть, притушить и растянуть."""
-        if self.width() < 10 or self.height() < 10:
+        if self.width() < 10 or self.height() < 10 or self.window().isMinimized():
             return
         if self.renderer is None:
             from .officeview import make_renderer
@@ -644,7 +644,9 @@ class MenuScreen(QWidget):
         with w.lock:
             self.renderer.paint(p, w, 1.0, time.perf_counter() - self._t0, None)
         p.end()
-        img = _blur_image(img, BLUR)
+        # размываем вдвое меньшую копию: на глаз то же самое, а меню не замирает на каждый пересчёт
+        img = _blur_image(img.scaled(img.width() // 2, img.height() // 2, Qt.IgnoreAspectRatio,
+                                     Qt.SmoothTransformation), BLUR / 2)
         # притушить к цвету фона
         p = QPainter(img)
         p.fillRect(img.rect(), S.qc(T.CANVAS, 120))
