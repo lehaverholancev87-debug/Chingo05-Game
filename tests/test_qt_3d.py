@@ -1,0 +1,239 @@
+"""Офис в 3D (office_3d.py, gl3d.py). Сама видеокарта нужна только последнему тесту."""
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from office_game import config as C
+from tests.helpers import make_world
+from tests.test_qt_office import QApplication, busy_world
+
+if QApplication is not None:
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector4D
+
+    from office_game.qt import gl3d as G
+    from office_game.qt import office_3d as R
+    from office_game.qt import officeview as V
+
+RENDER = """
+import sys
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from office_game.qt import gl3d, office_3d
+try:
+    r = office_3d.Office3DRenderer()
+except gl3d.GLError as e:
+    print("SKIP", e)
+    sys.exit(0)
+from tests.test_qt_office import busy_world
+w = busy_world()
+floors = set()
+for rank in range(7):
+    w.rank_index = rank
+    img = QImage(620, 560, QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QPainter(img)
+    p.scale(0.5, 0.5)
+    r.paint(p, w, 0.5, 1.0 + rank)
+    p.end()
+    x, y = r.cell_center(2, 7)
+    c = img.pixelColor(int(x / 2), int(y / 2))
+    assert c.alpha() == 255 and max(c.red(), c.green(), c.blue()) > 60, (rank, c.getRgb())
+    assert img.pixelColor(3, 3).alpha() == 0          # вокруг острова прозрачно
+    floors.add(c.rgb())
+assert len(floors) >= 6, floors
+assert not r.lost and r.dev.gl.glGetError() == 0
+print("OK")
+"""
+
+
+class FakeDevice:
+    """Вместо видеокарты: модели строятся по-настоящему, кадр пустой."""
+
+    def __init__(self):
+        self.meshes, self.frames, self.fail = {}, [], False
+
+    def mesh(self, key, build):
+        if key not in self.meshes:
+            self.meshes[key] = build()
+        return self.meshes[key]
+
+    def texture(self, key, paint):
+        return paint()
+
+    def render(self, w, h, *args):
+        self.frames.append((w, h, args))
+        if self.fail:
+            return None
+        img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        return img
+
+
+@unittest.skipIf(QApplication is None, "PySide6 не установлен")
+class Office3DTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.dev = FakeDevice()
+        self.r = R.Office3DRenderer(self.dev)
+
+    def paint(self, w, t=1.0, hover=None, frac=0.5):
+        img = QImage(620, 560, QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        p.scale(0.5, 0.5)
+        with w.lock:
+            self.r.paint(p, w, frac, t, hover)
+        p.end()
+        return img
+
+    def test_cell_under_mouse_from_every_side(self):
+        r = self.r
+        for turn in (0.0, 0.55, 2.0, 3.5, 5.2):
+            for pitch in (0.35, 0.8, 1.45):
+                r.set_view(turn, pitch)
+                for y in range(C.GRID_H):
+                    for x in range(C.GRID_W):
+                        self.assertEqual(r.cell_at(*r.cell_center(x, y)), (x, y))
+                        self.assertEqual(r.cell_at(*r.project(x + 0.03, y + 0.97)), (x, y))
+                self.assertIsNone(r.cell_at(*r.project(-0.1, 2)))
+                self.assertIsNone(r.cell_at(*r.project(C.GRID_W + 0.1, 2)))
+
+    def test_default_view_reads_like_the_map(self):
+        """x растёт вправо, y — вниз: как в коде игрока."""
+        a, bx, by = self.r.cell_center(5, 4), self.r.cell_center(6, 4), self.r.cell_center(5, 5)
+        self.assertGreater(bx[0], a[0])
+        self.assertGreater(by[1], a[1])
+
+    def test_island_fits_into_world_at_any_turn(self):
+        for i in range(24):
+            for pitch in (R.PITCH_MIN, 0.8, R.PITCH_MAX):
+                self.r.set_view(i * math.tau / 24, pitch)
+                x0, y0, x1, y1 = self.r.room
+                self.assertTrue(0 <= x0 < x1 <= R.WORLD_W and 0 <= y0 < y1 <= R.WORLD_H, (i, pitch, self.r.room))
+
+    def test_gpu_matrix_matches_projection(self):
+        """Видеокарта и подписи ставят одну и ту же точку в одно место экрана."""
+        k, tx, ty, vw, vh = 0.7, 33.0, -20.0, 900.0, 640.0
+        for view in ((0.55, 0.8), (3.9, 0.5)):
+            self.r.set_view(*view)
+            m = self.r._view_proj(k, tx, ty, vw, vh)
+            for pt in ((0, 0, 0), (14, 9, 0), (3, 7, 1.2)):
+                v = m.map(QVector4D(*pt, 1.0))
+                x, y = self.r.project(*pt)
+                self.assertAlmostEqual((v.x() / v.w() + 1) / 2 * vw, x * k + tx, places=1)
+                self.assertAlmostEqual((1 - v.y() / v.w()) / 2 * vh, y * k + ty, places=1)
+                self.assertLess(abs(v.z() / v.w()), 1)
+
+    def test_scene_builds_for_every_rank(self):
+        w = busy_world()
+        for rank in (*range(len(C.RANKS)), 99):
+            w.rank_index = rank
+            self.paint(w, t=1 + rank * 0.4, hover=(0, 0))
+        self.paint(make_world())
+        for key, m in self.dev.meshes.items():
+            self.assertTrue(m.data and len(m.data) % 30 == 0, key)
+            self.assertTrue(all(map(math.isfinite, m.data)), key)
+            for i in range(0, len(m.data), 10):
+                self.assertAlmostEqual(math.hypot(*m.data[i + 3:i + 6]), 1.0, places=3, msg=str(key))
+
+    def test_bot_turns_smoothly_the_short_way(self):
+        w = make_world()
+        b = w.bots[0]
+        self.r.dt = 1 / 60
+        self.r._facing[b.id] = math.radians(170)
+        self.r._turn_to(b, (0, -1))
+        self.assertGreater(self.r._facing[b.id], math.radians(170))
+        self.assertLess(self.r._facing[b.id], math.radians(180))
+        self.r.dt = 1.0
+        self.r._turn_to(b, (1, 0))
+        self.assertAlmostEqual(math.sin(self.r._facing[b.id]), -1, places=3)
+
+    # --- в окне игры ---
+    def make_app(self, path):
+        from office_game.qt import app as A
+        A.setup_qapp([])
+        a = A.App(save_path=path)
+        a.resize(1200, 800)
+        a.show()
+        QApplication.processEvents()
+        self.addCleanup(a.deleteLater)
+        self.addCleanup(a.close)
+        return a
+
+    def in_game(self):
+        for ctx in (mock.patch.dict(os.environ, {"OFFICE_VIEW": "3d"}), mock.patch.object(G, "device", lambda: self.dev)):
+            ctx.__enter__()
+            self.addCleanup(ctx.__exit__, None, None, None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return os.path.join(tmp.name, "save.json")
+
+    @staticmethod
+    def mouse(desk, kind, x, y, button, buttons):
+        QApplication.sendEvent(desk, QMouseEvent(kind, QPointF(x, y), desk.mapToGlobal(QPointF(x, y)), button, buttons,
+                                                 Qt.NoModifier))
+
+    def test_right_button_rotates_and_view_is_saved(self):
+        path = self.in_game()
+        a = self.make_app(path)
+        d = a.desk
+        self.assertIsInstance(d.renderer, R.Office3DRenderer)
+        self.mouse(d, QEvent.MouseButtonPress, 700, 400, Qt.RightButton, Qt.RightButton)
+        self.mouse(d, QEvent.MouseMove, 800, 430, Qt.NoButton, Qt.RightButton)
+        self.mouse(d, QEvent.MouseButtonRelease, 800, 430, Qt.RightButton, Qt.NoButton)
+        self.assertAlmostEqual(d.renderer.turn, R.TURN - 100 * V.ORBIT_SPEED)
+        self.assertAlmostEqual(d.renderer.pitch, R.PITCH + 30 * V.ORBIT_SPEED)
+        self.assertEqual(d.room, d.renderer.room)
+        a.save()
+        b = self.make_app(path)
+        self.assertAlmostEqual(b.desk.renderer.turn, d.renderer.turn, places=3)
+        self.assertAlmostEqual(b.desk.renderer.pitch, d.renderer.pitch, places=3)
+        b.desk.fit_view()
+        self.assertAlmostEqual(b.desk.renderer.turn, R.TURN)
+
+    def test_flat_camera_from_old_save_is_ignored(self):
+        d = self.make_app(self.in_game()).desk
+        before = d.camera_data()
+        d.load_camera({"zoom": 3.0, "cx": 10.0, "cy": 10.0, "fit": False})
+        self.assertEqual(d.camera_data(), before)
+        d.load_camera(dict(before, turn="?", pitch=None))
+        self.assertEqual(d.camera_data(), before)
+
+    def test_lost_gpu_switches_to_flat_office(self):
+        a = self.make_app(self.in_game())
+        self.dev.fail = True
+        a.desk.repaint()
+        QApplication.processEvents()
+        self.assertNotIsInstance(a.desk.renderer, R.Office3DRenderer)
+        a.desk.repaint()
+
+    def test_no_gpu_means_flat_office(self):
+        def broken():
+            raise G.GLError("нет")
+        with mock.patch.dict(os.environ, {"OFFICE_VIEW": "3d"}), mock.patch.object(G, "device", broken), \
+                mock.patch("sys.stderr"):
+            self.assertNotIsInstance(V.make_renderer()[0], R.Office3DRenderer)
+
+    @unittest.skipUnless(sys.platform == "win32", "видеокарта без окна проверяется только на Windows")
+    def test_real_gpu_draws_every_rank(self):
+        env = {**os.environ, "QT_QPA_PLATFORM": "windows", "PYTHONIOENCODING": "utf-8"}
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-c", RENDER], cwd=root, env=env, capture_output=True, text=True,
+                           encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if r.stdout.startswith("SKIP"):
+            self.skipTest(r.stdout.strip())
+        self.assertIn("OK", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
