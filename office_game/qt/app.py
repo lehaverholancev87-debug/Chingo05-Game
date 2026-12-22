@@ -35,11 +35,12 @@ from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
 from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, QuestsPage
+from .launcher import Item, Launcher
 from .panel import GAP, PANEL_ICONS, Panel
 from .settings import Settings, default_path as default_settings_path
 from .shop import ICON as UPGRADE_ICONS, build_shop
 from .toast import Toast
-from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, label, remember, retranslate
+from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, TabButton, label, remember, retranslate
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SAVE_PATH = os.environ.get("BOTOFFICE_SAVE") or os.path.join(ROOT_DIR, "save.json")
@@ -408,8 +409,7 @@ class TopBar(QWidget):
         lay.addWidget(Divider(vertical=True, length=24))
         lay.addSpacing(T.SP3)
         self.dots = {}                  # окно -> цвет точки-уведомления (или None)
-        self.btn_windows = MenuButton(tr("Окна"), "windows",
-                                      tip=tr("Магазин, задания, карьера, справка и окна кода (Tab)"))
+        self.btn_windows = TabButton(tr("Магазин, задания, карьера, справка и окна кода"))
         self.btn_windows.clicked.connect(app.show_windows_menu)
         lay.addWidget(self.btn_windows)
         lay.addStretch(1)
@@ -494,6 +494,7 @@ class App(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.topbar = TopBar(self)
+        self.launcher = Launcher(self, self._launcher_items)
         lay.addWidget(self.topbar)
         self.desk = OfficeView(self)
         lay.addWidget(self.desk, 1)
@@ -624,6 +625,8 @@ class App(QWidget):
             menu.setGeometry(self.rect())
         if getattr(self, "toast", None) is not None:
             self.toast.place()
+        if getattr(self, "launcher", None) is not None and self.launcher.isVisible():
+            self.launcher.place()
 
     # ------------------------------------------------------------ меню
     def open_menu(self):
@@ -1070,15 +1073,22 @@ class App(QWidget):
 
     # ------------------------------------------------------------ клавиши
     def _tab_opens_menu(self, obj, ev):
-        """Tab открывает меню «Окна» везде, кроме полей ввода: в редакторе это отступ.
+        """Tab открывает меню окон везде, кроме полей ввода: в редакторе это отступ, там Ctrl+Tab.
         Ловим в eventFilter: до keyPressEvent Tab не доходит, Qt тратит его на смену фокуса."""
-        if self.in_menu or ev.modifiers() or not isinstance(obj, QWidget) or obj.window() is not self:
+        if self.in_menu or ev.modifiers() & ~Qt.ControlModifier or not isinstance(obj, QWidget) or obj.window() is not self:
             return False
-        return not (isinstance(obj, QLineEdit) or (isinstance(obj, CodeEditor) and not obj.isReadOnly()))
+        return bool(ev.modifiers()) or not (isinstance(obj, QLineEdit) or (isinstance(obj, CodeEditor) and not obj.isReadOnly()))
 
     def keyPressEvent(self, e):
         if not self.handle_key(e.key(), e.text(), e.nativeVirtualKey(), e.modifiers()):
             super().keyPressEvent(e)
+
+    @staticmethod
+    def panel_by_key(text, vk):
+        """Окно по его клавише в любой раскладке или None."""
+        ch = (text or "").lower()
+        return next((name for name, (_, _, code, chars) in PANELS.items()
+                     if (vk and vk == code) or (ch and ch in chars)), None)
 
     def handle_key(self, key, text="", vk=0, mods=Qt.NoModifier):
         """Горячие клавиши окна. Сюда доходят только клавиши, которые не забрал редактор."""
@@ -1100,11 +1110,11 @@ class App(QWidget):
         fw = QApplication.focusWidget()
         if isinstance(fw, QLineEdit) or (isinstance(fw, CodeEditor) and not fw.isReadOnly()):
             return False
+        name = self.panel_by_key(text, vk)
+        if name is not None:
+            self.panels[name].toggle()
+            return True
         ch = (text or "").lower()
-        for name, (_, _, code, chars) in PANELS.items():
-            if (vk and vk == code) or (ch and ch in chars):
-                self.panels[name].toggle()
-                return True
         if (vk and vk == FIT_KEY[0]) or (ch and ch in FIT_KEY[1]) or key == Qt.Key_Home:
             self.desk.fit_view()
             return True
@@ -1126,39 +1136,21 @@ class App(QWidget):
         return cw
 
     def show_windows_menu(self, _checked=False, keyboard=False):
-        """Меню кнопки «Окна»: игровые окна с клавишами, затем окна кода.
-        keyboard=True (клавиша Tab): сразу выделен первый пункт."""
+        """Меню окон, см. launcher.py. Второй раз — закрыть. keyboard=True: открыли клавишей Tab."""
         self.refresh_menu()
-        m = self._menu()
-        for name, (title, key, _, _) in PANELS.items():
-            if name == "code":
-                continue
-            dot = self.topbar.dots.get(name)
-            if dot:
-                ic = icons.icon("dot", dot)
-            else:                               # бирюзовая иконка: окно открыто
-                ic = icons.icon(PANEL_ICONS[name], T.ACCENT if self.panels[name].visible else T.MUTED)
-            act = m.addAction(ic, title)
-            act.setShortcut(QKeySequence(key))
-            act.triggered.connect(lambda _=False, n=name: self.toggle_panel(n))
-        m.addSeparator()
-        for name, cw in self.scripts.items():
-            running = self.is_running(name)
-            if running:
-                ic = icons.icon("dot", T.GOOD)
-            else:
-                ic = icons.icon("code", T.ACCENT if cw.opened else T.MUTED)
-            act = m.addAction(ic, name)
-            if cw.key:
-                act.setShortcut(QKeySequence(cw.key))
-            act.triggered.connect(lambda _=False, c=cw: c.toggle())
-        act = m.addAction(icons.icon("plus", T.ACCENT), tr("Новое окно кода"))
-        act.setShortcut(QKeySequence("Ctrl+N"))
-        act.triggered.connect(lambda: self.new_script())
-        if keyboard:
-            m.setActiveAction(m.actions()[0])
-        b = self.topbar.btn_windows
-        m.exec(b.mapToGlobal(QPoint(0, b.height() + 6)))
+        self.launcher.toggle(keyboard)
+
+    def _launcher_items(self):
+        tiles = [Item(name, title, PANEL_ICONS[name], key, lambda n=name: self.toggle_panel(n),
+                      self.panels[name].visible, self.topbar.dots.get(name))
+                 for name, (title, key, _, _) in PANELS.items() if name != "code"]
+        rows = [Item(cw.name, name, "code", cw.key, cw.toggle, cw.opened, T.GOOD if self.is_running(name) else None,
+                     "" if cw.bot_id is None else tr("Бот {n}", n=cw.bot_id)) for name, cw in self.scripts.items()]
+        if self.world.has("windows"):
+            rows.append(Item("new", tr("Новое окно"), "plus", "Ctrl+N", self.new_script))
+        else:
+            rows.append(Item("new", tr("Новое окно"), "lock", "", self.panels["shop"].show, note=tr("в магазине")))
+        return tiles, rows
 
     def _menu(self):
         m = QMenu(self)
@@ -1386,6 +1378,7 @@ class App(QWidget):
         self.topbar.dots = dots
         first = next((c for c in dots.values() if c), None)
         self.topbar.btn_windows.set_dot(first)
+        self.launcher.refresh()
 
     def refresh_top(self):
         w = self.world
@@ -1570,6 +1563,18 @@ def app_icon():
     return QIcon(pm)
 
 
+def show_popups_in_fullscreen(win):
+    """Windows не показывает меню и вопросы поверх полноэкранного окна, которое рисует видеокарта.
+    Незаметная рамка в один пиксель это отключает; Qt читает этот признак, когда создаёт окно."""
+    if sys.platform != "win32":
+        return
+    win.winId()
+    h = win.windowHandle()
+    h.destroy()
+    h.setProperty("_q_has_border_in_fullscreen", True)
+    h.create()
+
+
 def setup_qapp(argv=None):
     if QApplication.instance() is None:
         from PySide6.QtGui import QGuiApplication
@@ -1600,6 +1605,7 @@ def run(argv=None):
         os.environ["QT_SCALE_FACTOR"] = f"{scale / 100:g}"     # масштаб интерфейса — до создания Qt
     qapp = setup_qapp(argv)
     win = App(menu=True)
+    show_popups_in_fullscreen(win)
     if win.settings["fullscreen"]:
         win.showFullScreen()
     else:

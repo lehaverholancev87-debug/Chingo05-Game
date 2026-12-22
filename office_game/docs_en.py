@@ -207,8 +207,8 @@ SECTIONS = {
                   "same button, or the tab at the bottom, opens the code again. "
                   "The square button, or a double click on the title bar, makes the code fill the screen."),
             ("p", "Code from another window is imported as a module named after that window. Double-click the "
-                  "window's title to rename it (window name = module name). The Windows menu lists all "
-                  "code windows."),
+                  "window's title to rename it (window name = module name). All code windows are "
+                  "in the Tab menu."),
             ("code", "import code2\ncode2.hello()"),
             ("p", "What you print() appears in the Output window (key O)."),
         ]),
@@ -339,6 +339,7 @@ SECTIONS = {
                 "Esc: close the window",
                 "Ctrl+Enter: run the code of the window you are typing in",
                 "Ctrl+S: save the game",
+                "Tab: windows menu (Ctrl+Tab in the editor)",
                 "Tab / Shift+Tab: indent / remove the indent (in the editor)",
                 "F6: pause / continue the program",
                 "F10: step, the selected bot runs one line",
@@ -369,8 +370,8 @@ HINTS = [
         "as a module: import code2, then code2.hello(). Double-click a window's title to rename it.",
     ]),
     ("windows", "Windows on the screen", [
-        "The Windows button at the top, or the Tab key, opens the list of windows: shop, quests, career, help "
-        "and code windows. Each has its own key: C, O, M, Q, K, H.",
+        "The Tab key, or the same button at the top, opens the windows menu: shop, quests, career, help "
+        "and code windows. In the editor Tab makes an indent, so press Ctrl+Tab there. Each has its own key: C, O, M, Q, K, H.",
         "Drag windows by the title bar and resize them by any edge. They snap to the screen edges "
         "and to each other. Esc closes a window, but code windows stay on screen.",
     ]),

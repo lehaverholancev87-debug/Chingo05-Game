@@ -479,6 +479,52 @@ class QtUiTest(unittest.TestCase):
         a.refresh_menu()
         self.assertIsNone(a.topbar.dots["help"])
 
+    def test_tab_menu(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        menu = a.launcher
+        a.setFocus()
+        QTest.keyClick(a, Qt.Key_Tab)
+        QApplication.processEvents()
+        self.assertTrue(menu.isVisible())
+        self.assertEqual([t.name for t in menu.tiles], ["output", "shop", "quests", "career", "help"])
+        rects = [i.rect for i in menu.all]
+        self.assertTrue(all(menu.card.contains(r) for r in rects))
+        self.assertFalse(any(p.intersects(q) for i, p in enumerate(rects) for q in rects[:i]))
+        QTest.keyClick(menu, Qt.Key_Tab)                    # второй Tab закрывает
+        QApplication.processEvents()
+        self.assertFalse(menu.isVisible())
+        a.panels["shop"].hide()
+        a.show_windows_menu(keyboard=True)
+        QTest.keyClick(menu, Qt.Key_Right)
+        QTest.keyClick(menu, Qt.Key_Return)                 # стрелка и Enter
+        self.assertFalse(menu.isVisible())
+        self.assertTrue(a.panels["shop"].visible)
+        a.show_windows_menu()
+        QTest.mouseClick(menu, Qt.LeftButton, pos=menu.tiles[3].rect.center())
+        self.assertTrue(a.panels["career"].visible)
+        a.show_windows_menu()
+        QTest.keyClick(menu, Qt.Key_K)                      # клавиша окна работает и в меню
+        self.assertFalse(menu.isVisible() or a.panels["career"].visible)
+        a.show_windows_menu()
+        QTest.keyClick(menu, Qt.Key_Escape)
+        self.assertFalse(menu.isVisible())
+        self.assertTrue(a.panels["shop"].visible)           # Esc закрыл только меню
+
+    def test_tab_in_editor_indents_and_ctrl_tab_opens_menu(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        a.editor.set("")
+        a.editor.setFocus()
+        QTest.keyClick(a.editor, Qt.Key_Tab)
+        QApplication.processEvents()
+        self.assertEqual(a.editor.get().rstrip("\n"), "    ")
+        self.assertFalse(a.launcher.isVisible())
+        QTest.keyClick(a.editor, Qt.Key_Tab, Qt.ControlModifier)
+        QApplication.processEvents()
+        self.assertTrue(a.launcher.isVisible())
+        a.launcher.close_menu()
+
     def test_camera_zoom_keeps_point(self):
         d = self.app.desk
         d.cam_fit = False

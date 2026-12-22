@@ -139,7 +139,7 @@ bot.take()
 
 | Клавиша | Действие |
 |:---:|---|
-| <kbd>Tab</kbd> | список окон |
+| <kbd>Tab</kbd> | меню окон (в редакторе <kbd>Ctrl</kbd>+<kbd>Tab</kbd>) |
 | <kbd>C</kbd> | код |
 | <kbd>O</kbd> | вывод |
 | <kbd>M</kbd> | магазин |
