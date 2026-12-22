@@ -30,13 +30,13 @@ SCREEN = (0.19, TOP_Z + 0.135, 0.68, 0.44, 0.272)       # экран монит�
 
 # Цвета рангов в 3D: насыщеннее плоских, чтобы не выцветали на свету
 LOOKS = {
-    "garage": dict(fa="#dcb68c", fb="#c99c6f", seam="#6b4a35", kerb="#a8644a", rim="#86a84c", soil="#94603f",
+    "garage": dict(fa="#dcb68c", fb="#c99c6f", seam="#6b4a35", kerb="#a8644a", rim="#839d55", soil="#94603f",
                    rock="#7d6a66", desk="#e2b276", grass=True),
-    "startup": dict(fa="#c3dcf2", fb="#93c0e8", seam="#4c7fae", kerb="#f4f8fc", rim="#69bd5c", soil="#a3683f",
+    "startup": dict(fa="#c3dcf2", fb="#93c0e8", seam="#4c7fae", kerb="#f4f8fc", rim="#5da85c", soil="#a3683f",
                     rock="#77799a", desk="#f3f6fa", grass=True),
-    "small": dict(fa="#f0c07e", fb="#d99a58", seam="#7d4d2b", kerb="#fbf1de", rim="#74b845", soil="#8f5a3a",
+    "small": dict(fa="#f0c07e", fb="#d99a58", seam="#7d4d2b", kerb="#fbf1de", rim="#6aa350", soil="#8f5a3a",
                   rock="#85736a", desk="#fbf0dc", rug="#6fb08a", edge="#e9f3df", grass=True),
-    "company": dict(fa="#d99a60", fb="#bd7c46", seam="#6a3f24", kerb="#e9eef6", rim="#4fae72", soil="#80563f",
+    "company": dict(fa="#d99a60", fb="#bd7c46", seam="#6a3f24", kerb="#e9eef6", rim="#4a9f6c", soil="#80563f",
                     rock="#66718f", desk="#f6efe3", rug="#5f8fe0", edge="#f5f8ff", grass=True),
     "corp": dict(fa="#a9b4e4", fb="#8f9bd6", seam="#474f8c", kerb="#e6e9fb", trim="#ffd166", rim="#4d5896",
                  soil="#3b4377",
@@ -48,9 +48,13 @@ LOOKS = {
                 rock="#7a6485", desk="#fff7e8", rug="#7a4fc4", edge="#f7c64f", glow=0.12),
 }
 FLAT = {"concrete": 0.05, "tiles": 0.03, "carpet": 0.02, "tech": 0.02, "marble": 0.03}     # разнобой цвета плиток
+LAWN = 170                      # травинок на клетку бортика
 FLOWERS = ("#ff7aa2", "#ffd34e", "#ffffff", "#b48cff", "#ff8a5c")
 LEAVES = ("#58b65a", "#74cc5c", "#46a35a")
 GOLD, WOOD, WATER = "#f5b93a", "#b5774a", "#6fd3f5"
+# Материалы — отрицательное свечение; узор рисует шейдер (gl3d.SURFACE). WOOD_X и WOOD_Y — куда идут волокна.
+WOOD_X, WOOD_Y, STONE, GLAZE, CARPET, GRASS, MARBLE, EARTH, LEAF, PANEL = (-float(i) for i in range(1, 11))
+FLOORS = {"concrete": STONE, "tiles": GLAZE, "carpet": CARPET, "tech": PANEL, "marble": MARBLE}
 
 
 def look(ti):
@@ -227,6 +231,16 @@ class Blob:
         return grid(m, [[v + tail for v in row]
                         for row in _patch_rows(self.c, self.r, self.e, az, el, ra, re, e, off, inner, n, rings)])
 
+    def band(self, m, w, a0, a1, col, off=0.012, n=14):
+        """Полоса через макушку: a0 и a1 — от лба к затылку (радианы), w — ширина в долях радиуса."""
+        tail, rows = (*_rgb(col), 0.0), []
+        for i in range(n + 1):
+            a = a0 + (a1 - a0) * i / n
+            c, s = math.cos(a), math.sin(a)
+            rows.append([self.at((x * w, c, s), h) + tail
+                         for x, h in ((-1.15, 0.0), (-1, off), (0, off), (1, off), (1.15, 0.0))])
+        return grid(m, rows)
+
     def stroke(self, m, pts, width, col, off=0.008, glow=0.0):
         """Линия по поверхности через точки (az, el), width — толщина в радианах."""
         tail = (*_rgb(col), glow)
@@ -317,15 +331,20 @@ def island(ti):
     return m
 
 
-def _tile(m):
-    slab(m, 0.022, 0.022, -0.14, 0.978, 0.978, 0, "#ffffff", 0.07, 0.035)
+def _tile(m, mat):
+    slab(m, 0.016, 0.016, -0.12, 0.984, 0.984, 0, "#ffffff", 0.045, 0.022, glow=mat)
+
+
+def _mat(m):
+    """Клетка ковра: почти вплотную к соседней, между ними только шов."""
+    slab(m, 0.005, 0.005, -0.10, 0.995, 0.995, 0.004, "#ffffff", 0.018, 0.012, 1, glow=CARPET)
 
 
 def _plank(m, across):
     if across:
-        slab(m, 0.0, 0.03, -0.12, 0.308, 0.97, 0, "#ffffff", 0.016, 0.012, 1)
+        slab(m, 0.0, 0.016, -0.12, 0.316, 0.984, 0, "#ffffff", 0.014, 0.011, 1, glow=WOOD_Y)
     else:
-        slab(m, 0.03, 0.0, -0.12, 0.97, 0.308, 0, "#ffffff", 0.016, 0.012, 1)
+        slab(m, 0.016, 0.0, -0.12, 0.984, 0.316, 0, "#ffffff", 0.014, 0.011, 1, glow=WOOD_X)
 
 
 def _floor(m, kind, lk, rnd):
@@ -339,20 +358,21 @@ def _floor(m, kind, lk, rnd):
             if wood and not soft:                       # три доски на клетку, в паркете через одну поперёк
                 across = kind == "parquet" and (x + y) % 2 == 1
                 for i in range(3):
-                    a, c = 0.03 + i * 0.316, darken(col, rnd.uniform(0, 0.09))
+                    a, c = 0.016 + i * 0.326, darken(col, rnd.uniform(0, 0.13))
                     stamp(m, proto(_plank, across), x + (a if across else 0), y + (0 if across else a), col=c)
             else:
-                stamp(m, proto(_tile), x, y, col=darken(col, rnd.uniform(0, FLAT.get(kind, 0.02))))
+                stamp(m, proto(_mat) if soft else proto(_tile, FLOORS.get(kind, STONE)), x, y,
+                      col=darken(col, rnd.uniform(0, FLAT.get(kind, 0.02))))
     if rug:                                             # кайма ковра
         for x0, y0, x1, y1 in ((1, 3, GW - 1, 3.07), (1, 5.93, GW - 1, 6), (1, 3, 1.07, 6), (GW - 1.07, 3, GW - 1, 6)):
-            slab(m, x0, y0, -0.05, x1, y1, 0.012, lk["edge"], 0.02, 0.008, 1)
+            slab(m, x0, y0, -0.05, x1, y1, 0.012, lk["edge"], 0.02, 0.008, 1, glow=CARPET)
     e = 0.05
     face(m, ((-e, -e, -0.09), (GW + e, -e, -0.09), (GW + e, GH + e, -0.09), (-e, GH + e, -0.09)), lk["seam"], (0, 0, 1),
          lk.get("glow", 0.0))
     k, h = 0.15, 0.09                                   # бордюр отделяет клетки от бортика
     for x0, y0, x1, y1 in ((-k, -k, GW + k, -0.015), (-k, GH + 0.015, GW + k, GH + k),
                            (-k, -0.015, -0.015, GH + 0.015), (GW + 0.015, -0.015, GW + k, GH + 0.015)):
-        slab(m, x0, y0, -0.1, x1, y1, h, lk["kerb"], 0.03, 0.03, 1)
+        slab(m, x0, y0, -0.1, x1, y1, h, lk["kerb"], 0.03, 0.022, glow=STONE)
 
 
 def _dense(step, seg=8):
@@ -373,12 +393,12 @@ def _body(m, lk, rnd):
     hole = -0.10                                        # верх бортика — кольцо вокруг пола
     ring = _dense(0.6)
     bev, lip = (0.12, -0.26) if grass else (0.07, -0.22)
-    top = _rgb(rim)
+    top, mat = _rgb(rim), GRASS if grass else STONE
     rows = []
     for i, z, a, b in ((0, lip, 1, 0), (0, RIM_Z - bev, 1, 0), (bev * 0.293, RIM_Z - bev * 0.293, 0.707, 0.707),
                        (bev, RIM_Z, 0, 1)):
-        rows.append([(x - nx * i, y - ny * i, z, nx * a, ny * a, float(b), *top, 0.0) for x, y, nx, ny in ring])
-    rows.append([(min(max(x, hole), GW - hole), min(max(y, hole), GH - hole), RIM_Z, 0.0, 0.0, 1.0, *top, 0.0)
+        rows.append([(x - nx * i, y - ny * i, z, nx * a, ny * a, float(b), *top, mat) for x, y, nx, ny in ring])
+    rows.append([(min(max(x, hole), GW - hole), min(max(y, hole), GH - hole), RIM_Z, 0.0, 0.0, 1.0, *top, mat)
                  for x, y, _, _ in ring])
     for r in rows:
         r.append(r[0])
@@ -392,13 +412,13 @@ def _body(m, lk, rnd):
             pts.append((v, -0.34 - deep * math.sin((i % 4 + 0.5) / 4 * math.pi)))
         pts.append(pts[0])
         low = _rgb(darken(rim, 0.10))
-        grid(m, [[(x, y, lip, nx, ny, 0.0, *top, 0.0) for (x, y, nx, ny), _ in pts],
-                 [(x + nx * 0.012, y + ny * 0.012, z, nx, ny, 0.0, *low, 0.0) for (x, y, nx, ny), z in pts]])
-        _strip(m, edge, lip, -0.80, 0.05, soil)
+        grid(m, [[(x, y, lip, nx, ny, 0.0, *top, GRASS) for (x, y, nx, ny), _ in pts],
+                 [(x + nx * 0.012, y + ny * 0.012, z, nx, ny, 0.0, *low, GRASS) for (x, y, nx, ny), z in pts]])
+        _strip(m, edge, lip, -0.80, 0.05, soil, EARTH)
     else:                                               # строгая окантовка с полосой
         edge = _dense(0.6)
         _strip(m, edge, lip, -0.34, 0.05, lk.get("trim", lk["kerb"]), 0.9 if lk.get("glow", 0) > 0.3 else 0.0)
-        _strip(m, edge, -0.34, -0.80, 0.0, soil)
+        _strip(m, edge, -0.34, -0.80, 0.0, soil, EARTH)
     # камень: крупные грани, каждая своего оттенка
     ring = _dense(0.85, 3)
     n, levels = len(ring), []
@@ -413,7 +433,7 @@ def _body(m, lk, rnd):
             out = (p[0] - MID[0], p[1] - MID[1], -3.0)
             base = mix(soil, rock, min(1.0, 0.45 + j * 0.4))
             for tri in (((p, q, r), (p, r, s)) if (i + j) % 2 else ((p, q, s), (q, r, s))):
-                face(m, tri, lighten(base, rnd.uniform(0, 0.16)), out)
+                face(m, tri, lighten(base, rnd.uniform(0, 0.16)), out, EARTH)
     face(m, levels[-1], darken(rock, 0.2), (0, 0, -1))
     for _ in range(9):                                  # сосульки камня под островом
         a, k = rnd.uniform(0, math.tau), rnd.uniform(0.35, 0.72)
@@ -434,14 +454,7 @@ def _strip(m, edge, z0, z1, inset, col, glow=0.0):
 
 def _meadow(m, rnd, taken, rim):
     """Трава, цветы и камешки на свободных местах бортика."""
-    for i in range(26):                                 # пятна травы другого оттенка
-        x, y = ((rnd.uniform(0, GW), -0.78), (rnd.uniform(0, GW), GH + 0.5), (-0.62, rnd.uniform(0, GH)))[min(2, i % 4)]
-        r = 0.26 if y > GH else 0.36
-        col = lighten(rim, 0.13) if i % 2 else darken(rim, 0.07)
-        ring = [(x + r * rnd.uniform(0.7, 1.05) * math.cos(a * 0.7),
-                 y + r * rnd.uniform(0.55, 0.95) * math.sin(a * 0.7),
-                 RIM_Z + 0.002 + i * 0.0003) for a in range(9)]
-        face(m, ring, col, (0, 0, 1))
+    lawn(m, rnd, rim)
     done = 0
     for _ in range(400):
         side = rnd.random()
@@ -462,6 +475,28 @@ def _meadow(m, rnd, taken, rim):
         done += 1
         if done == 60:
             break
+
+
+def lawn(m, rnd, rim):
+    """Стриженая трава: травинки по одному треугольнику, у земли темнее, к кончику светлее."""
+    low, tones = _rgb(darken(rim, 0.22)), [_rgb(lighten(rim, k)) for k in (0.0, 0.10, 0.20, 0.30)]
+    u, pick, put = rnd.random, rnd.choice, m.data.extend
+    k = 0.17                                            # до бордюра
+    areas = ((-LEFT + 0.16, -BACK + 0.16, GW + RIGHT - 0.16, -k),
+             (-LEFT + 0.16, GH + k, GW + RIGHT - 0.16, GH + FRONT - 0.13),
+             (-LEFT + 0.13, -k, -k, GH + k), (GW + k, -k, GW + RIGHT - 0.13, GH + k))
+    r = CORNER - 0.13
+    corners = [(x, y) for x in (EDGE[0] + CORNER, EDGE[2] - CORNER) for y in (EDGE[1] + CORNER, EDGE[3] - CORNER)]
+    for x0, y0, x1, y1 in areas:
+        for _ in range(int((x1 - x0) * (y1 - y0) * LAWN)):
+            x, y = x0 + (x1 - x0) * u(), y0 + (y1 - y0) * u()
+            cx, cy = corners[(x > MID[0]) * 2 + (y > MID[1])]
+            if (x - cx) * (cx - MID[0]) > 0 and (y - cy) * (cy - MID[1]) > 0 and math.hypot(x - cx, y - cy) > r:
+                continue                                # за скруглённым углом острова
+            a, h, tip = u() * 6.283, 0.05 + 0.055 * u(), pick(tones)
+            dx, dy = math.cos(a) * 0.017, math.sin(a) * 0.017
+            put((x - dx, y - dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0, x + dx, y + dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0,
+                 x + dy * 2 * u(), y - dx * 2 * u(), RIM_Z + h, 0.0, 0.0, 1.0, *tip, 0.0))
 
 
 # ------------------------------------------------------------------ декор: природа
@@ -491,18 +526,18 @@ def pebble(m):
 
 def leaves(m, blobs, n=14):
     for i, (x, y, z, r) in enumerate(blobs):
-        ball(m, x, y, z, (r, r, r * 0.9), LEAVES[i % 3], n, 2.25)
+        ball(m, x, y, z, (r, r, r * 0.9), LEAVES[i % 3], n, 2.25, LEAF)
 
 
 def tree(m):
-    tube(m, (0, 0, -0.02), (0, 0, 0.55), 0.085, "#8d5f3f", 0.06, 10)
+    tube(m, (0, 0, -0.02), (0, 0, 0.55), 0.085, "#8d5f3f", 0.06, 10, WOOD_Y)
     leaves(m, ((0, 0, 0.92, 0.42), (0.24, 0.10, 0.70, 0.28), (-0.25, 0.04, 0.74, 0.27), (0.05, 0.02, 1.27, 0.26)), 18)
 
 
 def pine(m):
-    tube(m, (0, 0, -0.02), (0, 0, 0.3), 0.07, "#8d5f3f", n=8)
+    tube(m, (0, 0, -0.02), (0, 0, 0.3), 0.07, "#8d5f3f", n=8, glow=WOOD_Y)
     for i, (r, z) in enumerate(((0.40, 0.22), (0.32, 0.54), (0.23, 0.84))):
-        spin(m, (0, 0, z), [(0, 0), (r * 0.92, 0), (r, 0.045), (0.05, 0.46), (0, 0.48)], LEAVES[(i + 2) % 3], 14)
+        spin(m, (0, 0, z), [(0, 0), (r * 0.92, 0), (r, 0.045), (0.05, 0.46), (0, 0.48)], LEAVES[(i + 2) % 3], 14, glow=LEAF)
 
 
 def bush(m):
@@ -518,11 +553,11 @@ def berry_bush(m, col):
 
 
 def hedge(m, w):
-    slab(m, -w / 2, -0.14, -0.02, w / 2, 0.14, 0.30, LEAVES[2], 0.12, 0.08, 3)
+    slab(m, -w / 2, -0.14, -0.02, w / 2, 0.14, 0.30, LEAVES[2], 0.12, 0.08, 3, glow=LEAF)
     for i in range(int(w * 7)):
         ball(m, -w / 2 + 0.08 + i / 7, 0.13 * (-1) ** i, 0.10 + (i * 7 % 5) * 0.035, 0.06,
-             mix(LEAVES[2], LEAVES[1], 0.35), 6)
-        ball(m, -w / 2 + 0.08 + i / 7, 0.07 * (-1) ** (i // 2), 0.29, 0.06, mix(LEAVES[2], LEAVES[1], 0.5), 6)
+             mix(LEAVES[2], LEAVES[1], 0.35), 6, glow=LEAF)
+        ball(m, -w / 2 + 0.08 + i / 7, 0.07 * (-1) ** (i // 2), 0.29, 0.06, mix(LEAVES[2], LEAVES[1], 0.5), 6, glow=LEAF)
 
 
 def topiary(m, pot):
@@ -561,7 +596,7 @@ def planter(m, w, col, flowers=True):
     slab(m, -w / 2 + 0.03, -0.12, 0.1, w / 2 - 0.03, 0.12, 0.175, "#5d4032", 0.03, 0.004)
     for i in range(max(2, int(w / 0.2))):
         x = -w / 2 + 0.13 + i * 0.2
-        ball(m, x, 0.02 * (-1) ** i, 0.19, (0.12, 0.10, 0.08), LEAVES[i % 3], 10)
+        ball(m, x, 0.02 * (-1) ** i, 0.19, (0.12, 0.10, 0.08), LEAVES[i % 3], 10, glow=LEAF)
         if flowers:
             for dx, dy in ((0.03, 0.05), (-0.04, -0.02)):
                 ball(m, x + dx, dy, 0.265, 0.038, FLOWERS[(i + (dx > 0)) % len(FLOWERS)], 7)
@@ -643,7 +678,7 @@ def toolbox(m):
 
 def workbench(m):
     """Верстак и щит с инструментами."""
-    slab(m, -0.85, -0.22, 0.42, 0.85, 0.22, 0.50, "#d99a58", 0.03, 0.02)
+    slab(m, -0.85, -0.22, 0.42, 0.85, 0.22, 0.50, "#d99a58", 0.03, 0.02, glow=WOOD_X)
     for x in (-0.76, 0.76):
         for y in (-0.15, 0.15):
             slab(m, x - 0.045, y - 0.045, 0, x + 0.045, y + 0.045, 0.42, "#8a5c3a", 0.01, 0.01, 1)
@@ -786,14 +821,14 @@ def table(m, col):
 
 def bookshelf(m, col, w=1.0):
     h, z1 = w / 2, 1.24
-    slab(m, -h, -0.17, 0, h, -0.13, z1, darken(col, 0.2), 0.02, 0.01, axis="y")
+    slab(m, -h, -0.17, 0, h, -0.13, z1, darken(col, 0.2), 0.02, 0.01, axis="y", glow=WOOD_Y)
     for x in (-h, h - 0.05):
-        slab(m, x, -0.17, 0, x + 0.05, 0.16, z1, col, 0.01, 0.01, 1)
+        slab(m, x, -0.17, 0, x + 0.05, 0.16, z1, col, 0.01, 0.01, 1, glow=WOOD_Y)
     rnd = random.Random(int(w * 100))
     pal = ("#e5686d", "#5fa8e8", "#ffd05a", "#6fc48a", "#a983e0", "#f5f0e6", "#ff9a5c")
     for i in range(4):
         z = 0.03 + i * 0.38
-        slab(m, -h, -0.17, z, h, 0.16, z + 0.045, col, 0.01, 0.01, 1)
+        slab(m, -h, -0.17, z, h, 0.16, z + 0.045, col, 0.01, 0.01, 1, glow=WOOD_X)
         x = -h + 0.08
         while i < 3 and x < h - 0.14:
             bw = rnd.uniform(0.045, 0.08)
@@ -1049,16 +1084,16 @@ def crystals(m, col, n=5):
 
 # ------------------------------------------------------------------ декор: роскошь
 def column(m, h=1.5):
-    slab(m, -0.22, -0.22, 0, 0.22, 0.22, 0.10, "#f6efe0", 0.03, 0.02)
+    slab(m, -0.22, -0.22, 0, 0.22, 0.22, 0.10, "#f6efe0", 0.03, 0.02, glow=MARBLE)
     spin(m, (0, 0, 0.10), [(0.19, 0), (0.19, 0.04), (0.145, 0.08)], GOLD, 20)
-    spin(m, (0, 0, 0.17), [(0.145, 0), (0.125, h - 0.42)], "#fffaf0", 20)
+    spin(m, (0, 0, 0.17), [(0.145, 0), (0.125, h - 0.42)], "#fffaf0", 20, glow=MARBLE)
     for i in range(10):                                 # каннелюры
         a = i * math.tau / 10
         tube(m, (math.cos(a) * 0.142, math.sin(a) * 0.142, 0.19),
              (math.cos(a) * 0.124, math.sin(a) * 0.124, h - 0.26), 0.02,
              "#efe4cd", 0.017, 5)
     spin(m, (0, 0, h - 0.26), [(0.12, 0), (0.17, 0.07), (0.20, 0.10), (0.20, 0.13)], GOLD, 20)
-    slab(m, -0.22, -0.22, h - 0.13, 0.22, 0.22, h, "#f6efe0", 0.03, 0.02)
+    slab(m, -0.22, -0.22, h - 0.13, 0.22, 0.22, h, "#f6efe0", 0.03, 0.02, glow=MARBLE)
 
 
 def trophy(m):
@@ -1227,10 +1262,11 @@ def desk(m, ti, kind):
     """Стол цвета ранга, а на нём вещи цвета задачи."""
     wood, col, z = look(ti)["desk"], T.TASK[kind], TOP_Z
     leg = mix(wood, "#8a93a6", 0.35)
+    grain = WOOD_X if THEMES[ti]["floor"] in ("concrete", "wood", "parquet") else 0.0
     slab(m, 0.08, 0.13, 0, 0.13, 0.60, z - 0.05, leg, 0.02, 0.012, axis="x")
     slab(m, 0.13, 0.14, 0.12, 0.64, 0.17, z - 0.05, mix(wood, col, 0.25), 0.01, 0.005, 1)      # задняя стенка
     slab(m, 0.63, 0.13, 0.02, 0.92, 0.60, z - 0.05, leg, 0.03, 0.012)                           # тумба
-    slab(m, 0.02, 0.07, z - 0.045, 0.98, 0.675, z, wood, 0.08, 0.018, 3)
+    slab(m, 0.02, 0.07, z - 0.045, 0.98, 0.675, z, wood, 0.08, 0.018, 3, glow=grain)
     stamp(m, proto(desk_things, kind), 0, 0)
 
 
@@ -1346,10 +1382,10 @@ def tray(m, kind):
 
 
 def coffee(m):
-    slab(m, 0.06, 0.08, 0.04, 0.94, 0.55, 0.42, "#c98a54", 0.04, 0.015)
+    slab(m, 0.06, 0.08, 0.04, 0.94, 0.55, 0.42, "#c98a54", 0.04, 0.015, glow=WOOD_X)
     slab(m, 0.09, 0.11, 0, 0.91, 0.52, 0.05, INK_2, 0.03, 0.01)
     for x in (0.09, 0.51):
-        slab(m, x, 0.54, 0.08, x + 0.40, 0.562, 0.38, "#dda068", 0.03, 0.01, axis="y")
+        slab(m, x, 0.54, 0.08, x + 0.40, 0.562, 0.38, "#dda068", 0.03, 0.01, axis="y", glow=WOOD_Y)
         slab(m, x + (0.31 if x < 0.3 else 0.05), 0.555, 0.24, x + (0.35 if x < 0.3 else 0.09), 0.58, 0.33, "#fff6e6",
              0.008, 0.008, 1)
     slab(m, 0.03, 0.05, 0.42, 0.97, 0.60, 0.48, "#fffaf0", 0.06, 0.018, 3)
@@ -1452,13 +1488,15 @@ def bot_head(m, color, shell=SHELL):
         for s in (-1, 1):
             _HEAD.patch(m, s * 0.60, -0.30, 0.10, 0.065, "#ff7d9c", 2, (0.015, 0.014), 0, 12, 2,
                         0.45)           # румянец
+    _HEAD.band(m, 0.20, 0.86, math.pi + 0.35, lighten(color, 0.62) if shell == SHELL else lighten(shell, 0.3))
     for s in (-1, 1):                                   # уши
         spin(m, (0, 0, 0.235), [(0, s * 0.31), (0.105, s * 0.31), (0.112, s * 0.335), (0.10, s * 0.365),
                                 (0.07, s * 0.375), (0, s * 0.375)],
              darken(color, 0.12), 22, "x")
         spin(m, (0, 0, 0.235), [(0, s * 0.382), (0.052, s * 0.380), (0.058, s * 0.37)],
              shell if shell == SHELL else lighten(shell, 0.2), 16, "x")
-    spin(m, (0, 0, 0.465), [(0.075, 0), (0.07, 0.022), (0.03, 0.032), (0.014, 0.04), (0.012, 0.10)], dark, 14)
+    spin(m, (0, 0, 0.470), [(0.090, 0), (0.090, 0.022), (0.078, 0.034), (0.03, 0.040), (0.014, 0.046),
+                             (0.012, 0.10)], dark, 16)
 
 
 def bot_arm(m, side, color, shell=SHELL):
@@ -1498,7 +1536,7 @@ def bot_eyes(m, mood):
             line(((x - 0.11, -0.14), (x, -0.02), (x + 0.11, 0.10)))
             line(((x - 0.11, 0.10), (x, -0.02), (x + 0.11, -0.14)))
         else:
-            head.patch(m, x, -0.01, 0.125, 0.20, white, 2.5, (0.017, 0.015), 0.0, 20, 3, 1.0)
+            head.patch(m, x, -0.02, 0.150, 0.235, white, 2.5, (0.017, 0.015), 0.0, 20, 3, 1.0)
     if mood == "tired":
         arc(0, -0.40, 0.09, 0.07, 0.3, math.pi - 0.3, 0.05)
     elif mood == "error":
