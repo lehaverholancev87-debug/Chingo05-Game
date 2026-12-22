@@ -11,14 +11,14 @@ import random
 import sys
 import time
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
                            QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from .. import config as C
 from . import style as S
-from . import theme as T
+from . import glview, theme as T
 from .widgets import Button
 
 ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
@@ -289,6 +289,8 @@ class ZoomBar(Floating):
 
 # ------------------------------------------------------------- рабочий стол
 class OfficeView(QWidget):
+    presented = Signal()                # кадр офиса показан
+
     def __init__(self, app):
         super().__init__(app)
         self.app = app
@@ -316,6 +318,23 @@ class OfficeView(QWidget):
         self.zoombar.b_out.clicked.connect(lambda: self.zoom_by(1 / ZOOM_STEP))
         self.zoombar.b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
         self.zoombar.b_fit.clicked.connect(self.fit_view)
+        self.scene = None               # слой, где кадр показывает сама видеокарта
+        if self.can_orbit() and glview.usable(self.renderer.dev):
+            self.scene = glview.SceneView(self)
+            self.scene.setGeometry(self.rect())
+            self.scene.frameSwapped.connect(self.presented)
+
+    def update(self, *area):
+        if self.scene is not None:
+            self.scene.update()         # кадр видеокарта рисует целиком, плашки над ним не трогает
+        else:
+            super().update(*area)
+
+    def touch(self):
+        """Вид изменился. Пока идёт игра, это покажет её следующий кадр: лишний не нужен."""
+        timer = getattr(self.app, "timer", None)
+        if self.scene is None or timer is None or not timer.isActive():
+            self.update()
 
     # ------------------------------------------------------------ камера
     def size_wh(self):
@@ -374,6 +393,10 @@ class OfficeView(QWidget):
         """Видеокарта перестала отвечать: дальше рисуем плоский офис."""
         os.environ["OFFICE_VIEW"] = "2d"
         self._orbit = None
+        if self.scene is not None:
+            self.scene.hide()
+            self.scene.deleteLater()
+            self.scene = None
         self.renderer, self.room = make_renderer()
         self.WW, self.WH = float(self.renderer.WORLD_W), float(self.renderer.WORLD_H)
         self.fit_view()
@@ -433,7 +456,7 @@ class OfficeView(QWidget):
         self.zoombar.set_zoom(self.cam_z)
         if self.mouse_xy:
             self.pick_cell(*self.mouse_xy)
-        self.update()
+        self.touch()
 
     def fit_view(self):
         if self.can_orbit():
@@ -487,6 +510,11 @@ class OfficeView(QWidget):
             hx = zx - T.SP2 - hp.cw
         hp.place(max(GAP, hx), wh - GAP - ZoomBar.H + (ZoomBar.H - HoverPill.H) // 2)
 
+    def background(self):
+        if self._bg_key != (self.size(), self.devicePixelRatioF()):
+            self._build_bg()
+        return self._bg
+
     def _build_bg(self):
         """Фон «пустота»: спокойный переход одного синего оттенка, без цветных пятен."""
         w, h = max(1, self.width()), max(1, self.height())
@@ -506,6 +534,8 @@ class OfficeView(QWidget):
         self._bg_key = (self.size(), dpr)
 
     def resizeEvent(self, e):
+        if self.scene is not None:
+            self.scene.setGeometry(self.rect())
         self.app.on_desk_resized()
         self.relayout()
 
@@ -518,13 +548,13 @@ class OfficeView(QWidget):
         if cell != self.hover_cell:
             self.hover_cell = cell
             self.update_hover()
-            self.update()
+            self.touch()
 
     def clear_hover(self):
         self.mouse_xy = None
         if self.hover_cell is not None:
             self.hover_cell = None
-            self.update()
+            self.touch()
         self.hover_pill.hide()
 
     def update_hover(self):
@@ -639,15 +669,25 @@ class OfficeView(QWidget):
 
     def request_frame(self):
         """Перерисовать офис, кроме мест, закрытых непрозрачными окнами. Не видно совсем —
-        кадра не будет."""
+        кадра не будет. True, если кадр заказан."""
         if self.window().isMinimized():
-            return
+            return False
+        if self.scene is not None and not self._maybe_hidden():
+            self.update()
+            return True
         live = self.live_rect()
         region = QRegion(live.united(self._live).intersected(self.rect()))      # и стереть прошлый кадр
         self._live = live
         region -= self.covered()
-        if not region.isEmpty():
-            self.update(region)
+        if region.isEmpty():
+            return False
+        self.update(region)
+        return True
+
+    def _maybe_hidden(self):
+        """Есть непрозрачное окно больше половины стола: стоит проверить, виден ли из-под него офис."""
+        half = self.width() * self.height() / 2
+        return any(p.w * p.h > half and p.opaque for p in self.app.panels.values())
 
     def covered(self):
         """Что закрыто непрозрачными окнами: они целиком, кроме скруглённых углов и каймы."""
@@ -661,22 +701,30 @@ class OfficeView(QWidget):
     def paintEvent(self, e):
         if (e.region() - self.covered()).isEmpty():
             return                      # обновилось окно (строка кода, вывод), офис под ним не виден
-        t0 = time.perf_counter()
+        if self.scene is not None:
+            return                      # офис рисует слой ниже плашек, здесь только место под него
         p = QPainter(self)
-        ox, oy = self.origin()
-        if self._bg_key != (self.size(), self.devicePixelRatioF()):
-            self._build_bg()
+        bg = self.background()
         r = QRectF(e.rect())
-        k = self._bg.devicePixelRatio()
-        p.drawPixmap(r, self._bg, QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k))
+        k = bg.devicePixelRatio()
+        p.drawPixmap(r, bg, QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k))
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.translate(ox, oy)
+        self.paint_scene(p)
+        p.end()
+        self.presented.emit()
+
+    def paint_scene(self, p):
+        """Нарисовать офис: p — QPainter или glview.Canvas; None — видеокарта не отвечает."""
+        t0 = time.perf_counter()
+        if p is None:
+            QTimer.singleShot(0, self._drop_3d)
+            return
+        p.translate(*self.origin())
         p.scale(self.cam_z, self.cam_z)
         w = self.app.world
         with w.lock:
             self.renderer.paint(p, w, self.frac, time.perf_counter() - self.t0, self.hover_cell)
-        p.end()
         if getattr(self.renderer, "lost", False):
             QTimer.singleShot(0, self._drop_3d)
         ms = (time.perf_counter() - t0) * 1000

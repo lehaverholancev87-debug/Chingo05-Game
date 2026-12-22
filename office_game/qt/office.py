@@ -10,6 +10,7 @@
 значении), кеши перерисовываются, поэтому картинка остаётся чёткой при любом приближении.
 """
 
+import functools
 import math
 import random
 
@@ -130,6 +131,7 @@ def _rgb(h):
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
+@functools.lru_cache(maxsize=2048)
 def mix(a, b, t):
     ca, cb = _rgb(a), _rgb(b)
     return "#%02x%02x%02x" % tuple(int(round(ca[i] + (cb[i] - ca[i]) * t)) for i in range(3))
@@ -181,8 +183,18 @@ def font(px, weight=QFont.DemiBold):
     return f
 
 
+_WIDTHS = {}
+
+
 def text_w(f, text):
-    return QFontMetricsF(f).horizontalAdvance(text)
+    """Ширина подписи. Одни и те же подписи измеряются каждый кадр, поэтому ответ запоминаем."""
+    key = (id(f), text)                 # шрифты из font() живут всегда
+    w = _WIDTHS.get(key)
+    if w is None:
+        if len(_WIDTHS) > 2000:
+            _WIDTHS.clear()
+        w = _WIDTHS[key] = QFontMetricsF(f).horizontalAdvance(text)
+    return w
 
 
 def rrect(p, x, y, w, h, r, brush, pen=None):

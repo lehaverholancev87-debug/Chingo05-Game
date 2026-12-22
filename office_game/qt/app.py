@@ -25,7 +25,7 @@ from ..debugger import Debugger
 from ..docs import STARTER_CODE, start_code
 from ..engine import World
 from ..scripting import ScriptRunner
-from . import icons
+from . import glview, icons
 from . import style as S
 from . import theme as T
 from .codebar import CodeBar
@@ -68,8 +68,9 @@ CODE_W = 580
 SHOP_W = 720            # в эту ширину дерево улучшений помещается без прокрутки
 OUTPUT_H = 210
 DEFAULT_SIZE = (1360, 860)
-FRAME_MS = 16
-SLOW_PAINT_MS, FAST_PAINT_MS = 11, 8.5      # офис рисуется дольше — 30 кадров, быстрее — снова 60
+REST_MS, REST_SHARE = 1, 0.25   # после кадра интерфейс отдыхает не меньше этого (и этой доли кадра): очередь ботов
+HIDDEN_MS = 16                  # офис не виден, кадров нет: так часто идёт игровой цикл
+LOST_MS = 50                    # кадр заказан, но так и не показан: дольше не ждём
 SWITCH_S = 0.001        # как быстро боты уступают интерпретатор: обычные 5 мс — треть кадра
 BACKUP_NAME = "save.backup.json"
 
@@ -460,8 +461,11 @@ class App(QWidget):
         self.frame_no = 0
         self._closing = False
         self._ready = False
-        self._frame_base = FRAME_MS
-        self._frame_ms = FRAME_MS
+        self._period = 0.0               # секунд на кадр по настройке «Частота кадров»; 0 — без предела
+        self._due = 0.0                  # когда по расписанию следующий кадр
+        self._next_at = 0.0              # когда начнётся следующий: к этому времени боты замолчат
+        self._loop_t = 0.0               # когда начался нынешний
+        self._drawing = False            # кадр заказан, но ещё не показан
         self._fps_count = 0
         self._fps_t = time.perf_counter()
         self.fps = 0.0
@@ -547,6 +551,11 @@ class App(QWidget):
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self.loop)
+        self.desk.presented.connect(self._presented)
+        # что обновляется не каждый кадр: [когда снова, раз в сколько секунд, что]
+        self._chores = [[0.0, s, fn] for s, fn in (
+            (0.03, self.refresh_debug), (0.06, self.refresh_top), (0.2, self._refresh_open),
+            (0.2, self.refresh_menu), (0.2, self._refresh_hover), (0.5, self._count_fps))]
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self.autosave)
         self.apply_settings()
@@ -563,7 +572,7 @@ class App(QWidget):
         self.runner.ui_begin()
 
     def _ui_idle(self):
-        self.runner.ui_end()
+        self.runner.ui_end(self._next_at)
 
     # ------------------------------------------------------------ запуск
     def showEvent(self, e):
@@ -588,8 +597,9 @@ class App(QWidget):
         self._start_loop()
 
     def _start_loop(self):
-        self.last_time = time.perf_counter()
-        self.timer.start(self._frame_ms)
+        self.last_time = self._fps_t = time.perf_counter()
+        self._fps_count = 0
+        self.timer.start(REST_MS)
         self.autosave_timer.start()
 
     def _set_shortcuts(self, on):
@@ -735,12 +745,12 @@ class App(QWidget):
         """Применить настройку key (или все). Экран переключается только по ключу (при запуске
         режим окна выбирает run()), масштаб интерфейса — после перезапуска."""
         st = self.settings
-        keys = [key] if key else ["fps", "autosave", "editor_font", "animations"]
+        keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations"]
         for k in keys:
             if k == "fps":
-                self._frame_base = 33 if st["fps"] == 30 else FRAME_MS
-                self._frame_ms = self._frame_base
-                self.timer.setInterval(self._frame_ms)
+                self._period = 1 / st["fps"] if st["fps"] else 0.0
+            elif k == "show_fps":
+                self.codebar.show_fps(self.fps if st["show_fps"] else None)
             elif k == "autosave":
                 self.autosave_timer.setInterval(st["autosave"] * 1000)
             elif k == "editor_font":
@@ -1452,46 +1462,59 @@ class App(QWidget):
     def loop(self):
         if self._closing:
             return
+        self._loop_t = now = time.perf_counter()
         self.desk.frac = self.tick_world()
         self.tell_rank()
-        self.desk.request_frame()
+        self._drawing = self.desk.request_frame()
         self.drain_log()
-        self.frame_no += 1
-        n = self.frame_no
-        if n % 2 == 0:
-            self.refresh_debug()
-        if n % 4 == 0:
-            self.refresh_top()
-        if n % 12 == 0:
-            if self.panels["shop"].visible:
-                self.refresh_shop()
-            if self.panels["career"].visible:
-                self.career.refresh(self.world)
-            if self.panels["quests"].visible:
-                self._refresh_quests()
-            if self.panels["help"].visible:
-                self.refresh_help()
-            self.refresh_menu()
-            if self.desk.hover_cell:
-                self.desk.update_hover()
-        self._fps_count += 1
-        now = time.perf_counter()
-        if now - self._fps_t >= 1.0:
-            self.fps = self._fps_count / (now - self._fps_t)
-            self._fps_count, self._fps_t = 0, now
-            self._adapt_fps()
+        self._do_chores(now)
+        # следующий круг начнётся, когда этот кадр окажется на экране, см. _presented
+        self.timer.start(LOST_MS if self._drawing else max(HIDDEN_MS, round(self._period * 1000)))
 
-    def _adapt_fps(self):
-        """Дорогая отрисовка (слабая видеокарта, 4K): 30 кадров вместо 60. Медиана и зазор между
-        порогами — чтобы частота не прыгала туда-сюда из-за одного долгого кадра."""
-        times = sorted(self.desk.paint_times[-30:])
-        if not times:
-            return
-        slow = times[len(times) // 2] > (FAST_PAINT_MS if self._frame_ms == 33 else SLOW_PAINT_MS)
-        want = 33 if slow else self._frame_base
-        if want != self._frame_ms:
-            self._frame_ms = want
-            self.timer.setInterval(want)
+    def _do_chores(self, now):
+        """Редкие обновления по часам, а не по кадрам, и по одному за кадр: чтобы не было рывков."""
+        late = max(self._chores, key=lambda c: (now - c[0]) / c[1])
+        if now >= late[0]:
+            late[0] = now + late[1]
+            late[2]()
+
+    def _refresh_open(self):
+        if self.panels["shop"].visible:
+            self.refresh_shop()
+        if self.panels["career"].visible:
+            self.career.refresh(self.world)
+        if self.panels["quests"].visible:
+            self._refresh_quests()
+        if self.panels["help"].visible:
+            self.refresh_help()
+
+    def _refresh_hover(self):
+        if self.desk.hover_cell:
+            self.desk.update_hover()
+
+    def _presented(self):
+        """Кадр показан: назначаем следующий."""
+        self._fps_count += 1
+        if self._drawing and self.timer.isActive():     # в меню и при выходе цикл стоит
+            self._drawing = False
+            now = time.perf_counter()
+            ms = self._wait_ms(now)
+            self.timer.start(ms)
+            self._next_at = now + ms / 1000
+
+    def _wait_ms(self, now):
+        """Через сколько начинать новый кадр. Чем дольше рисуется кадр, тем длиннее передышка: и на слабой
+        видеокарте программы ботов идут, а окно отвечает мыши."""
+        rest = max(REST_MS, (now - self._loop_t) * 1000 * REST_SHARE)
+        self._due = max(self._due + self._period, now)      # опоздали — догонять не будем
+        return round(max(rest, (self._due - now) * 1000))
+
+    def _count_fps(self):
+        now = time.perf_counter()
+        self.fps = self._fps_count / max(1e-6, now - self._fps_t)
+        self._fps_count, self._fps_t = 0, now
+        if self.settings["show_fps"]:
+            self.codebar.show_fps(self.fps)
 
 
 # ------------------------------------------------------------------ запуск
@@ -1512,6 +1535,7 @@ def setup_qapp(argv=None):
     if QApplication.instance() is None:
         from PySide6.QtGui import QGuiApplication
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        glview.prepare()
     qapp = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     qapp.setStyle("Fusion")
     qapp.setFont(S.font(10))
