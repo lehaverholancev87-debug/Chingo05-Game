@@ -26,10 +26,13 @@ from . import render as R
 from . import savefile
 from . import techtree
 from . import theme as T
+from . import i18n
+from .i18n import money as money_str, tr
 from .debugger import DebugBar, Debugger
-from .docs import STARTER_CODE, start_code
+from .docs import start_code
 from .editor import CodeEditor, mono_family
 from .engine import World
+from .qt.settings import Settings, default_path      # без Qt: только чтение файла
 from .render import Renderer
 from .scripting import ScriptRunner
 
@@ -44,14 +47,14 @@ LOG_COLORS = {"info": T.MUTED, "warn": T.WARN, "error": T.BAD, "print": T.TEXT,
               "rank": RANK_TEXT, "buy": T.ACCENT, "quest": T.ACCENT}
 
 # окно: (подпись, клавиша, виртуальный код клавиши Windows, символы в EN/RU раскладке)
-PANELS = {
+PANELS = i18n.data({
     "code":   ("Код",     "C", 67, "cс"),
     "output": ("Вывод",   "O", 79, "oщ"),
     "shop":   ("Магазин", "M", 77, "mь"),
     "quests": ("Задания", "Q", 81, "qй"),
     "career": ("Карьера", "K", 75, "kл"),
     "help":   ("Справка", "H", 72, "hр"),
-}
+})
 FIT_KEY = (70, "fа")       # F: вписать офис в окно (а ещё Home)
 
 MAIN_SCRIPT = "main"     # главное окно кода; остальные подключаются из него через import
@@ -95,10 +98,6 @@ WINDOW_ALPHA = 0.96      # непрозрачность окон; активно
 # На Windows окна это отдельные полупрозрачные окна без рамки поверх главного.
 # В других системах прозрачность без композитора не работает, там окна встроены в главное.
 FLOATING = sys.platform == "win32"
-
-
-def money_str(v):
-    return f"${v:,.0f}".replace(",", " ")
 
 
 def _own_window(child, owner):
@@ -504,10 +503,10 @@ class CodeWindow(Panel):
         self.script = script
 
         small = (T.FAMILY_SEMI, 9)
-        self.btn_run = Pill(self.bar, "▶  Запустить", lambda: app.run_code(self), kind="primary",
+        self.btn_run = Pill(self.bar, tr("▶  Запустить"), lambda: app.run_code(self), kind="primary",
                             height=28, font=small, padx=12)
         self.btn_run.pack(side="left", padx=(T.SP1, 2))
-        self.btn_stop = Pill(self.bar, "■  Стоп", app.stop_code, kind="stop", height=28, font=small, padx=10)
+        self.btn_stop = Pill(self.bar, tr("■  Стоп"), app.stop_code, kind="stop", height=28, font=small, padx=10)
         self.btn_stop.pack(side="left")
         self.lbl_state = tk.Label(self.bar, text="", font=T.FONT_SMALL, fg=T.GOOD, bg=T.SURFACE,
                                   width=10, anchor="w")
@@ -515,9 +514,9 @@ class CodeWindow(Panel):
         self.bar_widgets.append(self.lbl_state)
         self.bar_button("?", lambda: app.panels["help"].show(), width=30).pack(side="right")
         if main:
-            self.bar_button("Пример", app._restore_example).pack(side="right")
+            self.bar_button(tr("Пример"), app._restore_example).pack(side="right")
         else:
-            self.bar_button("Удалить", lambda: app.delete_script(self), kind="stop").pack(side="right")
+            self.bar_button(tr("Удалить"), lambda: app.delete_script(self), kind="stop").pack(side="right")
             self.lbl_title.bind("<Double-Button-1>", lambda e: self._start_rename())
 
         foot = tk.Frame(self.body, bg=T.SURFACE)
@@ -543,9 +542,10 @@ class CodeWindow(Panel):
 
     def _update_hint(self):
         if self.script == MAIN_SCRIPT:
-            text = "Ctrl+Enter — запустить   ·   Ctrl+N — новое окно   ·   Esc — скрыть окно"
+            text = tr("Ctrl+Enter — запустить   ·   Ctrl+N — новое окно   ·   Esc — скрыть окно")
         else:
-            text = f"Подключить в другом окне: import {self.script}   ·   двойной щелчок по названию — переименовать"
+            text = tr("Подключить в другом окне: import {name}   ·   двойной щелчок по названию — переименовать",
+                      name=self.script)
         self.hint.configure(text=text)
 
     def focus(self):
@@ -554,7 +554,7 @@ class CodeWindow(Panel):
         self.editor.text.focus_set()
 
     def set_running(self, running):
-        self.lbl_state.configure(text="● работает" if running else "")
+        self.lbl_state.configure(text=tr("● работает") if running else "")
 
     # ----------------------------------------------------- переименование
     def _start_rename(self):
@@ -618,7 +618,7 @@ class App:
         self._quests_seen = None     # сколько заданий было выполнено, когда окно «Задания» видели
         self.mono = mono_family(root)
 
-        root.title("Бот-Офис")
+        root.title(tr("Бот-Офис"))
         root.configure(bg=T.CANVAS)
         root.geometry(f"{DEFAULT_SIZE[0]}x{DEFAULT_SIZE[1]}+20+10")
         root.minsize(960, 640)
@@ -631,11 +631,11 @@ class App:
         scripts = self._saved_scripts(save)
         for name, code in scripts:
             self._add_script(name, code)
-        self.panels["output"] = Panel(self, "output", "Вывод", CODE_W, OUTPUT_H, key="O")
-        self.panels["shop"] = Panel(self, "shop", "Магазин", 600, 760, key="M")
-        self.panels["quests"] = Panel(self, "quests", "Задания", 460, 700, key="Q")
-        self.panels["career"] = Panel(self, "career", "Карьера", 460, 880, key="K")
-        self.panels["help"] = Panel(self, "help", "Справка", 820, 720, key="H")
+        self.panels["output"] = Panel(self, "output", tr("Вывод"), CODE_W, OUTPUT_H, key="O")
+        self.panels["shop"] = Panel(self, "shop", tr("Магазин"), 600, 760, key="M")
+        self.panels["quests"] = Panel(self, "quests", tr("Задания"), 460, 700, key="Q")
+        self.panels["career"] = Panel(self, "career", tr("Карьера"), 460, 880, key="K")
+        self.panels["help"] = Panel(self, "help", tr("Справка"), 820, 720, key="H")
         self._build_output(self.panels["output"])
         self._build_shop(self.panels["shop"].body)
         self._build_help(self.panels["help"].body)
@@ -656,12 +656,12 @@ class App:
         root.bind("<Configure>", self._on_root_move, add="+")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
-        self.log("Добро пожаловать в Бот-Офис!", "rank")
-        self.log("Кнопка ▶ в заголовке окна кода запускает его код, ■ останавливает. "
-                 "«+ Новое окно» или Ctrl+N: ещё одно окно кода.", "info")
-        self.log("Окна можно таскать за заголовок и растягивать за правый нижний угол.", "info")
-        self.log("Офис двигается мышью, колёсико приближает, F — вписать в окно.", "info")
-        self.log("Загляните в «Задания» (клавиша Q): там цели с денежными наградами.", "quest")
+        self.log(tr("Добро пожаловать в Бот-Офис!"), "rank")
+        self.log(tr("Кнопка ▶ в заголовке окна кода запускает его код, ■ останавливает. "
+                    "«+ Новое окно» или Ctrl+N: ещё одно окно кода."), "info")
+        self.log(tr("Окна можно таскать за заголовок и растягивать за правый нижний угол."), "info")
+        self.log(tr("Офис двигается мышью, колёсико приближает, F — вписать в окно."), "info")
+        self.log(tr("Загляните в «Задания» (клавиша Q): там цели с денежными наградами."), "quest")
 
         if self._save_problem:
             self.log(self._save_problem, "error")
@@ -710,7 +710,7 @@ class App:
                 out.append((name, code))
                 seen.add(name)
         if MAIN_SCRIPT not in seen:
-            out.insert(0, (MAIN_SCRIPT, save.get("code", STARTER_CODE)))
+            out.insert(0, (MAIN_SCRIPT, save.get("code", D.STARTER_CODE)))
         return out
 
     def save(self):
@@ -743,9 +743,9 @@ class App:
     def _save_cmd(self):
         try:
             self.save()
-            self.log("Игра сохранена", "info")
+            self.log(tr("Игра сохранена"), "info")
         except OSError as e:
-            self.log(f"Не удалось сохранить: {e}", "error")
+            self.log(tr("Не удалось сохранить: {e}", e=e), "error")
         return "break"
 
     def autosave(self):
@@ -773,9 +773,10 @@ class App:
         self.root.destroy()
 
     def reset_progress(self):
-        if not messagebox.askyesno("Сброс прогресса",
-                                   "Начать игру заново? Деньги, улучшения и ранг пропадут.\n"
-                                   "Ваш код останется, но команды для него придётся открыть заново.", parent=self.root):
+        if not messagebox.askyesno(tr("Сброс прогресса"),
+                                   tr("Начать игру заново? Деньги, улучшения и ранг пропадут.\n"
+                                      "Ваш код останется, но команды для него придётся открыть заново."),
+                                   parent=self.root):
             return
         self.runner.stop(quiet=True)
         self.world = World(None, log=self.log)
@@ -786,7 +787,7 @@ class App:
         self.tree.set_world(self.world)
         self._quests_seen = None
         self.save()
-        self.log("Прогресс сброшен. Начинаем с гаража!", "rank")
+        self.log(tr("Прогресс сброшен. Начинаем с гаража!"), "rank")
 
     # ------------------------------------------------------------------ лог
     def log(self, text, kind="info", line=None, script=None):
@@ -895,7 +896,7 @@ class App:
         top.pack_propagate(False)
         tk.Frame(root, bg=T.BORDER, height=1).pack(side="top", fill="x")
 
-        tk.Label(top, text="Бот-Офис", font=T.FONT_H2, fg=T.TEXT, bg=T.SURFACE).pack(
+        tk.Label(top, text=tr("Бот-Офис"), font=T.FONT_H2, fg=T.TEXT, bg=T.SURFACE).pack(
             side="left", padx=(T.SP5, T.SP4))
         tk.Frame(top, bg=T.BORDER, width=1, height=24).pack(side="left", padx=(0, T.SP3))
 
@@ -906,9 +907,9 @@ class App:
             self.menu_buttons[name] = tab
 
         tk.Frame(top, bg=T.BORDER, width=1, height=24).pack(side="left", padx=T.SP3)
-        Pill(top, "+  Новое окно", self.new_script, kind="ghost", height=34, font=T.FONT_SEMI,
+        Pill(top, tr("+  Новое окно"), self.new_script, kind="ghost", height=34, font=T.FONT_SEMI,
              padx=12).pack(side="left", padx=(0, 2))
-        self.btn_windows = Pill(top, "Окна  ▾", self._post_windows_menu, kind="ghost", height=34,
+        self.btn_windows = Pill(top, tr("Окна  ▾"), self._post_windows_menu, kind="ghost", height=34,
                                 font=T.FONT_SEMI, padx=12)
         self.btn_windows.pack(side="left")
         self.windows_menu = tk.Menu(root, tearoff=False, bg=T.SURFACE, fg=T.TEXT,
@@ -961,16 +962,16 @@ class App:
             x = cols[key][0] - 16
             d.create_line(x, 14, x, STATS_H - 14, fill=T.BORDER, tags=("stats",))
 
-        cap("money", "Баланс")
+        cap("money", tr("Баланс"))
         self.hud_money = value("money", (T.FAMILY_SEMI, 15), T.MONEY)
-        cap("income", "В минуту")
+        cap("income", tr("В минуту"))
         self.hud_income = value("income", (T.FAMILY_SEMI, 12))
-        cap("inbox", "Входящие")
+        cap("inbox", tr("Входящие"))
         self.hud_inbox = value("inbox", (T.FAMILY_SEMI, 12))
 
         rx, rw = cols["rank"]
         right = rx + rw
-        cap("rank", "Ранг")
+        cap("rank", tr("Ранг"))
         self.hud_next = d.create_text(right, 11, anchor="ne", text="", fill=T.MUTED, font=T.FONT_SMALL,
                                       tags=("stats",))
         self.hud_rank = d.create_text(rx, 26, anchor="nw", text="", fill=T.TEXT, font=(T.FAMILY_SEMI, 11),
@@ -1023,7 +1024,7 @@ class App:
                                         tags=("zoombar",))
         button("z_in", 4 + 30 + 52, 30, "+", lambda: self.zoom_by(ZOOM_STEP), (T.FAMILY, 13))
         d.create_line(122, 9, 122, ZOOMBAR_H - 9, fill=T.BORDER, tags=("zoombar",))
-        button("z_fit", 126, 84, "Вписать", self.fit_view, T.FONT_SEMI)
+        button("z_fit", 126, 84, tr("Вписать"), self.fit_view, T.FONT_SEMI)
         self._zoom_xy = (0, 0)
 
     def _post_windows_menu(self):
@@ -1401,22 +1402,22 @@ class App:
         m.delete(0, "end")
         for name, cw in self.scripts.items():
             mark = "●  " if self.running_script == name and self.runner.running else "    "
-            m.add_command(label=f"{mark}{name}" + ("   (открыто)" if cw.visible else ""),
+            m.add_command(label=f"{mark}{name}" + (tr("   (открыто)") if cw.visible else ""),
                           command=lambda c=cw: c.show())
         m.add_separator()
-        m.add_command(label="+  Новое окно кода", accelerator="Ctrl+N", command=self.new_script)
+        m.add_command(label=tr("+  Новое окно кода"), accelerator="Ctrl+N", command=self.new_script)
 
     def new_script(self):
         if not self.world.has("windows"):
-            self.log("Новые окна открывает улучшение «Окна кода» в магазине (M)", "warn")
+            self.log(tr("Новые окна открывает улучшение «Окна кода» в магазине (M)"), "warn")
             return None
         n = 2
-        while f"код{n}" in self.scripts:
+        while tr("код{n}", n=n) in self.scripts:
             n += 1
-        name = f"код{n}"
-        cw = self._add_script(name, NEW_SCRIPT_CODE.format(name=name))
+        name = tr("код{n}", n=n)
+        cw = self._add_script(name, tr(NEW_SCRIPT_CODE, name=name))
         cw.show()
-        self.log(f"Новое окно кода «{name}»", "info")
+        self.log(tr("Новое окно кода «{name}»", name=name), "info")
         return cw
 
     def rename_script(self, cw, new):
@@ -1424,9 +1425,9 @@ class App:
         if new == cw.script:
             return None
         if not new.isidentifier() or keyword.iskeyword(new):
-            return f"«{new}» не подходит: имя окна должно быть именем Python (буквы, цифры, _)."
+            return tr("«{new}» не подходит: имя окна должно быть именем Python (буквы, цифры, _).", new=new)
         if new in self.scripts or new in ("bot", "office", MAIN_SCRIPT):
-            return f"Имя «{new}» уже занято."
+            return tr("Имя «{new}» уже занято.", new=new)
         old_key = cw.name
         self.scripts = {(new if k == cw.script else k): v for k, v in self.scripts.items()}
         if self.running_script == cw.script:
@@ -1441,7 +1442,7 @@ class App:
     def delete_script(self, cw):
         if cw.script == MAIN_SCRIPT:
             return
-        if not messagebox.askyesno("Удалить окно", f"Удалить окно кода «{cw.script}» вместе с кодом?",
+        if not messagebox.askyesno(tr("Удалить окно"), tr("Удалить окно кода «{name}» вместе с кодом?", name=cw.script),
                                    parent=self.root):
             return
         if self.running_script == cw.script:
@@ -1456,12 +1457,12 @@ class App:
         self.root.focus_set()
 
     def _restore_example(self):
-        if messagebox.askyesno("Пример кода", "Заменить код окна «main» стартовым примером?", parent=self.root):
+        if messagebox.askyesno(tr("Пример кода"), tr("Заменить код окна «main» стартовым примером?"), parent=self.root):
             self.editor.set(start_code(self.world))
 
     # ------------------------------------------------------------- вывод
     def _build_output(self, panel):
-        panel.bar_button("Очистить", self._clear_consoles).pack(side="right")
+        panel.bar_button(tr("Очистить"), self._clear_consoles).pack(side="right")
         con = self._make_console(panel.body, 6)
         sb = ttk.Scrollbar(panel.body, command=con.yview)
         con.configure(yscrollcommand=sb.set)
@@ -1491,9 +1492,9 @@ class App:
         head = tk.Frame(win, bg=T.SURFACE, padx=T.SP5, pady=T.SP3)
         head.pack(side="top", fill="x")
         self.lbl_shop_money = self._section(
-            head, "Улучшения",
-            "Покупка открывает следующие улучшения по стрелкам. Наведите мышь на карточку, "
-            "чтобы прочитать, что она даёт; щелчок по доступной — купить.",
+            head, tr("Улучшения"),
+            tr("Покупка открывает следующие улучшения по стрелкам. Наведите мышь на карточку, "
+               "чтобы прочитать, что она даёт; щелчок по доступной — купить."),
             right=(T.FONT_H2, T.MONEY))
         tk.Frame(win, bg=T.BORDER, height=1).pack(side="top", fill="x")
         self.tree = techtree.TechTree(win, self.world, on_buy=self.buy)
@@ -1545,7 +1546,7 @@ class App:
             lock.create_rectangle(1, 8, 13, 15, fill=T.FAINT, outline="")
             title = tk.Label(top, text=s["title"], font=T.FONT_SEMI, fg=T.TEXT, bg=side_bg, anchor="w")
             title.pack(side="left")
-            badge = tk.Label(top, text="новое", font=(T.FAMILY_SEMI, 8), fg=T.ON_ACCENT, bg=T.ACCENT,
+            badge = tk.Label(top, text=tr("новое"), font=(T.FAMILY_SEMI, 8), fg=T.ON_ACCENT, bg=T.ACCENT,
                              padx=6, pady=0)
             hint = tk.Label(row, text="", font=T.FONT_SMALL, fg=T.MUTED, bg=side_bg, anchor="w",
                             justify="left", wraplength=210)
@@ -1676,9 +1677,9 @@ class App:
     def _build_quests(self, win):
         inner = self._scroll_body(self.panels["quests"])
         self.lbl_quests_count = self._section(
-            inner, "Задания",
-            "Выполните цель, и награда сразу придёт на счёт. На место выполненного задания "
-            "встанет следующее.", right=(T.FONT, T.MUTED))
+            inner, tr("Задания"),
+            tr("Выполните цель, и награда сразу придёт на счёт. На место выполненного задания "
+               "встанет следующее."), right=(T.FONT, T.MUTED))
 
         self.quest_box = self._list_box(inner)
         self.quest_cards = []
@@ -1709,10 +1710,10 @@ class App:
             fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
             self.quest_cards.append({"card": card, "title": title, "reward": reward, "goal": goal,
                                      "hint": hint, "fill": fill, "amount": amount})
-        self.lbl_quests_final = tk.Label(inner, text="Все задания выполнены", font=T.FONT_H2,
+        self.lbl_quests_final = tk.Label(inner, text=tr("Все задания выполнены"), font=T.FONT_H2,
                                          fg=T.GOOD, bg=T.SURFACE)
 
-        self.lbl_quests_recent = tk.Label(inner, text="Недавно выполнено", font=T.FONT_SEMI, fg=T.TEXT,
+        self.lbl_quests_recent = tk.Label(inner, text=tr("Недавно выполнено"), font=T.FONT_SEMI, fg=T.TEXT,
                                           bg=T.SURFACE, anchor="w")
         self.lbl_quests_recent.pack(fill="x", pady=(T.SP5, T.SP2))
         self.quest_done_rows = []
@@ -1725,7 +1726,7 @@ class App:
             rew = tk.Label(row, text="", font=T.FONT_SMALL, fg=T.MUTED, bg=T.SURFACE)
             rew.pack(side="right")
             self.quest_done_rows.append((row, name, rew))
-        self.lbl_quests_none = tk.Label(inner, text="Пока ничего: первое задание уже ждёт.",
+        self.lbl_quests_none = tk.Label(inner, text=tr("Пока ничего: первое задание уже ждёт."),
                                         font=T.FONT_SMALL, fg=T.MUTED, bg=T.SURFACE, anchor="w")
 
     def _refresh_quests(self):
@@ -1735,7 +1736,7 @@ class App:
             active = [(q, qs.value(q)) for q in qs.active()]
             done_ids = list(qs.done)
         done = len(done_ids)
-        self._set(self.lbl_quests_count, text=f"выполнено {done} из {len(Q.QUESTS)}")
+        self._set(self.lbl_quests_count, text=tr("выполнено {done} из {total}", done=done, total=len(Q.QUESTS)))
         if self.panels["quests"].visible:
             self._quests_seen = done
         for i, ui in enumerate(self.quest_cards):
@@ -1789,8 +1790,8 @@ class App:
     # --------------------------------------------------------------- карьера
     def _build_career(self, win):
         inner = self._scroll_body(self.panels["career"])
-        self._section(inner, "Путь к вершине",
-                      "Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса.")
+        self._section(inner, tr("Путь к вершине"),
+                      tr("Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса."))
         box = self._list_box(inner)
         self.rank_rows = []
         for i, (need, name) in enumerate(C.RANKS):
@@ -1805,13 +1806,13 @@ class App:
             self.rank_rows.append((row, mark, lbl, price))
         self.rank_labels = [r[1] for r in self.rank_rows]
 
-        tk.Label(inner, text="Статистика", font=T.FONT_H2, fg=T.TEXT, bg=T.SURFACE,
+        tk.Label(inner, text=tr("Статистика"), font=T.FONT_H2, fg=T.TEXT, bg=T.SURFACE,
                  anchor="w").pack(fill="x", pady=(T.SP5, T.SP2))
         grid = tk.Frame(inner, bg=T.SURFACE)
         grid.pack(fill="x")
         grid.columnconfigure(1, weight=1)
-        names = ["Всего заработано", "Задач сдано", "Ботов", "Столов", "Множитель дохода",
-                 "Скорость ходьбы", "Скорость работы", "Задача каждые"]
+        names = [tr("Всего заработано"), tr("Задач сдано"), tr("Ботов"), tr("Столов"), tr("Множитель дохода"),
+                 tr("Скорость ходьбы"), tr("Скорость работы"), tr("Задача каждые")]
         self.stat_labels = []
         for i, n in enumerate(names):
             tk.Label(grid, text=n, font=T.FONT, fg=T.MUTED, bg=T.SURFACE, anchor="w").grid(
@@ -1821,7 +1822,7 @@ class App:
             self.stat_labels.append(v)
 
         tk.Frame(inner, bg=T.BORDER, height=1).pack(fill="x", pady=(T.SP4, T.SP3))
-        Pill(inner, "Сбросить прогресс", self.reset_progress, kind="danger", height=32).pack(
+        Pill(inner, tr("Сбросить прогресс"), self.reset_progress, kind="danger", height=32).pack(
             anchor="w", pady=(T.SP4, 0))
 
     def _refresh_career(self):
@@ -1842,13 +1843,13 @@ class App:
             self._set(price, bg=bg)
         fast_pct = (w.fast_delivered / w.delivered * 100) if w.delivered else 0
         values = [money_str(w.total_earned),
-                  f"{w.delivered}  (быстро {fast_pct:.0f}%)",
+                  tr("{n}  (быстро {pct:.0f}%)", n=w.delivered, pct=fast_pct),
                   f"{len(w.bots)}",
-                  f"{len(w.desks)} из {len(C.DESK_SLOTS)}",
+                  tr("{n} из {max}", n=len(w.desks), max=len(C.DESK_SLOTS)),
                   f"×{w.income_mult:.2f}",
                   f"×{w.move_mult:.2f}",
                   f"×{w.work_mult:.2f}",
-                  f"{w.spawn_interval / C.TICKS_PER_SEC:.1f} с"]
+                  tr("{n:.1f} с", n=w.spawn_interval / C.TICKS_PER_SEC)]
         for lbl, v in zip(self.stat_labels, values):
             self._set(lbl, text=v)
 
@@ -1864,14 +1865,14 @@ class App:
         ri = w.rank_index
         bonus = int(round((w.income_mult - 1) * 100))
         self._set_item(self.hud_rank, text=C.RANKS[ri][1])
-        self._set_item(self.hud_bonus, text=f"+{bonus}% к доходу" if bonus else "")
+        self._set_item(self.hud_bonus, text=tr("+{bonus}% к доходу", bonus=bonus) if bonus else "")
         if ri + 1 < len(C.RANKS):
             lo, (hi, nxt) = C.RANKS[ri][0], C.RANKS[ri + 1]
             frac = max(0.0, min(1.0, (w.total_earned - lo) / (hi - lo)))
-            self._set_item(self.hud_next, text=f"до «{nxt}»: {money_str(hi)}")
+            self._set_item(self.hud_next, text=tr("до «{name}»: {money}", name=nxt, money=money_str(hi)))
         else:
             frac = 1.0
-            self._set_item(self.hud_next, text="Вершина карьеры")
+            self._set_item(self.hud_next, text=tr("Вершина карьеры"))
         self._place_stats()          # окна могли открыть, закрыть или передвинуть
         hx, hy = self._stats_xy
         x0, x1 = self.hud_bar_x
@@ -1883,19 +1884,19 @@ class App:
             d.itemconfigure(self.hud_bar, state="normal" if frac > 0.01 else "hidden")
         running = self.runner.running
         if self.debugger.paused:
-            self.state_pill.set(text="●  Пауза  ·  F6 продолжить" if running else "●  Пауза при запуске",
+            self.state_pill.set(text=tr("●  Пауза  ·  F6 продолжить") if running else tr("●  Пауза при запуске"),
                                 kind="paused")
-            self.btn_run.set(text="■  Остановить" if running else "▶  Запустить",
+            self.btn_run.set(text=tr("■  Остановить") if running else tr("▶  Запустить"),
                              kind="danger" if running else "primary")
         elif running:
             name = self.running_script or ""
             if len(name) > 12:
                 name = name[:11] + "…"
-            self.state_pill.set(text=f"●  Работает: {name}", kind="on")
-            self.btn_run.set(text="■  Остановить", kind="danger")
+            self.state_pill.set(text=tr("●  Работает: {name}", name=name), kind="on")
+            self.btn_run.set(text=tr("■  Остановить"), kind="danger")
         else:
-            self.state_pill.set(text="●  Остановлена", kind="idle")
-            self.btn_run.set(text="▶  Запустить", kind="primary")
+            self.state_pill.set(text=tr("●  Остановлена"), kind="idle")
+            self.btn_run.set(text=tr("▶  Запустить"), kind="primary")
         for name, cw in self.scripts.items():
             on = running and name == self.running_script
             if self._shown_values.get(("run", cw)) != on:
@@ -2008,22 +2009,22 @@ class App:
             return
         x, y = self.hover_cell
         w = self.world
-        what = "пол"
+        what = tr("пол")
         if (x, y) == C.INBOX_POS:
-            what = "«Входящие»: bot.take()"
+            what = tr("«Входящие»: bot.take()")
         elif (x, y) == C.OUTBOX_POS:
-            what = "«Отправка»: bot.deliver()"
+            what = tr("«Отправка»: bot.deliver()")
         elif (x, y) == C.COFFEE_POS:
-            what = "кофемашина: bot.drink()"
+            what = tr("кофемашина: bot.drink()")
         else:
             d = w.desk_at(x, y)
             if d:
-                what = f"стол «{d.kind}»: bot.work()"
+                what = tr("стол «{kind}»: bot.work()", kind=d.kind)
             elif (x, y) in C.DESK_SLOTS:
-                what = "место под новый стол"
+                what = tr("место под новый стол")
         bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
-        extra = f"   ·   боты: {', '.join(bots)}" if bots else ""
-        self._set_item(self.hud_hover, text=f"Клетка ({x}, {y}) — {what}{extra}")
+        extra = tr("   ·   боты: {bots}", bots=', '.join(bots)) if bots else ""
+        self._set_item(self.hud_hover, text=tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))
         self._show_hover_pill(True)
 
     # --------------------------------------------------------------- отрисовка
@@ -2087,6 +2088,8 @@ class App:
 
 
 def run():
+    i18n.default = i18n.pick(i18n.system_locale())
+    i18n.apply(Settings(default_path(SAVE_PATH))["language"])       # выбирают его в настройках Qt-версии
     root = tk.Tk()
     try:
         root.state("zoomed")          # Windows: на весь экран

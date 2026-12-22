@@ -68,7 +68,8 @@ API
 """
 
 from . import config as C
-from . import lessons
+from . import docs_en, i18n, lessons
+from .i18n import tr
 
 STARTER_CODE = '''# Программа для бота: команды выполняются сверху вниз.
 # Запуск: кнопка «Запустить» или Ctrl+Enter.
@@ -119,6 +120,10 @@ while True:
     money = bot.deliver()
     print("Заработал", money)
 '''
+
+
+# первые строки примера: в окне одного бота они были бы неправдой
+EVERY_BOT_LINES = tuple(code.split("\n")[0] for code in (DEFAULT_CODE, docs_en.DEFAULT_CODE))
 
 
 def start_code(world):
@@ -511,15 +516,15 @@ def unlock_hint(unlock):
         return ""
     if isinstance(unlock, int) and not isinstance(unlock, bool):
         idx = min(max(unlock, 0), len(C.RANKS) - 1)
-        return f"Откроется на ранге «{C.RANKS[idx][1]}»"
+        return tr("Откроется на ранге «{name}»", name=C.RANKS[idx][1])
     if isinstance(unlock, str) and unlock.startswith(QUEST_PREFIX):
         from .quests import QUEST_BY_ID
         q = QUEST_BY_ID.get(unlock[len(QUEST_PREFIX):])
         title = q["title"] if q else unlock[len(QUEST_PREFIX):]
-        return f"Откроется после задания «{title}»"
+        return tr("Откроется после задания «{title}»", title=title)
     u = C.UPGRADE_BY_KEY.get(unlock)
     title = u["title"] if u else unlock
-    return f"Откроется после покупки «{title}»"
+    return tr("Откроется после покупки «{title}»", title=title)
 
 
 def lesson(key):
@@ -577,7 +582,6 @@ def section_text(section):
     return "\n".join(lines)
 
 
-HELP_TEXT = "\n\n".join(section_text(s) for s in SECTIONS)
 
 
 # ---------------------------------------------------------------- подсказки
@@ -617,4 +621,27 @@ HINTS = [
         "одну строку. Ботов переключают кнопки на панели отладки в окне кода «main».",
     ]),
 ]
-HINT_BY_ID = {h[0]: h for h in HINTS}
+HINT_BY_ID = {}
+
+# ------------------------------------------------------------------ язык
+_RU = {"start": (STARTER_CODE, DEFAULT_CODE), "hints": list(HINTS),
+       "sections": {s["id"]: (s["title"], s["summary"], s["body"]) for s in SECTIONS}}
+_EN = {"start": (docs_en.STARTER_CODE, docs_en.DEFAULT_CODE), "hints": docs_en.HINTS,
+       "sections": docs_en.SECTIONS}
+HELP_TEXT = ""
+
+
+def _translate():
+    """Поставить тексты на языке игры. Списки и словари остаются теми же объектами."""
+    global STARTER_CODE, DEFAULT_CODE, HELP_TEXT
+    texts = _EN if i18n.language() == "en" else _RU
+    STARTER_CODE, DEFAULT_CODE = texts["start"]
+    for s in SECTIONS:
+        s["title"], s["summary"], s["body"] = texts["sections"][s["id"]]
+    HINTS[:] = texts["hints"]
+    HINT_BY_ID.update((h[0], h) for h in HINTS)
+    HELP_TEXT = "\n\n".join(section_text(s) for s in SECTIONS)
+
+
+_translate()
+i18n.on_change(_translate)

@@ -15,6 +15,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
 
 from .. import config as C
+from ..i18n import language, tr
 from . import office as O
 from . import theme as T
 from .office import (INK, INK_2, LABEL_INK, PAPER, PAPER_SHADE, STEEL, THEMES, bot_color, darken, ellipse,
@@ -200,7 +201,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     # ================================================================ СТАТИКА
     def _draw_static(self, p, ti, empty):
-        key = (ti, empty)
+        key = (ti, empty, language())
         if self._static is None or self._static_key != key:
             img = self._image(WORLD_W, WORLD_H)
             q = self._begin(img, self._rs)
@@ -404,7 +405,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         rrect(q, x, y, 62, 36, 2, vgrad(y, y + 36, mix(acc, INK, 0.45), mix(acc, INK, 0.7)), pen(acc, 1.4))
         q.setPen(qc("#ffffff"))
         q.setFont(font(11, QFont.Bold))
-        q.drawText(QRectF(x, y + 4, 62, 16), Qt.AlignCenter, "Бот-Офис")
+        q.drawText(QRectF(x, y + 4, 62, 16), Qt.AlignCenter, tr("Бот-Офис"))
         q.setPen(pen(lighten(acc, 0.4), 1.6))
         pts = [(8, 31), (20, 27), (31, 28.5), (43, 24), (54, 21)]
         q.setBrush(Qt.NoBrush)
@@ -833,13 +834,13 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         x, y = self.at(C.INBOX_POS[0] + 0.3, C.INBOX_POS[1] + 0.5, 58)
         n = len(world.inbox)
         full = n >= C.INBOX_CAPACITY
-        text = f"Входящие {n}/{C.INBOX_CAPACITY}"
+        text = tr("Входящие {n}/{max}", n=n, max=C.INBOX_CAPACITY)
         if full:
             self._pill(p, x, y, text, "#ffffff", bg=T.BAD, border=darken(T.BAD, 0.2))
         else:
             self._pill(p, x, y, text, darken(T.ACCENT, 0.42), dot=T.ACCENT)
         x, y = self.at(C.OUTBOX_POS[0] + 0.67, C.OUTBOX_POS[1] + 0.5, 56)
-        self._pill(p, x, y, "Отправка", darken(T.GOOD, 0.45), dot=T.GOOD)
+        self._pill(p, x, y, tr("Отправка"), darken(T.GOOD, 0.45), dot=T.GOOD)
 
     def _iso_bubble(self, p, bot, x, y):
         """Облачко старого рендера, перенесённое хвостиком в точку (x, y)."""

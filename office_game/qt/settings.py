@@ -15,6 +15,7 @@ SPEC = {
     "fps": (60, (30, 60)),
     "autosave": (20, (10, 20, 60)),
     "animations": (True, (False, True)),
+    "language": ("auto", ("auto", "ru", "en")),       # auto: язык системы
 }
 DEFAULTS = {k: v for k, (v, _) in SPEC.items()}
 
@@ -34,6 +35,8 @@ def valid(key, value):
     allowed = SPEC[key][1]
     if isinstance(SPEC[key][0], bool):
         return isinstance(value, bool)
+    if isinstance(SPEC[key][0], str):
+        return isinstance(value, str) and value in allowed
     return isinstance(value, int) and not isinstance(value, bool) and value in allowed
 
 
