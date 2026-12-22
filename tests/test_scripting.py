@@ -177,5 +177,34 @@ class WindowsImportTest(RunnerCase):
         self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in self.runner.threads)))
 
 
+class OwnProgramTest(RunnerCase):
+    MODS = {"main": "def имя():\n    return 'main'\nprint('общий', bot.id)\n", "бот2": "print('свой', bot.id)\n"}
+
+    def test_bot_with_own_window(self):
+        self.world.money = 10**6
+        self.world.buy("hire")
+        self.runner.start(self.MODS["main"], self.MODS, name="main", own={2: "бот2", 3: "бот2"})
+        self.assertTrue(wait_for(lambda: len(self.prints()) == 2))
+        self.assertEqual(sorted(self.prints()), ["[Бот 1] общий 1", "[Бот 2] свой 2"])
+        _, _, bot = self.world.buy("hire")              # нанят на ходу: сразу берёт своё окно
+        self.runner.bot_added(bot)
+        self.assertTrue(wait_for(lambda: "[Бот 3] свой 3" in self.prints()))
+
+    def test_own_window_can_import_main(self):
+        mods = {"main": self.MODS["main"], "бот1": "import main\nprint(main.имя())\n"}
+        self.runner.start(mods["main"], mods, name="main", own={1: "бот1"})
+        self.assertTrue(wait_for(lambda: "[Бот 1] main" in self.prints()), self.logs)
+
+    def test_errors_point_to_own_window(self):
+        mods = {"main": "", "бот1": "x = 1\n1 / 0\n"}
+        self.runner.start("", mods, name="main", own={1: "бот1"})
+        self.assertTrue(wait_for(lambda: self.errors()))
+        self.assertEqual(self.errors()[0][2:], (2, "бот1"))
+        self.logs.clear()
+        self.assertFalse(self.runner.start("", {"main": "", "бот1": "if\n"}, name="main", own={1: "бот1"}))
+        self.assertEqual(self.errors()[0][2:], (1, "бот1"))
+        self.assertFalse(self.runner.running)
+
+
 if __name__ == "__main__":
     unittest.main()

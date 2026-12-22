@@ -48,13 +48,15 @@ MONO = ["Cascadia Mono", "JetBrains Mono", "Consolas"]   # первый уста
 SP1, SP2, SP3, SP4, SP5, SP6 = 4, 8, 12, 16, 24, 32
 RADIUS_S, RADIUS_M, RADIUS_L = 8, 12, 16
 
+TERM_BAR = "#1b2036"      # шапка окна кода: оно выглядит как терминал
+
 # --- Редактор кода -------------------------------------------------------------------
 EDITOR = {
-    "bg": "#1f253d",
+    "bg": "#0c0f1c",
     "fg": "#eef2f7",
-    "gutter_bg": "#1b2036",
-    "gutter_fg": "#737d9f",
-    "current_line": "#2a3150",
+    "gutter_bg": "#0c0f1c",
+    "gutter_fg": "#66709a",
+    "current_line": "#181d33",
     "selection": "#2f5a6d",
     "exec_line": "#1f5456",
     "error_line": "#5c3044",

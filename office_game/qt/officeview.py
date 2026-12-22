@@ -320,8 +320,8 @@ class OfficeView(QWidget):
         ww, _ = self.size_wh()
         left = right = 0
         for p in self.app.panels.values():
-            if not p.visible:
-                continue
+            if not p.visible or (not band and getattr(p, "rolled", False)):
+                continue                    # шапка свёрнутого кода места почти не занимает
             if band and (p.y >= band[1] or p.y + p.h <= band[0]):
                 continue
             if p.x <= 2 * GAP:

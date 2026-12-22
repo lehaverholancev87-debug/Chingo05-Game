@@ -106,13 +106,15 @@ class QtUiTest(unittest.TestCase):
     def test_hotkeys_en_and_ru(self):
         a = self.app
         a.close_all()
+        a.panels["code"].hide()
+        is_open = lambda p: getattr(p, "opened", p.visible)       # окно кода не исчезает, а сворачивается
         for name, (_, letter, vk, chars) in self.A.PANELS.items():
             a.setFocus()
             self.assertTrue(a.handle_key(0, letter.lower(), vk))
-            self.assertTrue(a.panels[name].visible, name)
+            self.assertTrue(is_open(a.panels[name]), name)
             a.setFocus()
             a.handle_key(0, chars[1])           # та же клавиша в русской раскладке
-            self.assertFalse(a.panels[name].visible, name)
+            self.assertFalse(is_open(a.panels[name]), name)
 
     def test_real_key_event_toggles_panel(self):
         from PySide6.QtTest import QTest
@@ -123,7 +125,7 @@ class QtUiTest(unittest.TestCase):
         QTest.keyClick(a, Qt.Key_M, Qt.NoModifier)
         self.assertTrue(a.panels["shop"].visible)
         QTest.keyClick(a, Qt.Key_Escape)
-        self.assertFalse(any(p.visible for p in a.panels.values()))
+        self.assertEqual([n for n, p in a.panels.items() if p.visible], ["code"])
 
     def test_ctrl_and_typing_do_not_toggle(self):
         a = self.app
@@ -143,7 +145,7 @@ class QtUiTest(unittest.TestCase):
             p.show(focus=False)
         a.setFocus()
         a.handle_key(Qt.Key_Escape)
-        self.assertFalse(any(p.visible for p in a.panels.values()))
+        self.assertEqual([n for n, p in a.panels.items() if p.visible], ["code"])      # код остаётся
 
     def test_animation_finishes(self):
         from office_game.qt.panel import Panel

@@ -137,6 +137,10 @@ def _fit(p, col):
         p.drawPath(path)
 
 
+def _maximize(p, col):
+    p.drawRoundedRect(QRectF(3, 3, 10, 10), 1.6, 1.6)
+
+
 def _windows(p, col):
     p.drawRoundedRect(QRectF(2.5, 4.5, 8, 8), 1.6, 1.6)
     path = QPainterPath()
@@ -455,7 +459,7 @@ _ICONS = {
     "terminal": _terminal, "bag": _bag, "target": _target, "trophy": _trophy, "bulb": _bulb,
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
-    "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows,
+    "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows, "maximize": _maximize,
     "code": _code, "trash": _trash, "reset": _reset, "clear": _clear, "dot": _dot,
     "circle": _circle, "ring": _ring, "example": _example, "bot": _bot,
     "chevron_left": _chevron_left, "menu": _menu, "gear": _gear, "exit": _exit,

@@ -239,7 +239,7 @@ class QtMenuTest(unittest.TestCase):
         a.setFocus()
         a.handle_key(Qt.Key_Escape)              # сначала Esc закрывает окна
         self.assertFalse(a.in_menu)
-        self.assertFalse(any(p.visible for p in a.panels.values()))
+        self.assertEqual([n for n, p in a.panels.items() if p.visible], ["code"])      # код всегда на экране
         a.panels["code"].show(focus=False)
         a.close_all()
         a.setFocus()

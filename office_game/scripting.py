@@ -250,6 +250,7 @@ class ScriptRunner:
         self.running = False
         self.threads = []
         self.name = None           # окно, которое запущено
+        self.own = {}              # id бота -> (окно, код): боты со своей программой
         self.modules = {}          # другие окна: имя -> исходный код, их можно import
         self.filenames = {CODE_FILENAME: None}
         self._compiled = {}
@@ -348,23 +349,28 @@ class ScriptRunner:
         else:
             self.log(text, "error", line, script)
 
-    def start(self, source, modules=None, name=None):
+    def start(self, source, modules=None, name=None, own=None):
         """Запустить код окна `name` на всех ботах. Код других окон из `modules`
-        можно подключить в нём через `import имя_окна`."""
+        можно подключить в нём через `import имя_окна`.
+        own: {id бота: имя окна из modules} — эти боты выполняют код своего окна."""
         self.stop(quiet=True)
         filename = script_filename(name)
-        try:
-            code_obj = compile(source, filename, "exec")
-        except SyntaxError as e:
-            where = f"«{name}», строка" if name else "строке"
-            self._log_error(f"Синтаксическая ошибка в {where} {e.lineno}: {e.msg}", e.lineno, name)
-            return False
+        modules, compiled = modules or {}, {}
+        sources = {name: source, **{n: modules[n] for n in (own or {}).values() if n != name}}
+        for n, src in sources.items():
+            try:
+                compiled[n] = compile(src, script_filename(n), "exec")
+            except SyntaxError as e:
+                where = f"«{n}», строка" if n else "строке"
+                self._log_error(f"Синтаксическая ошибка в {where} {e.lineno}: {e.msg}", e.lineno, n)
+                return False
         self.name = name
-        self.modules = {k: v for k, v in (modules or {}).items() if k != name}
+        self.own = {bot_id: (n, compiled[n]) for bot_id, n in (own or {}).items()}
+        self.modules = dict(modules)
         self.filenames = {filename: name}
         self.filenames.update({script_filename(k): k for k in self.modules})
         self._compiled = {}
-        self.code_obj = code_obj
+        self.code_obj = compiled[name]
         self.running = True
         self.world.reset_errors()
         for b in list(self.world.bots):
@@ -395,7 +401,8 @@ class ScriptRunner:
     def _spawn(self, bot):
         ctx = RunContext(self, self.gen, bot)
         self._alive[bot.id] = ctx
-        t = threading.Thread(target=self._run, args=(ctx, self.code_obj), daemon=True)
+        name, code_obj = self.own.get(bot.id, (self.name, self.code_obj))
+        t = threading.Thread(target=self._run, args=(ctx, name, code_obj), daemon=True)
         self.threads.append(t)
         t.start()
 
@@ -405,13 +412,13 @@ class ScriptRunner:
                 self._compiled[name] = compile(self.modules[name], script_filename(name), "exec")
             return self._compiled[name]
 
-    def _make_import(self, ns):
+    def _make_import(self, ns, own_name):
         """`import окно` в коде игрока: код другого окна выполняется для этого же бота."""
         loaded = {}
         real_import = builtins.__import__
 
         def player_import(name, globals=None, locals=None, fromlist=(), level=0):
-            if level == 0 and name in self.modules:
+            if level == 0 and name in self.modules and name != own_name:
                 if name not in loaded:
                     mod = types.ModuleType(name)
                     mod.__dict__.update({k: ns[k] for k in ("__builtins__", "bot", "office", "print")})
@@ -426,7 +433,7 @@ class ScriptRunner:
 
         return player_import
 
-    def _run(self, ctx, code_obj):
+    def _run(self, ctx, name, code_obj):
         bot = ctx.bot
 
         def bot_print(*args, sep=" ", end="\n", **_):
@@ -441,7 +448,7 @@ class ScriptRunner:
             "office": OfficeAPI(ctx),
             "print": bot_print,
         }
-        own_builtins["__import__"] = self._make_import(ns)
+        own_builtins["__import__"] = self._make_import(ns, name)
         sys.settrace(_make_tracer(ctx))
         try:
             exec(code_obj, ns)
@@ -456,7 +463,7 @@ class ScriptRunner:
                     script, line = self.filenames[e.filename], e.lineno
                 else:
                     frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename in self.filenames]
-                    script = self.filenames[frames[-1].filename] if frames else self.name
+                    script = self.filenames[frames[-1].filename] if frames else name
                     line = frames[-1].lineno if frames else None
                 where = f"строка {line}" if line else "?"
                 if script is not None and script != self.name:
