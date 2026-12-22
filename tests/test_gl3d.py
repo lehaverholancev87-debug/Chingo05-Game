@@ -82,6 +82,22 @@ def edge_width(z):
 
 near, far = edge_width(0.1), edge_width(1.4)
 assert 0 < near * 2 < far, (near, far)
+# кадр внутри крупнее экрана, а наружу выходит нужного размера; мельче экрана не бывает никогда
+dev.quality = 2
+for scale, limit, inner in ((1.0, 10**9, 100), (1.5, 10**9, 150), (2.0, 10**9, 200), (1.5, 50, 100)):
+    G.RENDER_SCALE, G.MAX_PIXELS = (1.0, 1.0, scale), limit
+    img = frame(100, 80)
+    assert list(dev.own.targets.values())[-1].size[0] == inner
+    assert img.pixelColor(25, 40).red() > 150 > img.pixelColor(25, 40).blue(), scale
+    assert img.pixelColor(1, 78).alpha() == 0
+# модель больше общего буфера получает свой
+dev.POOL = 100
+dev.pools[0][1] = dev.pools[0][2]           # общий буфер заполнен
+big = dev.mesh("big", lambda: G.Mesh().box(-1, -1, 0, 1, 1, 1, "#ffff00", 0.05))
+assert big[0] == len(dev.pools) - 1 > 0
+img = dev.render(100, 80, view, (0, 0, 9), sun, (0, 0, 1), [G.Draw(big)])
+assert img.pixelColor(50, 40).green() > 150
+assert dev.gl.glGetError() == 0
 dev.quality, dev.adaptive, G.SLOW_FRAME = 2, True, 0.0
 for i in range(G.SLOW_COUNT * 3 + 10):
     frame(64, 48)

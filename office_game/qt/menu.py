@@ -316,9 +316,9 @@ class SettingsCard(QWidget):
         row("Размер шрифта", "Текст кода и номера строк", font, "editor_font", last=True)
 
         section("Игра")
-        fps = Segmented([(30, "30"), (60, "60"), (120, "120"), (0, "Без предела")], st["fps"], min_seg=48)
+        fps = Segmented([(30, "30"), (60, "60"), (120, "120"), (0, "Макс.")], st["fps"], min_seg=48)
         fps.changed.connect(lambda v: app.change_setting("fps", v))
-        row("Частота кадров", "Меньше кадров — меньше нагрузка на процессор", fps, "fps")
+        row("Частота кадров", "Чем меньше кадров, тем меньше занят процессор", fps, "fps")
         show_fps = Switch("")
         show_fps.setFixedWidth(36)
         show_fps.setChecked(st["show_fps"])
