@@ -164,10 +164,6 @@ def bot_color(c):
     return c
 
 
-def task_soft(kind):
-    return mix(T.TASK[kind], PAPER, 0.72)
-
-
 _FONTS = {}
 
 

@@ -6,13 +6,12 @@
 не нагружает процессор. Мир, пока открыто меню, не тикает (см. App.open_menu)."""
 
 import math
-import os
 import time
 
-from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QTimer,
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen,
-                           QPixmap, QRadialGradient, QTransform)
+from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter, QPen,
+                           QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -553,10 +552,6 @@ class SettingsCard(Card):
     def current_page(self):
         return self.stack.currentWidget()
 
-    def natural_height(self):
-        return self.layout().sizeHint().height() + self.page.widget().sizeHint().height() - \
-            self.page.sizeHint().height()
-
     def _sound_changed(self, v):
         self.app.change_setting("sound", v)
         self.app.sounds.play("deliver")         # сразу слышно, какая теперь громкость
@@ -613,7 +608,6 @@ class MenuScreen(QWidget):
         self.is_open = False
         self.from_game = False
         self._bg = None
-        self._bg_size = None
         self._shade = None
         self._pan = (0, 0)
         self._t0 = time.perf_counter()

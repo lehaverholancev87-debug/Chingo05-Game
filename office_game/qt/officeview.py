@@ -304,7 +304,6 @@ class OfficeView(QWidget):
         self._orbit = None              # (x, y мыши, поворот, наклон) в начале вращения сцены
         self.frac = 1.0
         self.t0 = time.perf_counter()
-        self.paint_ms = 0.0
         self.paint_times = []
         self._live = QRect()            # где в прошлом кадре что-то двигалось
         self.setMouseTracking(True)
@@ -734,7 +733,6 @@ class OfficeView(QWidget):
         if getattr(self.renderer, "lost", False):
             QTimer.singleShot(0, self._drop_3d)
         ms = (time.perf_counter() - t0) * 1000
-        self.paint_ms = ms
         self.paint_times.append(ms)
         if len(self.paint_times) > 240:
             del self.paint_times[:120]

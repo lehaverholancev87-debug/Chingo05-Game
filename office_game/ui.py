@@ -603,11 +603,9 @@ class App:
         self._pan = None             # перетаскивание офиса: (кнопка, x, y, cx, cy, началось ли)
         self.cam_z, self.cam_cx, self.cam_cy, self.cam_fit = 1.0, R.WIDTH / 2, R.HEIGHT / 2, True
         self._load_camera(save.get("camera"))
-        self._world_rect = None      # (x, y, w, h) картинки офиса на рабочем столе в прошлом кадре
         self._tiles = {}             # (i, j) -> [элемент холста, PhotoImage, (x, y, w, h)]
         self._view = None            # камера в прошлом кадре: (x, y картинки, масштаб)
         self._prev_img = None        # прошлый кадр офиса: с ним сравниваем, что перерисовать
-        self.draw_ms = 0.0           # сколько заняла отрисовка офиса в прошлом кадре
         self.active_panel = None
         self.active_code = None
         self.running_script = None
@@ -1804,7 +1802,6 @@ class App:
             price = tk.Label(row, text=money_str(need), font=T.FONT, fg=T.MUTED, bg=T.SURFACE_ALT)
             price.pack(side="right")
             self.rank_rows.append((row, mark, lbl, price))
-        self.rank_labels = [r[1] for r in self.rank_rows]
 
         tk.Label(inner, text=tr("Статистика"), font=T.FONT_H2, fg=T.TEXT, bg=T.SURFACE,
                  anchor="w").pack(fill="x", pady=(T.SP5, T.SP2))
@@ -2031,7 +2028,6 @@ class App:
     def _draw(self, frac):
         """Офис через камеру: рисуем картинку как есть, вырезаем видимую часть и масштабируем
         её сразу до размера на экране. Всё за краями картинки это фон рабочего стола T.CANVAS."""
-        t0 = time.perf_counter()
         w = self.world
         with w.lock:
             img = self.renderer.render(w, frac, self.hover_cell)
@@ -2083,8 +2079,6 @@ class App:
                 self._tiles[key] = [item, photo, rect]
             else:
                 tile[1].paste(out)
-        self._world_rect = (x0, y0, x1 - x0, y1 - y0) if need else None
-        self.draw_ms = (time.perf_counter() - t0) * 1000
 
 
 def run():
