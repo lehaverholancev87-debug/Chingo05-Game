@@ -5,7 +5,6 @@
 
 import json
 import keyword
-import math
 import os
 import queue
 import sys

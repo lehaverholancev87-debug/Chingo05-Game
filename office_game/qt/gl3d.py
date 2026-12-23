@@ -556,36 +556,6 @@ class Mesh:
                     self.tri([corner(s, i) for i in range(3)], [normal(i, s[i]) for i in range(3)], col, glow)
         return self
 
-    def lathe(self, center, profile, col, n=24, axis="z", glow=0.0):
-        """Тело вращения: profile — точки (радиус, высота). Плавные изгибы сглажены, резкие остаются рёбрами."""
-        col = lin(col)
-        seg = []
-        for (r0, z0), (r1, z1) in zip(profile, profile[1:]):
-            ln = math.hypot(r1 - r0, z1 - z0) or 1.0
-            seg.append(((z1 - z0) / ln, (r0 - r1) / ln))
-
-        def smooth(a, b):
-            if a[0] * b[0] + a[1] * b[1] < 0.6:
-                return a
-            x, y = a[0] + b[0], a[1] + b[1]
-            ln = math.hypot(x, y)
-            return x / ln, y / ln
-
-        def put(r, z, c, s, base=(0, 0, 0)):
-            a, b = r * c, r * s
-            v = {"z": (a, b, z), "x": (z, a, b), "y": (a, z, b)}[axis]
-            return tuple(v[i] + base[i] for i in range(3))
-        ring = [(math.cos(i * math.tau / n), math.sin(i * math.tau / n)) for i in range(n + 1)]
-        for i, sn in enumerate(seg):
-            n0 = smooth(sn, seg[i - 1]) if i else sn
-            n1 = smooth(sn, seg[i + 1]) if i + 1 < len(seg) else sn
-            (r0, z0), (r1, z1) = profile[i], profile[i + 1]
-            for a, b in zip(ring, ring[1:]):
-                self.quad((put(r0, z0, *a, center), put(r0, z0, *b, center), put(r1, z1, *b, center),
-                           put(r1, z1, *a, center)),
-                          (put(*n0, *a), put(*n0, *b), put(*n1, *b), put(*n1, *a)), col, glow)
-        return self
-
     def ellipsoid(self, center, radii, col, n=18, glow=0.0, turn=0.0, tilt=0.0):
         """Эллипсоид; tilt наклоняет его ось z, turn поворачивает наклон вокруг вертикали (радианы)."""
         col = lin(col)

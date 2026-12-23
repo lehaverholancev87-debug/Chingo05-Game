@@ -5,8 +5,8 @@
 import sys
 from functools import lru_cache
 
-from PySide6.QtCore import QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QRect, QRectF
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainterPath, QPixmap
 
 from . import theme as T
 from ..i18n import money as money_str  # noqa: F401
@@ -67,20 +67,6 @@ def mono(size=10.0):
 def rounded(rect, r):
     path = QPainterPath()
     path.addRoundedRect(QRectF(rect), r, r)
-    return path
-
-
-def rounded_top(rect, r):
-    """Прямоугольник со скруглёнными только верхними углами."""
-    rect = QRectF(rect)
-    path = QPainterPath()
-    path.moveTo(rect.left(), rect.bottom())
-    path.lineTo(rect.left(), rect.top() + r)
-    path.arcTo(QRectF(rect.left(), rect.top(), 2 * r, 2 * r), 180, -90)
-    path.lineTo(rect.right() - r, rect.top())
-    path.arcTo(QRectF(rect.right() - 2 * r, rect.top(), 2 * r, 2 * r), 90, -90)
-    path.lineTo(rect.right(), rect.bottom())
-    path.closeSubpath()
     return path
 
 
