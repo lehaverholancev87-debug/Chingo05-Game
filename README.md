@@ -26,12 +26,24 @@
 
 ## Запуск
 
-Нужен [Python](https://www.python.org/downloads/) 3.10 или новее.
+### Windows
 
-**Windows:** [скачайте архив](https://github.com/lehaverholancev87-debug/Chingo05-Game/archive/refs/heads/main.zip), распакуйте его целиком и откройте `run.bat`.
-В первый раз игра сама поставит всё нужное, поэтому запуск займёт чуть дольше.
+1. [Скачайте игру](https://github.com/lehaverholancev87-debug/Chingo05-Game/releases/latest/download/BotOffice-Windows.zip)
+2. Распакуйте архив целиком
+3. Откройте `BotOffice.exe`
 
-**Linux и macOS:** скачайте тот же архив и выполните в папке игры:
+Python ставить не нужно. Если Windows покажет синее окно SmartScreen, нажмите «Подробнее», затем «Выполнить в любом случае»: у игры нет платной цифровой подписи.
+
+Если 3D тормозит, откройте `BotOffice-2D.bat`: офис будет плоским.
+
+<details>
+<summary><b>Linux, macOS и запуск из исходников</b></summary>
+
+<br>
+
+Нужен [Python](https://www.python.org/downloads/) 3.10 или новее. [Скачайте исходники](https://github.com/lehaverholancev87-debug/Chingo05-Game/archive/refs/heads/main.zip) и распакуйте их целиком.
+
+На Windows откройте `run.bat`: в первый раз он сам поставит всё нужное. На Linux и macOS выполните в папке игры:
 
 ```bash
 python3 -m venv .venv
@@ -40,14 +52,20 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Если 3D тормозит, запустите плоский офис: `python main.py --2d`
+Плоский офис: `python main.py --2d`
+
+</details>
 
 <details>
 <summary><b>Как обновить и не потерять игру?</b></summary>
 
 <br>
 
-Скачайте новую версию и перенесите в неё из старой папки `save.json`, `settings.json` и папку `saves`.
+**BotOffice.exe:** скачайте новую версию и замените папку с игрой. Сохранения лежат отдельно, в `%LOCALAPPDATA%\BotOffice`.
+
+**Исходники:** перенесите в новую версию из старой папки `save.json`, `settings.json` и папку `saves`.
+
+Чтобы перейти с исходников на `BotOffice.exe`, скопируйте эти же файлы в `%LOCALAPPDATA%\BotOffice`.
 
 </details>
 
@@ -56,7 +74,9 @@ python main.py
 
 <br>
 
-Игра сама напишет причину и что сделать. Чаще всего помогает одно из этого:
+Игра сама напишет причину и что сделать. Если это `BotOffice.exe`, распакуйте архив целиком и попробуйте `BotOffice-2D.bat`.
+
+Если запускаете из исходников, чаще всего помогает одно из этого:
 
 - Проверьте версию: `python --version`, нужна 3.10 или новее.
 - Поставьте библиотеки: `python -m pip install -r requirements.txt`
@@ -64,7 +84,7 @@ python main.py
 - Удалите папку `.venv` и запустите ещё раз.
 - Ubuntu и Debian: `sudo apt install libgl1 libegl1 libxcb-cursor0`
 
-Не помогло? Подробности лежат в файле `error.log` рядом с игрой.
+Не помогло? Подробности лежат в файле `error.log`: рядом с игрой, а у `BotOffice.exe` в `%LOCALAPPDATA%\BotOffice`.
 
 </details>
 

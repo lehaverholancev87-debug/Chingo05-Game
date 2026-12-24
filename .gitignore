@@ -12,3 +12,5 @@ save.backup.json
 save.broken*.json
 saves/
 .claude/
+build/
+dist/

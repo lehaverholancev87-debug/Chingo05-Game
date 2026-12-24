@@ -28,6 +28,8 @@ def start():
     try:
         from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     except ImportError as e:            # PySide6 не установлен или сломан: запускаем Tk-версию
+        if startup.FROZEN:              # в готовой сборке её нет
+            raise
         startup.fallback(e)
         from office_game.ui import run
         return run()
