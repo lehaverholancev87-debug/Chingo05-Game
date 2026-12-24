@@ -6,6 +6,9 @@
 
 **Вы пишете код, а роботы работают за вас.**
 
+### [Скачать для Windows](https://github.com/lehaverholancev87-debug/Chingo05-Game/releases/latest/download/BotOffice-Windows.zip)
+
+[![Последняя версия](https://img.shields.io/github/v/release/lehaverholancev87-debug/Chingo05-Game?label=версия)](https://github.com/lehaverholancev87-debug/Chingo05-Game/releases/latest)
 [![tests](https://github.com/lehaverholancev87-debug/Chingo05-Game/actions/workflows/tests.yml/badge.svg)](https://github.com/lehaverholancev87-debug/Chingo05-Game/actions/workflows/tests.yml)
 
 <br>
@@ -22,13 +25,15 @@
 
 Начинаете с одного бота и пары простых команд. Циклы, условия и функции открываются по ходу игры.
 
+Игра есть на русском и английском. Язык, звук и масштаб интерфейса меняются в настройках. Там же можно держать несколько сохранений и переключаться между ними.
+
 <br>
 
 ## Запуск
 
 ### Windows
 
-1. [Скачайте игру](https://github.com/lehaverholancev87-debug/Chingo05-Game/releases/latest/download/BotOffice-Windows.zip)
+1. [Скачайте игру](https://github.com/lehaverholancev87-debug/Chingo05-Game/releases/latest/download/BotOffice-Windows.zip), около 60 МБ
 2. Распакуйте архив целиком
 3. Откройте `BotOffice.exe`
 
