@@ -8,9 +8,10 @@ import traceback
 
 from . import i18n
 from .i18n import tr
+from .paths import DATA_DIR, FROZEN
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOG = os.path.join(ROOT, "error.log")
+LOG = os.path.join(DATA_DIR, "error.log")
 MIN_PYTHON = (3, 10)
 VC_REDIST = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 LINUX_LIBS = "sudo apt install libgl1 libegl1 libdbus-1-3 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0"
@@ -36,6 +37,11 @@ def explain(e):
     """(что случилось, [что сделать]) по ошибке запуска."""
     text, name = str(e), (getattr(e, "name", None) or "")
     top = name.split(".")[0]
+    if FROZEN and not isinstance(e, PermissionError):       # в сборке нет ни Python, ни pip
+        return (tr("Игра не запустилась"),
+                [tr("Распакуйте архив целиком и запускайте BotOffice.exe из распакованной папки"),
+                 tr("Попробуйте плоский офис: BotOffice-2D.bat"),
+                 tr("Обновите драйвер видеокарты")])
     if isinstance(e, ImportError):
         if top == "office_game":
             return (tr("Не хватает файлов игры"),

@@ -24,6 +24,7 @@ from ..debugger import Debugger
 from ..docs import start_code
 from ..engine import World
 from ..i18n import tr
+from ..paths import DATA_DIR, FROZEN
 from ..saves import Saves
 from ..scripting import ScriptRunner
 from ..sound import Sounds
@@ -42,8 +43,7 @@ from .shop import ICON as UPGRADE_ICONS, build_shop
 from .toast import Toast
 from .widgets import Button, Divider, IconLabel, MenuButton, StatusPill, TabButton, label, remember, retranslate
 
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SAVE_PATH = os.environ.get("BOTOFFICE_SAVE") or os.path.join(ROOT_DIR, "save.json")
+SAVE_PATH = os.environ.get("BOTOFFICE_SAVE") or os.path.join(DATA_DIR, "save.json")
 
 # окно: (подпись, клавиша, виртуальный код клавиши Windows, символы в EN/RU раскладке)
 PANELS = i18n.data({
@@ -787,7 +787,9 @@ class App(QWidget):
         """Сохранить игру и запустить игру заново (масштаб интерфейса меняется только так)."""
         from PySide6.QtCore import QProcess
         self.shutdown()
-        args = [os.path.abspath(sys.argv[0])] + sys.argv[1:] if sys.argv and sys.argv[0] else []
+        args = sys.argv[1:]
+        if not FROZEN and sys.argv and sys.argv[0]:         # в сборке sys.executable — уже сама игра
+            args = [os.path.abspath(sys.argv[0])] + args
         QProcess.startDetached(sys.executable, args)
         QApplication.instance().quit()
 

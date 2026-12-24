@@ -44,7 +44,7 @@ class ExplainTest(unittest.TestCase):
 
     def test_old_python_can_read_the_hint(self):
         """Подсказку о версии должен прочитать и сам старый Python."""
-        for f in ("main.py", "office_game/__init__.py", "office_game/startup.py", "office_game/i18n.py",
+        for f in ("main.py", "office_game/__init__.py", "office_game/startup.py", "office_game/paths.py", "office_game/i18n.py",
                   "office_game/english.py"):
             ast.parse((ROOT / f).read_text(encoding="utf-8"), feature_version=(3, 8))
 

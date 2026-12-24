@@ -5,7 +5,7 @@
 import json
 import os
 
-ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ..paths import DATA_DIR
 
 # ключ: (значение по умолчанию, допустимые значения или (min, max) для целых)
 SPEC = {
@@ -27,7 +27,7 @@ def default_path(save_path=None):
     env = os.environ.get("BOTOFFICE_SETTINGS")
     if env:
         return env
-    base = os.path.dirname(os.path.abspath(save_path)) if save_path else ROOT_DIR
+    base = os.path.dirname(os.path.abspath(save_path)) if save_path else DATA_DIR
     return os.path.join(base, "settings.json")
 
 

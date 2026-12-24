@@ -652,6 +652,10 @@ TEXTS = {
         "Start the game on a desktop, not through a remote console",
     "Игра не запустилась":
         "The game did not start",
+    "Распакуйте архив целиком и запускайте BotOffice.exe из распакованной папки":
+        "Unpack the whole archive and start BotOffice.exe from the unpacked folder",
+    "Попробуйте плоский офис: BotOffice-2D.bat":
+        "Try the flat office: BotOffice-2D.bat",
     "Попробуйте плоский офис: python main.py --2d":
         "Try the flat office: python main.py --2d",
     "Обновите драйвер видеокарты":
