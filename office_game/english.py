@@ -298,6 +298,16 @@ TEXTS = {
     "Подсказка": "Hint",
     "Добро пожаловать в Бот-Офис!": "Welcome to Bot Office!",
     "Не удалось сохранить: {e}": "Could not save: {e}",
+    "Автосохранение не работает: {e}": "Autosave is not working: {e}",
+    "Игра не сохранена": "The game is not saved",
+    "Если выйти сейчас, всё после последнего сохранения пропадёт.":
+        "If you exit now, everything since the last save will be lost.",
+    "Выйти без сохранения": "Exit without saving",
+    "Файл сохранения сейчас не открывается: {e}": "The save file can't be opened right now: {e}",
+    "Возможно, его держит другая программа. Ваша игра цела: закройте эту программу и повторите.":
+        "Another program may be using it. Your game is safe: close that program and try again.",
+    "Сохранение занято": "The save file is busy",
+    "Повторить": "Try again",
     "сохранено {when}": "saved {when}",
     "Начать": "Start",
     "Или вернитесь к прежней игре. Текущая останется в списке.":

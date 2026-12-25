@@ -1,8 +1,11 @@
 """Испорченные и чужие сохранения: игра запускается, а прежний файл не пропадает."""
+import builtins
 import json
 import os
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from office_game import config as C
 from office_game import savefile
@@ -121,6 +124,132 @@ class SaveFileTest(unittest.TestCase):
             with open(os.path.join(self.tmp.name, n), encoding="utf-8") as f:
                 kept.append(f.read())
         self.assertIn(BAD["not_json"], kept)
+
+
+def refuse(path, times=10 ** 9):
+    """Подмена open: файл path не открывается первые times раз."""
+    real, left = builtins.open, [times]
+
+    def fake(file, *a, **k):
+        if os.path.abspath(str(file)) == os.path.abspath(path) and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *a, **k)
+    return mock.patch.object(builtins, "open", fake)
+
+
+class BusyFileTest(unittest.TestCase):
+    """Файл исправен, но не открывается или не пишется: прогресс не должен пропасть."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "save.json")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write('{"money": 777}')
+        p = mock.patch.object(savefile, "PAUSE_S", 0.001)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def money(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)["money"]
+
+    def test_busy_file_is_not_a_broken_one(self):
+        with refuse(self.path), self.assertRaises(savefile.Unreadable) as e:
+            savefile.read(self.path)
+        self.assertIn("save.json", str(e.exception))
+        self.assertEqual(os.listdir(self.tmp.name), ["save.json"])
+
+    def test_short_lock_is_waited_out(self):
+        with refuse(self.path, savefile.TRIES - 1):
+            self.assertEqual(savefile.read(self.path), ({"money": 777}, None))
+
+    @unittest.skipUnless(sys.platform == "win32", "так файлы блокирует только Windows")
+    def test_real_windows_lock(self):
+        import ctypes
+        k = ctypes.WinDLL("kernel32")
+        k.CreateFileW.restype = ctypes.c_void_p
+        k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                  ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k.CreateFileW(self.path, 0x80000000, 0, None, 3, 0, None)      # никому больше не давать
+        try:
+            self.assertRaises(savefile.Unreadable, savefile.read, self.path)
+        finally:
+            k.CloseHandle(h)
+        self.assertEqual(savefile.read(self.path), ({"money": 777}, None))
+
+    def app(self, menu=False):
+        from office_game.qt import app as A
+        A.setup_qapp([])
+        a = A.App(save_path=self.path, menu=menu)
+
+        def done():
+            a.ask = lambda *x, **k: True
+            a.close()
+            a.deleteLater()
+        self.addCleanup(done)
+        return a
+
+    @unittest.skipIf(QApplication is None, "PySide6 не установлен")
+    def test_window_asks_instead_of_starting_a_new_game(self):
+        from office_game.qt import app as A
+        A.setup_qapp([])
+        for answer in (A.QDialog.Rejected, A.QDialog.Accepted):
+            with self.subTest(answer), mock.patch.object(A, "SAVE_PATH", self.path), \
+                    refuse(self.path, savefile.TRIES), \
+                    mock.patch.object(A.ConfirmDialog, "exec", return_value=answer) as asked:
+                win = A.open_app()
+                self.assertEqual(asked.call_count, 1)
+                if answer == A.QDialog.Rejected:
+                    self.assertIsNone(win)
+                else:                               # со второго раза файл открылся
+                    self.assertEqual(win.world.money, 777)
+                    win.close()
+                    win.deleteLater()
+            self.assertEqual(self.money(), 777)
+
+    @unittest.skipIf(QApplication is None, "PySide6 не установлен")
+    def test_failed_autosave_is_reported_once(self):
+        a = self.app()
+        a.log = mock.Mock()
+        real = os.replace
+        with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
+            a.autosave()
+            a.autosave()
+            self.assertEqual([c.args[1] for c in a.log.call_args_list], ["error"])
+        self.assertIs(os.replace, real)
+        a.autosave()                                # место появилось, потом снова кончилось
+        with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
+            a.autosave()
+        self.assertEqual(a.log.call_count, 2)
+
+    @unittest.skipIf(QApplication is None, "PySide6 не установлен")
+    def test_exit_asks_when_the_game_is_not_saved(self):
+        a = self.app()
+        a.show()
+        QApplication.processEvents()
+        a.ask = mock.Mock(return_value=False)
+        with mock.patch.object(os, "replace", side_effect=OSError(28, "No space left on device")):
+            self.assertFalse(a.close())
+            self.assertFalse(a._closing)            # игра продолжается
+            self.assertTrue(a.timer.isActive())
+            a.ask.return_value = True
+            self.assertTrue(a.close())
+        self.assertEqual(a.ask.call_count, 2)
+        self.assertEqual(self.money(), 777)
+
+    @unittest.skipIf(QApplication is None, "PySide6 не установлен")
+    def test_other_save_opens_even_if_the_file_gets_busy(self):
+        os.makedirs(os.path.join(self.tmp.name, "saves"))
+        with open(os.path.join(self.tmp.name, "saves", "other.json"), "w", encoding="utf-8") as f:
+            f.write('{"money": 55}')
+        a = self.app(menu=True)
+        with mock.patch.object(a, "_load_save", side_effect=savefile.Unreadable(13, "busy")):
+            a.open_save("other")
+        self.assertEqual(a.world.money, 55)
+        self.assertEqual([d["money"] for _, _, d in a.saves.list()], [777])
 
 
 if __name__ == "__main__":

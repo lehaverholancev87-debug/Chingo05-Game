@@ -587,6 +587,7 @@ class App:
         self.root = root
         self.logq = queue.Queue()
         self.consoles = []
+        self._save_failed = False           # о неудачном автосохранении уже сказали
         save = self._load_save() or {}
         self.world = World(save or None, log=self.log)
         self.runner = ScriptRunner(self.world, self.log)
@@ -693,8 +694,15 @@ class App:
 
     # ------------------------------------------------------------ сохранение
     def _load_save(self):
-        data, self._save_problem = savefile.read(SAVE_PATH)
-        return data
+        while True:
+            try:
+                data, self._save_problem = savefile.read(SAVE_PATH)
+                return data
+            except savefile.Unreadable as e:        # новая игра затёрла бы сохранение
+                text = tr("Файл сохранения сейчас не открывается: {e}", e=e) + "\n\n" + \
+                    tr("Возможно, его держит другая программа. Ваша игра цела: закройте эту программу и повторите.")
+                if not messagebox.askretrycancel(tr("Сохранение занято"), text, parent=self.root):
+                    raise SystemExit(1)
 
     @staticmethod
     def _saved_scripts(save):
@@ -723,6 +731,7 @@ class App:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, SAVE_PATH)
+        self._save_failed = False
 
     def _load_camera(self, cam):
         if not isinstance(cam, dict):
@@ -749,11 +758,21 @@ class App:
     def autosave(self):
         try:
             self.save()
-        except OSError:
-            pass
+        except OSError as e:
+            if not self._save_failed:       # один раз, а не при каждом автосохранении
+                self._save_failed = True
+                self.log(tr("Автосохранение не работает: {e}", e=e), "error")
         self._schedule("autosave", 20_000, self.autosave)
 
     def on_close(self):
+        try:
+            self.save()
+        except OSError as e:
+            text = tr("Не удалось сохранить: {e}", e=e) + "\n\n" + \
+                tr("Если выйти сейчас, всё после последнего сохранения пропадёт.") + "\n" + \
+                tr("Выйти без сохранения") + "?"
+            if not messagebox.askyesno(tr("Игра не сохранена"), text, parent=self.root):
+                return
         for aid in self._after.values():
             try:
                 self.root.after_cancel(aid)
