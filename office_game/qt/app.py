@@ -341,7 +341,7 @@ class ConfirmDialog(QDialog):
 
     PAD = 30
 
-    def __init__(self, parent, title, text, ok_text, danger):
+    def __init__(self, parent, title, text, ok_text, danger, cancel_text=None):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setModal(True)
@@ -356,7 +356,7 @@ class ConfirmDialog(QDialog):
         lay.addSpacing(T.SP3)
         row = QHBoxLayout()
         row.addStretch(1)
-        cancel = Button(tr("Отмена"), None, "secondary", height=32)
+        cancel = Button(cancel_text or tr("Отмена"), None, "secondary", height=32)
         ok = Button(ok_text, None, "danger" if danger else "primary", height=32)
         cancel.clicked.connect(self.reject)
         ok.clicked.connect(self.accept)
@@ -473,6 +473,7 @@ class App(QWidget):
         self.acc = 0.0
         self.frame_no = 0
         self._closing = False
+        self._save_failed = False        # о неудачном автосохранении уже сказали
         self._ready = False
         self._period = 0.0               # секунд на кадр по настройке «Частота кадров»; 0 — без предела
         self._due = 0.0                  # когда по расписанию следующий кадр
@@ -719,8 +720,13 @@ class App(QWidget):
     def open_save(self, sid):
         """Открыть игру из списка. Текущая занимает в списке её место. OSError, если не вышло."""
         self._save_played()
+        data = self.saves.peek(sid)
         self.saves.open(sid)
-        self._start_game(self._load_save() or {})
+        try:
+            data = self._load_save()
+        except savefile.Unreadable:     # файл уже на месте: берём то, что прочитали до перестановки
+            self._save_problem = None
+        self._start_game(data or {})
         self.log(tr("Сохранение открыто"), "rank")
         if self._save_problem:
             self.log(self._save_problem, "error")
@@ -786,6 +792,8 @@ class App(QWidget):
     def restart_app(self):
         """Сохранить игру и запустить игру заново (масштаб интерфейса меняется только так)."""
         from PySide6.QtCore import QProcess
+        if not self._can_leave():
+            return
         self.shutdown()
         args = sys.argv[1:]
         if not FROZEN and sys.argv and sys.argv[0]:         # в сборке sys.executable — уже сама игра
@@ -887,6 +895,7 @@ class App(QWidget):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.save_path)
+        self._save_failed = False
 
     def save_cmd(self):
         try:
@@ -898,10 +907,28 @@ class App(QWidget):
     def autosave(self):
         try:
             self.save()
-        except OSError:
-            pass
+        except OSError as e:
+            if not self._save_failed:       # один раз, а не при каждом автосохранении
+                self._save_failed = True
+                self.log(tr("Автосохранение не работает: {e}", e=e), "error")
+
+    def _can_leave(self):
+        """Сохранить игру перед выходом. Не вышло — спросить игрока, уходить ли без сохранения."""
+        if self._closing or not self._played:
+            return True
+        try:
+            self.save()
+            return True
+        except OSError as e:
+            return self.ask(tr("Игра не сохранена"),
+                            tr("Не удалось сохранить: {e}", e=e) + "\n\n" +
+                            tr("Если выйти сейчас, всё после последнего сохранения пропадёт."),
+                            tr("Выйти без сохранения"), danger=True)
 
     def closeEvent(self, e):
+        if not self._can_leave():
+            e.ignore()
+            return
         self.shutdown()
         super().closeEvent(e)
 
@@ -922,7 +949,7 @@ class App(QWidget):
         try:
             self.save()
         except OSError:
-            pass
+            pass                         # игрок об этом уже знает: см. _can_leave
 
     def ask(self, title, text, ok_text=None, danger=False):
         return ConfirmDialog(self, title, text, ok_text or tr("Да"), danger).exec() == QDialog.Accepted
@@ -1674,6 +1701,19 @@ def setup_qapp(argv=None):
     return qapp
 
 
+def open_app():
+    """Главное окно. Сохранение занято — предлагаем повторить: новая игра затёрла бы его. None — выход."""
+    while True:
+        try:
+            return App(menu=True)
+        except savefile.Unreadable as e:
+            text = tr("Файл сохранения сейчас не открывается: {e}", e=e) + "\n\n" + \
+                tr("Возможно, его держит другая программа. Ваша игра цела: закройте эту программу и повторите.")
+            if ConfirmDialog(None, tr("Сохранение занято"), text, tr("Повторить"), False,
+                             tr("Выход")).exec() != QDialog.Accepted:
+                return None
+
+
 def run(argv=None):
     i18n.default = i18n.pick(i18n.system_locale())      # язык, пока игрок не выбрал его сам
     settings = Settings(default_settings_path(SAVE_PATH))
@@ -1681,7 +1721,9 @@ def run(argv=None):
     if scale != 100 and QApplication.instance() is None:
         os.environ["QT_SCALE_FACTOR"] = f"{scale / 100:g}"     # масштаб интерфейса — до создания Qt
     qapp = setup_qapp(argv)
-    win = App(menu=True)
+    win = open_app()
+    if win is None:
+        return 1
     win.sounds.open()
     show_popups_in_fullscreen(win)
     if win.settings["fullscreen"]:
