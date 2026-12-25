@@ -34,10 +34,11 @@ class Desk:
 
 
 class Command:
-    __slots__ = ("name", "args", "total", "left", "event", "result", "data")
+    __slots__ = ("name", "args", "total", "left", "event", "result", "data", "where")
 
-    def __init__(self, name, args):
+    def __init__(self, name, args, where=None):
         self.name = name
+        self.where = where      # (окно, строка) в программе игрока или None
         self.args = args
         self.total = 1
         self.left = 1
@@ -215,14 +216,14 @@ class World:
                 self.earn_history.popleft()
 
     # ------------------------------------------------------------- команды
-    def submit(self, bot, name, args, alive=None):
+    def submit(self, bot, name, args, alive=None, where=None):
         """Вызывается из потока бота. Возвращает Command, который надо дождаться."""
         with self.lock:
             if alive is not None and not alive():
                 raise StopScript()
             if bot.cmd is not None:          # «осиротевшая» команда от прошлого запуска
                 self._cancel(bot)
-            c = Command(name, args)
+            c = Command(name, args, where)
             ticks = self._begin(bot, c)
             if bot.energy <= 0 and name in ("move", "work"):
                 ticks *= C.TIRED_FACTOR
@@ -231,15 +232,33 @@ class World:
             bot.cmd = c
             return c
 
-    def _fail(self, bot, c, reason, quiet=False):
+    def _fail(self, bot, c, reason, quiet=False, detail=""):
+        """reason бот говорит вслух, detail добавляется только в «Выводе»."""
         c.result = False
         if reason:
             self.say(bot, reason, 1.5)
             last = bot.last_fail.get(reason, -10_000)
             if not quiet and self.tick - last > 10 * C.TICKS_PER_SEC:
                 bot.last_fail[reason] = self.tick
-                self.log(tr("Бот {id}: {reason}", id=bot.id, reason=reason), "warn")
+                text = f"{reason}. {detail}" if detail else reason
+                script, line = c.where or (None, None)
+                if line is None:
+                    self.log(tr("Бот {id}: {reason}", id=bot.id, reason=text), "warn")
+                else:
+                    where = tr("строка {line}", line=line)
+                    if script is not None:
+                        where = tr("«{name}», {where}", name=script, where=where)
+                    self.log(tr("Бот {id} ({where}): {reason}", id=bot.id, where=where, reason=text), "warn")
         return C.FAIL_TICKS
+
+    def _where_desk(self, bot):
+        """Где бот и где ближайший стол для его задачи: по двум клеткам игрок сам найдёт ошибку."""
+        here = tr("Я на {pos}", pos=(bot.x, bot.y))
+        desks = [d for d in self.desks if d.kind == bot.task.kind]
+        if not desks:
+            return here
+        d = min(desks, key=lambda d: abs(d.x - bot.x) + abs(d.y - bot.y))
+        return here + ", " + tr("стол «{kind}» на {pos}", kind=C.TASK_TYPES[d.kind]["name"], pos=(d.x, d.y))
 
     def _begin(self, bot, c):
         name = c.name
@@ -255,7 +274,7 @@ class World:
 
         if name == "take":
             if pos != C.INBOX_POS:
-                return self._fail(bot, c, tr("Я не у «Входящих» {pos}", pos=C.INBOX_POS))
+                return self._fail(bot, c, tr("Я не у «Входящих» {pos}", pos=C.INBOX_POS), detail=tr("Я на {pos}", pos=pos))
             if bot.task is not None:
                 return self._fail(bot, c, tr("У меня уже есть задача"))
             kind = c.args[0]
@@ -272,10 +291,10 @@ class World:
                 return self._fail(bot, c, tr("Задача уже готова — несите на выход"))
             desk = self.desk_at(*pos)
             if desk is None:
-                return self._fail(bot, c, tr("Здесь нет стола"))
+                return self._fail(bot, c, tr("Здесь нет стола"), detail=self._where_desk(bot))
             if desk.kind != bot.task.kind:
                 need = C.TASK_TYPES[bot.task.kind]["name"]
-                return self._fail(bot, c, tr("Нужен стол «{need}»", need=need))
+                return self._fail(bot, c, tr("Нужен стол «{need}»", need=need), detail=self._where_desk(bot))
             if desk.user is not None and desk.user is not bot:
                 return self._fail(bot, c, tr("Стол занят"), quiet=True)
             desk.user = bot
@@ -284,7 +303,7 @@ class World:
 
         if name == "deliver":
             if pos != C.OUTBOX_POS:
-                return self._fail(bot, c, tr("Я не у «Отправки» {pos}", pos=C.OUTBOX_POS))
+                return self._fail(bot, c, tr("Я не у «Отправки» {pos}", pos=C.OUTBOX_POS), detail=tr("Я на {pos}", pos=pos))
             if bot.task is None:
                 return self._fail(bot, c, tr("Нечего сдавать"))
             if not bot.task.done:
@@ -293,7 +312,7 @@ class World:
 
         if name == "drink":
             if pos != C.COFFEE_POS:
-                return self._fail(bot, c, tr("Кофемашина в {pos}", pos=C.COFFEE_POS))
+                return self._fail(bot, c, tr("Кофемашина в {pos}", pos=C.COFFEE_POS), detail=tr("Я на {pos}", pos=pos))
             return C.DRINK_TICKS
 
         if name == "wait":

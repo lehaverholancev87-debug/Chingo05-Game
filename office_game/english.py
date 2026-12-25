@@ -152,6 +152,9 @@ TEXTS = {
 
     # --- engine.py
     "Бот {id}: {reason}": "Bot {id}: {reason}",
+    "Бот {id} ({where}): {reason}": "Bot {id} ({where}): {reason}",
+    "Я на {pos}": "I'm at {pos}",
+    "стол «{kind}» на {pos}": "the {kind} desk is at {pos}",
     "Там стена!": "There's a wall!",
     "Я не у «Входящих» {pos}": "I'm not at the Inbox {pos}",
     "У меня уже есть задача": "I already have a task",
@@ -208,7 +211,44 @@ TEXTS = {
     "Я всё!": "All done!",
     "строка {line}": "line {line}",
     "«{name}», {where}": '"{name}", {where}',
-    "Бот {id}: ошибка ({where}) {kind}: {error}": "Bot {id}: error ({where}) {kind}: {error}",
+    "Бот {id}: ошибка ({where}) {error}": "Bot {id}: error ({where}) {error}",
+    "{command} без скобок ничего не делает. Нужны скобки: {command}()":
+        "{command} does nothing without parentheses. Add them: {command}()",
+
+    # --- explain.py
+    "отступы сделаны то пробелами, то табуляцией. Оставьте что-то одно":
+        "the indents mix spaces and tabs. Use only one of them",
+    "после строки с двоеточием нужен отступ: сдвиньте следующую строку на 4 пробела вправо":
+        "a line ending with a colon needs an indent after it: move the next line 4 spaces to the right",
+    "лишний отступ в начале строки": "there is an extra indent at the start of the line",
+    "отступ не совпадает со строками выше": "the indent doesn't match the lines above",
+    "скобка {bracket} открыта, но не закрыта": "the bracket {bracket} is opened but never closed",
+    "лишняя скобка {bracket}": "there is an extra bracket {bracket}",
+    "скобка {opened} закрыта другой скобкой: {closed}": "the bracket {opened} is closed with a different one: {closed}",
+    "текст в кавычках не закончен: не хватает кавычки": "the text in quotes never ends: a quote is missing",
+    "текст в тройных кавычках не закончен": "the text in triple quotes never ends",
+    "не хватает двоеточия в конце строки": "a colon is missing at the end of the line",
+    "кавычка {char} не подходит, нужна обычная: \"": "the quote {char} won't work, use a plain one: \"",
+    "символ {char} здесь не подходит": "the character {char} doesn't work here",
+    "для сравнения нужны два знака равно: ==": "to compare, use two equals signs: ==",
+    "возможно, пропущена запятая": "maybe a comma is missing",
+    "break и continue работают только внутри цикла": "break and continue only work inside a loop",
+    "return работает только внутри функции": "return only works inside a function",
+    'направление пишется в кавычках: "{name}"': 'a direction goes in quotes: "{name}"',
+    "имени {name} нет. Возможно, вы имели в виду {near}?": "there is no name {name}. Did you mean {near}?",
+    "имени {name} нет. Если это текст, возьмите его в кавычки":
+        "there is no name {name}. If it is text, put it in quotes",
+    "{name} нет. Возможно, вы имели в виду {near}?": "there is no {name}. Did you mean {near}?",
+    "{name} нет. Все команды есть в справке, клавиша H": "there is no {name}. All commands are in Help, key H",
+    "в скобках у {name}() не хватает значения": "a value is missing in the parentheses of {name}()",
+    "в скобках слишком много значений": "there are too many values in the parentheses",
+    "скобки () стоят после значения, а не после команды. Уберите их":
+        "the parentheses () follow a value, not a command. Remove them",
+    "текст и число нельзя сложить. Превратите число в текст: str(число)":
+        "text and a number can't be added. Turn the number into text: str(number)",
+    "на ноль делить нельзя": "you can't divide by zero",
+    "в списке нет элемента с таким номером. Возможно, список пуст":
+        "the list has no item with this number. Maybe the list is empty",
 
     # --- news.py
     "{title}: уровень {level} из {max}": "{title}: level {level} of {max}",

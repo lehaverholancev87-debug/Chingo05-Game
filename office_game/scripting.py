@@ -1,5 +1,6 @@
 """Запуск программы игрока: у каждого бота свой поток с объектами bot и office."""
 
+import ast
 import builtins
 import sys
 import threading
@@ -8,7 +9,7 @@ import traceback
 import types
 
 from . import config as C
-from . import lessons
+from . import explain, lessons
 from .engine import StopScript
 from .i18n import tr
 
@@ -32,6 +33,11 @@ DIRECTIONS = {
     "up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0),
     "вверх": (0, -1), "вниз": (0, 1), "влево": (-1, 0), "вправо": (1, 0),
 }
+
+
+def _with_original(why, original):
+    """Объяснение простыми словами и рядом текст Python; без объяснения — только текст Python."""
+    return f"{why}  [Python: {original}]" if why else original
 
 
 class RunContext:
@@ -64,7 +70,7 @@ class BotAPI:
     def _act(self, name, *args):
         ctx = self._ctx
         ctx.check()
-        cmd = ctx.world.submit(self._bot, name, args, alive=ctx.alive)
+        cmd = ctx.world.submit(self._bot, name, args, alive=ctx.alive, where=ctx.runner.current_line(self._bot.id))
         ctx.runner._end_turn(ctx)
         while not cmd.event.wait(0.1):
             ctx.check()
@@ -429,7 +435,8 @@ class ScriptRunner:
             except SyntaxError as e:
                 text = "Синтаксическая ошибка в «{name}», строка {line}: {msg}" if n else \
                     "Синтаксическая ошибка в строке {line}: {msg}"
-                self._log_error(tr(text, name=n, line=e.lineno, msg=e.msg), e.lineno, n)
+                msg = _with_original(explain.syntax(e), e.msg)
+                self._log_error(tr(text, name=n, line=e.lineno, msg=msg), e.lineno, n)
                 return False
             locked = lessons.problem(self.world, src)
             if locked:
@@ -450,6 +457,11 @@ class ScriptRunner:
         for b in list(self.world.bots):
             self._spawn(b)
         self.log(tr("▶ Программа запущена"), "info")
+        for n, src in sources.items():
+            for line, command in explain.missing_calls(ast.parse(src), {"bot": BotAPI, "office": OfficeAPI}):
+                text = "«{name}», строка {line}: {text}" if n else "Строка {line}: {text}"
+                self.log(tr(text, name=n, line=line, text=tr(
+                    "{command} без скобок ничего не делает. Нужны скобки: {command}()", command=command)), "warn")
         return True
 
     def stop(self, quiet=False):
@@ -547,8 +559,11 @@ class ScriptRunner:
                 where = tr("строка {line}", line=line) if line else "?"
                 if script is not None and script != self.name:
                     where = tr("«{name}», {where}", name=script, where=where)
-                self._log_error(tr("Бот {id}: ошибка ({where}) {kind}: {error}", id=bot.id, where=where,
-                                   kind=type(e).__name__, error=e), line, script)
+                original = f"{type(e).__name__}: {e.msg if isinstance(e, SyntaxError) else e}"
+                why = explain.syntax(e) if isinstance(e, SyntaxError) else explain.runtime(
+                    e, {"bot": ns["bot"], "office": ns["office"]}, DIRECTIONS, [k for k in ns if k.isidentifier()])
+                self._log_error(tr("Бот {id}: ошибка ({where}) {error}", id=bot.id, where=where,
+                                   error=_with_original(why, original)), line, script)
                 self.world.set_error(bot)
         finally:
             sys.settrace(None)
