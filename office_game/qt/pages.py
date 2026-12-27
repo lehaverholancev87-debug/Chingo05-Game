@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QPlainTextEdit, QTextBr
 from .. import config as C
 from .. import docs as D
 from .. import quests as Q
+from .. import trials as R
 from ..debugger import where_text
 from ..i18n import tr
 from . import style as S
@@ -247,6 +248,95 @@ class QuestsPage(ScrollPage):
                     row.setVisible(False)
             self.lbl_none.setVisible(not recent)
         return len(done_ids)
+
+
+# ------------------------------------------------------------------ испытания
+MEDAL_COLORS = ("#d08a55", "#c3ccd6", T.GOLD)       # бронза, серебро, золото
+
+
+class TrialCard(Card):
+    def __init__(self, trial, on_start):
+        super().__init__(accent=T.ACCENT)
+        self.trial = trial
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(T.SP4, T.SP3, T.SP4, T.SP3)
+        lay.setSpacing(3)
+        top = QHBoxLayout()
+        self.title = label(trial["title"], size=10.5, weight=QFont.DemiBold)
+        self.best = label("", tone="muted", size=9.5)
+        top.addWidget(self.title)
+        top.addStretch(1)
+        top.addWidget(self.best)
+        lay.addLayout(top)
+        self.goal = label("", size=10, wrap=True)
+        self.hint = label("", tone="muted", size=9, wrap=True)
+        lay.addWidget(self.goal)
+        lay.addWidget(self.hint)
+        lay.addSpacing(T.SP2)
+        row = QHBoxLayout()
+        row.setSpacing(T.SP1)
+        self.medals = []
+        for _ in R.MEDALS:
+            mark, need = IconLabel("circle", T.FAINT, 16), label("", tone="muted", size=9)
+            row.addWidget(mark)
+            row.addWidget(need)
+            row.addSpacing(T.SP2)
+            self.medals.append((mark, need))
+        row.addStretch(1)
+        self.btn = Button(tr("Начать"), "play", "primary", height=30)
+        self.btn.clicked.connect(lambda: on_start(trial["id"]))
+        row.addWidget(self.btn)
+        lay.addLayout(row)
+
+    def refresh(self, best, active):
+        t, got = self.trial, R.medal(self.trial, best)
+        self.title.setText(t["title"])
+        self.goal.setText(t["goal"])
+        self.hint.setText(t["hint"])
+        self.best.setText(tr("Рекорд: {score}", score=R.show(t, best)) if best else tr("Ещё не пройдено"))
+        for i, (mark, need) in enumerate(self.medals):
+            mark.set("trophy" if i < got else "circle", MEDAL_COLORS[i])
+            n = t["medals"][i]
+            need.setText(S.money_str(n) if t["score"] == "earned" else str(n))
+            need.setToolTip(R.MEDALS[i])
+            mark.setToolTip(R.MEDALS[i])
+        self.btn.setText(tr("Выйти") if active else tr("Начать"))
+        self.btn.set_icon_name("exit" if active else "play")
+        self.btn.set_kind("secondary" if active else "primary")
+
+
+class TrialsPage(ScrollPage):
+    def __init__(self, on_start):
+        """on_start(id): начать испытание, а если оно уже идёт, выйти из него."""
+        super().__init__()
+        lay = self.layout_
+        self.lbl_count = section_head(lay, tr("Испытания"), tr(
+            "Три минуты в готовом офисе, решает только ваша программа. Открыты все команды, даже ещё не купленные. "
+            "Ваша игра на это время замирает."), right="muted")
+        self.cards = []
+        for t in R.TRIALS:
+            card = TrialCard(t, on_start)
+            lay.addWidget(card)
+            lay.addSpacing(T.SP2)
+            self.cards.append(card)
+        lay.addWidget(label(tr("Часы идут с нажатия «Запустить». Каждый запуск начинает попытку заново, "
+                               "остановка её отменяет."), tone="muted", size=9.5, wrap=True))
+        lay.addStretch(1)
+        self._shown = None
+
+    def retranslate(self):
+        self._shown = None
+
+    def refresh(self, home, active=None):
+        """home: мир игрока, там рекорды. active: id идущего испытания."""
+        look = (dict(home.trials), active)
+        if look == self._shown:
+            return
+        self._shown = look
+        for card in self.cards:
+            card.refresh(home.trials.get(card.trial["id"], 0), card.trial["id"] == active)
+        got = sum(R.medal(t, home.trials.get(t["id"], 0)) == len(R.MEDALS) for t in R.TRIALS)
+        self.lbl_count.setText(tr("золото: {n} из {total}", n=got, total=len(R.TRIALS)))
 
 
 # ------------------------------------------------------------------ карьера

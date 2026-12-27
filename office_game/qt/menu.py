@@ -295,7 +295,7 @@ class SavesPage(ScrollPage):
     def refresh(self, error=None):
         app = self.app
         if app.has_game():
-            w = app.world
+            w = app.home
             with w.lock:
                 title, note = self._describe(w.money, w.rank_index, len(w.bots), None)
             note = tr("Открыта сейчас") + "  ·  " + note

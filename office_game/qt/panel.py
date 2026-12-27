@@ -20,7 +20,7 @@ OPEN_MS, CLOSE_MS = 220, 150
 SCALE_FROM = 0.8     # размер окна в начале открытия
 
 # иконка в шапке; у окон кода (code, code:имя) — "code"
-PANEL_ICONS = {"output": "terminal", "shop": "bag", "quests": "target", "career": "trophy",
+PANEL_ICONS = {"output": "terminal", "shop": "bag", "quests": "target", "career": "trophy", "trials": "bolt",
                "help": "help", "hint": "bulb"}
 
 

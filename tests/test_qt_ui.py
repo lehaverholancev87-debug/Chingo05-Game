@@ -487,7 +487,7 @@ class QtUiTest(unittest.TestCase):
         QTest.keyClick(a, Qt.Key_Tab)
         QApplication.processEvents()
         self.assertTrue(menu.isVisible())
-        self.assertEqual([t.name for t in menu.tiles], ["output", "shop", "quests", "career", "help"])
+        self.assertEqual([t.name for t in menu.tiles], ["output", "shop", "quests", "career", "trials", "help"])
         rects = [i.rect for i in menu.all]
         self.assertTrue(all(menu.card.contains(r) for r in rects))
         self.assertFalse(any(p.intersects(q) for i, p in enumerate(rects) for q in rects[:i]))

@@ -62,7 +62,8 @@ class Bot:
 
 
 class World:
-    def __init__(self, save=None, log=None):
+    def __init__(self, save=None, log=None, rng=random):
+        self.rng = rng              # откуда берётся порядок задач
         self.lock = threading.RLock()
         self.log = log or (lambda *a, **k: None)
         self.tick = 0
@@ -81,6 +82,7 @@ class World:
         self.spawn_acc = 0.0
         self.banner = None          # (текст, до какого тика)
         self.rank_index = 0
+        self.trials = {}            # id испытания -> лучший результат (см. trials.py)
 
         if save:
             self.money = save.get("money", self.money)
@@ -90,6 +92,7 @@ class World:
             for k, v in save.get("levels", {}).items():
                 if k in self.levels:
                     self.levels[k] = int(v)
+            self.trials = dict(save.get("trials", {}))
             order = [k for k in save.get("desk_order", []) if k in C.TASK_TYPES]
             if order:
                 self.desk_order = order[: len(C.DESK_SLOTS)]
@@ -119,6 +122,7 @@ class World:
                 "levels": dict(self.levels),
                 "desk_order": list(self.desk_order),
                 "quests": self.quests.to_save(),
+                "trials": dict(self.trials),
             }
 
     # ----------------------------------------------------------- множители
@@ -180,14 +184,13 @@ class World:
         return [k for k in C.TASK_ORDER if any(d.kind == k for d in self.desks)]
 
     def _spawn_task(self):
-        if len(self.inbox) >= C.INBOX_CAPACITY:
-            return
         kinds = self.unlocked_kinds()
         if not kinds:
             return
         weights = [sum(1 for d in self.desks if d.kind == k) for k in kinds]
-        kind = random.choices(kinds, weights)[0]
-        self.inbox.append(Task(kind, self.tick))
+        kind = self.rng.choices(kinds, weights)[0]
+        if len(self.inbox) < C.INBOX_CAPACITY:      # после выбора: порядок задач не зависит от того, было ли место
+            self.inbox.append(Task(kind, self.tick))
 
     # ------------------------------------------------------------------ тик
     def step(self):

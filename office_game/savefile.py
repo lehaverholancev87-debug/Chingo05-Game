@@ -49,6 +49,12 @@ def _scripts(v):
     return [s for s in v if isinstance(s, list) and len(s) == 2 and all(isinstance(x, str) for x in s)]
 
 
+def _trials(v):
+    if not isinstance(v, dict):
+        return None
+    return {k: n for k, n in v.items() if _number(n)}
+
+
 def _camera(v):
     if isinstance(v, dict) and all(isinstance(x, (str, bool)) or _number(x, -1e9, 1e9) for x in v.values()):
         return v
@@ -70,7 +76,7 @@ def _money(v):
 # поле -> функция: исправленное значение или None, если его не спасти
 FIELDS = {
     "money": _money, "total_earned": _money, "delivered": _money, "fast_delivered": _money,
-    "levels": _levels, "desk_order": _strings, "quests": _quests,
+    "levels": _levels, "desk_order": _strings, "quests": _quests, "trials": _trials,
     "code": lambda v: v if isinstance(v, str) else None, "scripts": _scripts,
     "script_bots": lambda v: v if isinstance(v, dict) else None,
     "help_seen": _strings, "camera": _camera, "layout": _layout,

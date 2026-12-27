@@ -20,6 +20,7 @@ from .. import i18n
 from .. import news
 from .. import savefile
 from .. import techtree
+from .. import trials
 from ..debugger import Debugger
 from ..docs import start_code
 from ..engine import World
@@ -35,7 +36,7 @@ from .codebar import CodeBar
 from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
 from .officeview import OfficeView
-from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, QuestsPage
+from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, MEDAL_COLORS, QuestsPage, TrialsPage
 from .launcher import Item, Launcher
 from .panel import GAP, PANEL_ICONS, Panel
 from .settings import Settings, default_path as default_settings_path
@@ -52,6 +53,7 @@ PANELS = i18n.data({
     "shop":   ("Магазин", "M", 77, "mь"),
     "quests": ("Задания", "Q", 81, "qй"),
     "career": ("Карьера", "K", 75, "kл"),
+    "trials": ("Испытания", "T", 84, "tе"),
     "help":   ("Справка", "H", 72, "hр"),
 })
 FIT_KEY = (70, "fа")
@@ -159,7 +161,7 @@ class CodeWindow(Panel):
             own = sorted(self.app.own_scripts())
             who = tr("все боты, кроме {bots}", bots=", ".join(map(str, own))) if own else tr("все боты")
             text = tr("Выполняют: {who}   ·   Ctrl+Enter — запустить", who=who)
-            if self.app.world.has("windows"):
+            if self.app.home.has("windows"):
                 text += tr("   ·   Ctrl+N — новое окно")
         else:
             self.btn_bot.setText(tr("Все боты") if self.bot_id is None else tr("Бот {n}", n=self.bot_id))
@@ -409,12 +411,17 @@ class TopBar(QWidget):
         lay.addWidget(Divider(vertical=True, length=24))
         lay.addSpacing(T.SP3)
         self.dots = {}                  # окно -> цвет точки-уведомления (или None)
-        self.btn_windows = TabButton(tr("Магазин, задания, карьера, справка и окна кода"))
+        self.btn_windows = TabButton(tr("Магазин, задания, карьера, испытания, справка и окна кода"))
         self.btn_windows.clicked.connect(app.show_windows_menu)
         lay.addWidget(self.btn_windows)
         lay.addStretch(1)
         self.state = StatusPill(width=220)
         lay.addWidget(self.state)
+        lay.addSpacing(T.SP2)
+        self.btn_leave = Button(tr("Выйти из испытания"), "exit", "secondary", height=34)
+        self.btn_leave.clicked.connect(app.leave_trial)
+        self.btn_leave.hide()
+        lay.addWidget(self.btn_leave)
         lay.addSpacing(T.SP2)
         self.btn_run = Button(tr("Запустить"), "play", "primary", height=34)
         self.btn_run.setFixedWidth(150)
@@ -456,6 +463,7 @@ class App(QWidget):
         self.saves.adopt(BACKUP_NAME)
         save = self._load_save() or {}
         self.world = World(save or None, log=self.log)
+        self._home = None                # мир игрока, пока на экране испытание
         self.runner = ScriptRunner(self.world, self.log)
         self.debugger = Debugger(self.runner, self.world)
         self.help_seen = {s for s in save.get("help_seen", []) if isinstance(s, str)}
@@ -524,6 +532,10 @@ class App(QWidget):
         self.career = CareerPage(self.reset_progress)
         self.panels["career"].body_layout.addWidget(self.career)
         self.panels["career"].body_layout.setContentsMargins(0, 0, 0, 10)
+        self.panels["trials"] = Panel(self, "trials", tr("Испытания"), 500, 700, key="T")
+        self.trials_page = TrialsPage(self.trial_clicked)
+        self.panels["trials"].body_layout.addWidget(self.trials_page)
+        self.panels["trials"].body_layout.setContentsMargins(0, 0, 0, 10)
         self.help = HelpPage(self.select_help)
         hp = self.panels["help"]
         hp.body_layout.addWidget(self.help)
@@ -692,7 +704,7 @@ class App(QWidget):
         exists = os.path.exists(self.save_path)
         if not self.has_game():
             return None
-        w = self.world
+        w = self.home
         with w.lock:
             rank = C.RANKS[w.rank_index][1]
             money = S.money_str(w.money)
@@ -771,7 +783,7 @@ class App(QWidget):
             p.placed = False
         self.scripts[MAIN_SCRIPT]._set_rolled(False)
         if save is None:
-            self.editor.set(start_code(self.world))
+            self.editor.set(start_code(self.home))
             self._to_open = ["output", "code"]
         else:
             self._add_saved_scripts(save)
@@ -850,6 +862,7 @@ class App(QWidget):
         self.toast.clear()
         self.hint_page.show_hint(D.HINT_BY_ID[self.hint_page.hint_id])
         self.quests_page.retranslate()
+        self.trials_page.retranslate()
         self.help.retranslate()
         self.debug_bar.retranslate()
         self.codebar.refresh([])                # вкладки соберутся заново в refresh_all
@@ -883,7 +896,7 @@ class App(QWidget):
         return out
 
     def save(self):
-        data = self.world.to_save()
+        data = self.home.to_save()
         data["code"] = self.editor.get()
         data["scripts"] = [[n, cw.editor.get()] for n, cw in self.scripts.items()]
         data["script_bots"] = {n: cw.bot_id for n, cw in self.scripts.items() if cw.bot_id is not None}
@@ -970,16 +983,74 @@ class App(QWidget):
         self.refresh_all()
 
     def _reset_world(self, save=None):
-        self.runner.stop(quiet=True)
-        self.world = World(save, log=self.log)
-        self.runner = ScriptRunner(self.world, self.log)
-        self.debugger.runner, self.debugger.world = self.runner, self.world
-        self.debugger.selected_bot = None
+        self._home = None
+        self._use_world(World(save, log=self.log))
         self.tree.set_world(self.world)
         self.scripts[MAIN_SCRIPT].update_hint()
         self.toast.clear()
         self._rank_told = self.world.rank_index
         self._quests_seen = None
+
+    def _use_world(self, world):
+        """Показать другой мир. Программа в прежнем останавливается."""
+        self.runner.stop(quiet=True)
+        self.world = world
+        self.runner = ScriptRunner(world, self.log)
+        self.debugger.runner, self.debugger.world = self.runner, world
+        self.debugger.selected_bot = None
+        self.topbar.btn_leave.setVisible(self._home is not None)
+
+    # ------------------------------------------------------------ испытания
+    @property
+    def home(self):
+        """Мир игрока: его деньги, покупки и задания. Во время испытания он стоит."""
+        return self._home or self.world
+
+    @property
+    def trial(self):
+        """Испытание на экране или None."""
+        return self.world.trial if self._home is not None else None
+
+    def trial_clicked(self, tid):
+        if self.trial is not None and self.trial["id"] == tid:
+            self.leave_trial()
+        else:
+            self.start_trial(tid)
+
+    def start_trial(self, tid):
+        """Показать офис испытания. Часы пойдут, когда игрок запустит программу."""
+        if self.runner.running and self._home is None:
+            self.log(tr("Программа остановлена на время испытания"), "info")
+        self._home = self.home
+        self._use_world(trials.TrialWorld(trials.TRIAL_BY_ID[tid], log=self.log))
+        self.log(tr("Испытание «{title}»: {goal}", title=self.trial["title"], goal=self.trial["goal"]), "rank")
+        self.log(tr("Проверьте код и нажмите «Запустить»: пойдут часы"), "info")
+        self.panels["trials"].hide()
+        self.refresh_all()
+
+    def leave_trial(self):
+        """Вернуться в свой офис: он ровно такой, каким его оставили."""
+        if self._home is None:
+            return
+        home, self._home = self._home, None
+        self._use_world(home)
+        self.log(tr("Вы снова в своём офисе. Запустите программу, чтобы боты продолжили работу"), "info")
+        self.refresh_all()
+
+    def _check_trial(self):
+        """Время вышло или боты опоздали: подвести итог, один раз за попытку."""
+        w = self.world
+        if self._home is None or not w.finished or not w.running:
+            return
+        w.abort()
+        self.runner.stop(quiet=True)
+        fresh = trials.record(self._home, w.trial, w.score)
+        title, lines = news.tried(w, self._home.trials.get(w.trial["id"], 0), fresh)
+        got = trials.medal(w.trial, w.score)
+        self.sounds.play("victory" if got == len(trials.MEDALS) else "rank" if got else "stop")
+        self.log(". ".join([title, *lines]), "rank" if got else "info")
+        self.toast.push("trial", "trophy" if got else "bolt", MEDAL_COLORS[got - 1] if got else T.MUTED, title, lines)
+        self.refresh_all()
 
     # ------------------------------------------------------------------ лог
     def log(self, text, kind="info", line=None, script=None):
@@ -1239,7 +1310,7 @@ class App(QWidget):
                  for name, (title, key, _, _) in PANELS.items() if name != "code"]
         rows = [Item(cw.name, name, "code", cw.key, cw.toggle, cw.opened, T.GOOD if self.is_running(name) else None,
                      "" if cw.bot_id is None else tr("Бот {n}", n=cw.bot_id)) for name, cw in self.scripts.items()]
-        if self.world.has("windows"):
+        if self.home.has("windows"):
             rows.append(Item("new", tr("Новое окно"), "plus", "Ctrl+N", self.new_script))
         else:
             rows.append(Item("new", tr("Новое окно"), "lock", "", self.panels["shop"].show, note=tr("в магазине")))
@@ -1253,7 +1324,7 @@ class App(QWidget):
 
     def new_script(self, bot_id=None):
         """Новое окно кода. bot_id: окно отдельного бота, в нём копия main, чтобы бот не остался без дела."""
-        if not self.world.has("windows"):
+        if not self.home.has("windows"):
             self.log(tr("Новые окна открывает улучшение «Окна кода» в магазине (M)"), "warn")
             return None
         n = 2
@@ -1312,7 +1383,7 @@ class App(QWidget):
     def show_new_menu(self):
         """«+» на нижней полосе: новое окно для всех или для одного бота."""
         m, own = self._menu(), self.own_scripts()
-        if not self.world.has("windows"):
+        if not self.home.has("windows"):
             act = m.addAction(icons.icon("lock", T.MUTED), tr("Новые окна: купите «Окна кода» в магазине"))
             act.triggered.connect(lambda: self.panels["shop"].show())
             m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
@@ -1391,14 +1462,14 @@ class App(QWidget):
 
     def restore_example(self):
         if self.ask(tr("Пример кода"), tr("Заменить код окна «main» стартовым примером?"), tr("Заменить")):
-            self.editor.set(start_code(self.world))
+            self.editor.set(start_code(self.home))
 
     # ------------------------------------------------------------ магазин
     def buy(self, key):
-        ok, msg, new_bot = self.world.buy(key)
+        ok, msg, new_bot = self.home.buy(key)
         self.log(msg, "buy" if ok else "warn")
         self.sounds.play("buy" if ok else "deny")
-        if new_bot is not None:
+        if new_bot is not None and self._home is None:      # в испытании свои боты
             self.runner.bot_added(new_bot)
         self.refresh_shop()
         self.refresh_menu()
@@ -1407,11 +1478,11 @@ class App(QWidget):
             self.panels["help"].show()
             self.select_help(D.lesson(key))
         if ok:
-            self.toast.push(key, UPGRADE_ICONS.get(key, "gear"), T.ACCENT_HOVER, *news.bought(self.world, key))
+            self.toast.push(key, UPGRADE_ICONS.get(key, "gear"), T.ACCENT_HOVER, *news.bought(self.home, key))
 
     def tell_rank(self):
         """Ранг вырос: уведомление вместо надписи в офисе. О победе офис сообщает сам."""
-        w = self.world
+        w = self.home
         if w.rank_index == self._rank_told:
             return
         self._rank_told = w.rank_index
@@ -1422,18 +1493,18 @@ class App(QWidget):
         self.toast.push("rank", "trophy", T.GOLD, *news.ranked(w))
 
     def refresh_shop(self):
-        w = self.world
+        w = self.home
         self.lbl_shop_money.setText(S.money_str(w.money))
         self.tree.refresh()
 
     # ------------------------------------------------------------ справка
     def _help_on_show(self):
-        fresh = D.newly_unlocked(self.world, self.help_seen)
+        fresh = D.newly_unlocked(self.home, self.help_seen)
         sid = fresh[0] if fresh else (self.help_selected or D.SECTIONS[0]["id"])
         self.select_help(sid)
 
     def select_help(self, sid):
-        sec = next((s for s in D.help_sections(self.world, self.help_seen) if s["id"] == sid), None)
+        sec = next((s for s in D.help_sections(self.home, self.help_seen) if s["id"] == sid), None)
         if sec is None:
             return
         self.help_selected = sid
@@ -1444,11 +1515,11 @@ class App(QWidget):
         self.refresh_menu()
 
     def refresh_help(self):
-        self.help.refresh(D.help_sections(self.world, self.help_seen), self.help_selected)
+        self.help.refresh(D.help_sections(self.home, self.help_seen), self.help_selected)
 
     # ------------------------------------------------------------ обновления
     def can_buy_something(self):
-        w = self.world
+        w = self.home
         with w.lock:
             return any(techtree.node_state(w, u["key"])["state"] == "affordable" for u in C.UPGRADES)
 
@@ -1462,12 +1533,12 @@ class App(QWidget):
             if name == "shop" and self.can_buy_something():
                 dot = T.GOOD
             if name == "quests":
-                done = len(self.world.quests.done)
+                done = len(self.home.quests.done)
                 if is_open or self._quests_seen is None:
                     self._quests_seen = done
                 elif done > self._quests_seen:
                     dot = T.ACCENT
-            if name == "help" and D.newly_unlocked(self.world, self.help_seen):
+            if name == "help" and D.newly_unlocked(self.home, self.help_seen):
                 dot = T.ACCENT
             dots[name] = dot
         self.topbar.dots = dots
@@ -1475,7 +1546,20 @@ class App(QWidget):
         self.topbar.btn_windows.set_dot(first)
         self.launcher.refresh()
 
-    def refresh_top(self):
+    def _show_trial(self):
+        """Плашка над офисом во время испытания: результат, часы и следующая медаль."""
+        w, t = self.world, self.world.trial
+        with w.lock:
+            score, left, n_in, frac = w.score, w.seconds_left, len(w.inbox), w.tick / w.limit
+        got = trials.medal(t, score)
+        self.desk.stats.set_values(
+            trial=True, money=S.money_str(score) if t["score"] == "earned" else str(score),
+            income=f"{left // 60}:{left % 60:02d}", inbox=f"{n_in} / {C.INBOX_CAPACITY}",
+            inbox_warn=n_in >= C.INBOX_CAPACITY, rank=t["title"], bonus=trials.MEDALS[got - 1] if got else "",
+            next=tr("{medal}: от {score}", medal=trials.MEDALS[got], score=trials.show(t, t["medals"][got]))
+            if got < len(trials.MEDALS) else "", frac=frac)
+
+    def _show_office(self):
         w = self.world
         with w.lock:
             n_in = len(w.inbox)
@@ -1491,9 +1575,15 @@ class App(QWidget):
         else:
             frac, nxt_text = 1.0, tr("Вершина карьеры")
         self.desk.stats.set_values(
-            money=S.money_str(money), income=S.money_str(income),
+            trial=False, money=S.money_str(money), income=S.money_str(income),
             inbox=f"{n_in} / {C.INBOX_CAPACITY}", inbox_warn=n_in >= C.INBOX_CAPACITY,
             rank=C.RANKS[ri][1], bonus=tr("+{bonus}% к доходу", bonus=bonus) if bonus else "", next=nxt_text, frac=frac)
+
+    def refresh_top(self):
+        if self._home is None:
+            self._show_office()
+        else:
+            self._show_trial()
         running = self.runner.running
         tb = self.topbar
         if self.debugger.paused:
@@ -1522,15 +1612,19 @@ class App(QWidget):
     def refresh_all(self):
         self.refresh_top()
         self.refresh_shop()
-        self.career.refresh(self.world)
+        self.career.refresh(self.home)
         self._refresh_quests()
+        self._refresh_trials()
         self.refresh_help()
         self.refresh_menu()
 
     def _refresh_quests(self):
-        done = self.quests_page.refresh(self.world)
+        done = self.quests_page.refresh(self.home)
         if self.panels["quests"].visible:
             self._quests_seen = done
+
+    def _refresh_trials(self):
+        self.trials_page.refresh(self.home, self.trial["id"] if self.trial else None)
 
     # ------------------------------------------------------------ управление
     def toggle_run(self):
@@ -1551,10 +1645,17 @@ class App(QWidget):
             if cw is None or cw.bot_id is not None:
                 cw = self.scripts[MAIN_SCRIPT]
         self.running_script = cw.script
+        if self._home is not None:          # каждый запуск испытания: новая попытка с чистого офиса
+            paused = self.runner.paused     # «Пауза при запуске» остаётся в силе
+            self._use_world(trials.TrialWorld(self.trial, log=self.log))
+            if paused:
+                self.runner.pause()
         bots = self.debugger.bot_ids()
         own = self.own_scripts()
         self.running_own = {i: n for i, n in own.items() if i in bots}
         if self.runner.start(cw.editor.get(), modules, name=cw.script, own=own):
+            if self._home is not None:
+                self.world.begin()
             self.sounds.play("start")
         self.refresh_top()
 
@@ -1562,6 +1663,9 @@ class App(QWidget):
         if self.runner.running:
             self.sounds.play("stop")
         self.runner.stop()
+        if self._home is not None and self.world.running:
+            self.world.abort()
+            self.log(tr("Попытка отменена. «Запустить» начнёт испытание заново"), "info")
         self.refresh_top()
 
     def refresh_debug(self):
@@ -1594,6 +1698,7 @@ class App(QWidget):
             return
         self._loop_t = now = time.perf_counter()
         self.desk.frac = self.tick_world()
+        self._check_trial()
         self.tell_rank()
         self._play_events()
         self._drawing = self.desk.request_frame()
@@ -1618,9 +1723,11 @@ class App(QWidget):
         if self.panels["shop"].visible:
             self.refresh_shop()
         if self.panels["career"].visible:
-            self.career.refresh(self.world)
+            self.career.refresh(self.home)
         if self.panels["quests"].visible:
             self._refresh_quests()
+        if self.panels["trials"].visible:
+            self._refresh_trials()
         if self.panels["help"].visible:
             self.refresh_help()
 

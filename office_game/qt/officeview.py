@@ -130,7 +130,7 @@ class StatsCard(Floating):
     def __init__(self, desk):
         super().__init__(desk, self.W, self.H)
         self.v = {"money": "", "income": "", "inbox": "", "inbox_warn": False, "rank": "",
-                  "bonus": "", "next": "", "frac": 0.0}
+                  "bonus": "", "next": "", "frac": 0.0, "trial": False}
         self.f_cap = S.font(8.5)
         self.f_money = S.semi(14)
         self.f_val = S.semi(11.5)
@@ -168,9 +168,10 @@ class StatsCard(Floating):
         for key in ("income", "rank"):
             x = ox + cols[key][0] - 18
             p.fillRect(QRectF(x, oy + 14, 1, self.ch - 28), S.qc(T.BORDER_SOFT))
-        cap("money", tr("Баланс"))
+        trial = self.v["trial"]
+        cap("money", tr("Результат") if trial else tr("Баланс"))
         val("money", self.v["money"], self.f_money, T.MONEY)
-        cap("income", tr("В минуту"))
+        cap("income", tr("Осталось") if trial else tr("В минуту"))
         val("income", self.v["income"], self.f_val, T.TEXT)
         cap("inbox", tr("Входящие"))
         val("inbox", self.v["inbox"], self.f_val, T.WARN if self.v["inbox_warn"] else T.TEXT)
@@ -182,7 +183,7 @@ class StatsCard(Floating):
             p.drawEllipse(QPointF(x, oy + 37), 3, 3)
 
         rx, rw = cols["rank"]
-        cap("rank", tr("Ранг"))
+        cap("rank", tr("Испытание") if trial else tr("Ранг"))
         p.setFont(self.f_small)
         p.setPen(S.qc(T.MUTED))
         p.drawText(QRectF(ox + rx, oy + 9, rw, 16), Qt.AlignRight | Qt.AlignVCenter, self.v["next"])

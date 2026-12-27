@@ -330,7 +330,7 @@ TEXTS = {
     "Меню": "Menu",
     "Главное меню: сохранить, настройки (Esc)": "Main menu: save, settings (Esc)",
     "Бот-Офис": "Bot Office",
-    "Магазин, задания, карьера, справка и окна кода": "Shop, quests, career, help and code windows",
+    "Магазин, задания, карьера, испытания, справка и окна кода": "Shop, quests, career, trials, help and code windows",
     "Что открыть?": "What to open?",
     "Новое окно": "New window",
     "в магазине": "in the shop",
@@ -722,4 +722,73 @@ TEXTS = {
         "Press Enter to close",
     "А пока запускаю упрощённую версию на Tkinter.":
         "Starting the simpler Tkinter version for now.",
+    # --- испытания
+    "Один в поле":
+        "One-bot show",
+    "Один бот и два стола «Документы». Сдайте как можно больше задач.":
+        "One bot and two Documents desks. Deliver as many tasks as you can.",
+    "Уставший бот работает в 2,5 раза медленнее. Кофемашина стоит на клетке (7, 0).":
+        "A tired bot is 2.5 times slower. The coffee machine is on cell (7, 0).",
+    "Ни одного опоздания":
+        "Never late",
+    "Три бота. Сдавайте задачи вовремя: первое опоздание заканчивает попытку.":
+        "Three bots. Deliver on time: the first late task ends the attempt.",
+    "bot.take() берёт самую старую задачу. Не держите её в руках, пока пьёте кофе.":
+        "bot.take() takes the oldest task. Don't hold it while you drink coffee.",
+    "Тесный офис":
+        "Crowded office",
+    "Восемь ботов и всего два стола. Заработайте как можно больше.":
+        "Eight bots and only two desks. Earn as much as you can.",
+    "За столом помещается один бот. Проверяйте office.desk_busy(x, y) и берите ту задачу, чей стол свободен.":
+        "Only one bot fits at a desk. Check office.desk_busy(x, y) and take the task whose desk is free.",
+    "Бронза":
+        "Bronze",
+    "Серебро":
+        "Silver",
+    "Золото":
+        "Gold",
+    "Результат: {score}":
+        "Result: {score}",
+    "Задача сдана с опозданием, попытка закончилась раньше времени":
+        "A task was delivered late, so the attempt ended early",
+    "Это новый рекорд!":
+        "This is a new record!",
+    "Рекорд: {score}":
+        "Record: {score}",
+    "{medal}: от {score}":
+        "{medal}: from {score}",
+    "{medal}! Испытание «{title}»":
+        "{medal}! Trial \"{title}\"",
+    "Пока без медали. Испытание «{title}»":
+        "No medal yet. Trial \"{title}\"",
+    "Испытания":
+        "Trials",
+    "Испытание":
+        "Trial",
+    "Результат":
+        "Result",
+    "Осталось":
+        "Time left",
+    "Ещё не пройдено":
+        "Not tried yet",
+    "Выйти":
+        "Leave",
+    "Выйти из испытания":
+        "Leave the trial",
+    "Три минуты в готовом офисе, решает только ваша программа. Открыты все команды, даже ещё не купленные. Ваша игра на это время замирает.":
+        "Three minutes in a ready-made office, and only your program matters. All commands are open, even those you haven't bought yet. Your own game stands still meanwhile.",
+    "Часы идут с нажатия «Запустить». Каждый запуск начинает попытку заново, остановка её отменяет.":
+        "The clock starts when you press Run. Every run starts the attempt over, stopping cancels it.",
+    "золото: {n} из {total}":
+        "gold: {n} of {total}",
+    "Программа остановлена на время испытания":
+        "Your program is stopped for the trial",
+    "Испытание «{title}»: {goal}":
+        "Trial \"{title}\": {goal}",
+    "Проверьте код и нажмите «Запустить»: пойдут часы":
+        "Check your code and press Run: the clock will start",
+    "Вы снова в своём офисе. Запустите программу, чтобы боты продолжили работу":
+        "You are back in your office. Run your program so the bots get back to work",
+    "Попытка отменена. «Запустить» начнёт испытание заново":
+        "The attempt is cancelled. Run starts the trial over",
 }

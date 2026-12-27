@@ -3,6 +3,7 @@
 from . import config as C
 from . import docs as D
 from . import i18n
+from . import trials
 from .i18n import tr
 
 
@@ -22,6 +23,25 @@ def bought(world, key):
     if opened:
         lines.append(tr("В магазине открылось: {names}", names=_names(opened)))
     return tr("Открыто: {title}", title=u["title"]), lines
+
+
+def tried(world, best, fresh):
+    """(заголовок, [строки]) о законченной попытке. best: рекорд с её учётом, fresh: он поставлен сейчас."""
+    trial, score = world.trial, world.score
+    got = trials.medal(trial, score)
+    lines = [tr("Результат: {score}", score=trials.show(trial, score))]
+    if world.late:
+        lines.append(tr("Задача сдана с опозданием, попытка закончилась раньше времени"))
+    if fresh:
+        lines.append(tr("Это новый рекорд!"))
+    elif best:
+        lines.append(tr("Рекорд: {score}", score=trials.show(trial, best)))
+    if got < len(trials.MEDALS):
+        lines.append(tr("{medal}: от {score}", medal=trials.MEDALS[got],
+                        score=trials.show(trial, trial["medals"][got])))
+    if got:
+        return tr("{medal}! Испытание «{title}»", medal=trials.MEDALS[got - 1], title=trial["title"]), lines
+    return tr("Пока без медали. Испытание «{title}»", title=trial["title"]), lines
 
 
 def ranked(world):

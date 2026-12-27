@@ -324,6 +324,20 @@ SECTIONS = {
             ("p", "The hint under each goal says which command to try. If a quest is completed while "
                   "the window is closed, a dot appears on the Windows button."),
         ]),
+    "trials": (
+        "Trials",
+        "Three minutes in a ready-made office and a medal for the result: the Trials window (key T).",
+        [
+            ("p", "In a trial everything is the same on every attempt: bots, desks, upgrades and the order of tasks. "
+                  "The result depends only on your program. All commands are open, even those you haven't bought yet."),
+            ("list", [
+                "Press Start and look around the office. The clock is not running yet.",
+                "Run starts the attempt. Every new run starts it over.",
+                "If you stop the program, the attempt does not count.",
+            ]),
+            ("p", "Your own game stands still meanwhile, your money and upgrades do not change. The best result "
+                  "and the medal stay in your save."),
+        ]),
     "keys": (
         "Keyboard shortcuts",
         "Windows, running, debugging and the camera from the keyboard and mouse.",
@@ -335,6 +349,7 @@ SECTIONS = {
                 "Q: the Quests window",
                 "H: the Help window",
                 "K: the Career window",
+                "T: the Trials window",
                 "Ctrl+N: new code window",
                 "Esc: close the window",
                 "Ctrl+Enter: run the code of the window you are typing in",
@@ -371,7 +386,7 @@ HINTS = [
     ]),
     ("windows", "Windows on the screen", [
         "The Tab key, or the same button at the top, opens the windows menu: shop, quests, career, help "
-        "and code windows. In the editor Tab makes an indent, so press Ctrl+Tab there. Each has its own key: C, O, M, Q, K, H.",
+        "and code windows. In the editor Tab makes an indent, so press Ctrl+Tab there. Each has its own key: C, O, M, Q, K, T, H.",
         "Drag windows by the title bar and resize them by any edge. They snap to the screen edges "
         "and to each other. Esc closes a window, but code windows stay on screen.",
     ]),
