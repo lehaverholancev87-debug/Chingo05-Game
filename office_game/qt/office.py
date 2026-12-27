@@ -146,6 +146,8 @@ def darken(c, t):
     return mix(c, "#000000", t)
 
 
+# Цвета, перья и заливки повторяются из кадра в кадр, поэтому готовые запоминаем. Менять их нельзя: они общие.
+@functools.lru_cache(maxsize=4096)
 def qc(c, a=1.0):
     """QColor из '#rrggbb' или (r, g, b); a — непрозрачность 0..1."""
     q = QColor(*c) if isinstance(c, tuple) else QColor(c)
@@ -207,6 +209,13 @@ def ellipse(p, x, y, w, h, brush, pen=None):
 
 
 def vgrad(y0, y1, *stops):
+    if any(isinstance(s, QColor) for s in stops):       # QColor не годится в ключ
+        return _vgrad.__wrapped__(y0, y1, *stops)
+    return _vgrad(y0, y1, *stops)
+
+
+@functools.lru_cache(maxsize=1024)
+def _vgrad(y0, y1, *stops):
     g = QLinearGradient(0, y0, 0, y1)
     n = len(stops)
     for i, s in enumerate(stops):
@@ -229,7 +238,24 @@ def rgrad(x, y, r, inner, outer):
     return QBrush(g)
 
 
+@functools.lru_cache(maxsize=1024)
+def halo(x, y, r, c, a):
+    """Круглое свечение цвета c: в середине непрозрачность a, к краю сходит на нет."""
+    return rgrad(x, y, r, qc(c, a), qc(c, 0))
+
+
+@functools.lru_cache(maxsize=64)
+def _bulb(light):
+    """Лампочка на антенне."""
+    return rgrad(-0.8, -52, 3.6, qc(lighten(light, 0.6)), qc(light))
+
+
 def pen(c, w=1.0, a=1.0, cap=Qt.RoundCap):
+    return _pen.__wrapped__(c, w, a, cap) if isinstance(c, QColor) else _pen(c, w, a, cap)
+
+
+@functools.lru_cache(maxsize=1024)
+def _pen(c, w, a, cap):
     pn = QPen(c if isinstance(c, QColor) else qc(c, a), w)
     pn.setCapStyle(cap)
     pn.setJoinStyle(Qt.RoundJoin)
@@ -274,6 +300,7 @@ CLOCK_R = 13
 class OfficeRenderer:
     WORLD_W = WORLD_W
     WORLD_H = WORLD_H
+    SOLID = QRectF(OX - RIM, TOP, FLOOR_W + 2 * RIM, OY + FLOOR_H + RIM - TOP)      # комната: фон под ней не виден
 
     def __init__(self):
         self._rs = None             # масштаб (пикселей устройства на единицу), в котором живут кеши
@@ -392,9 +419,8 @@ class OfficeRenderer:
         tr = p.deviceTransform()
         if tr.m12() or tr.m21():
             return QPointF(x, y)
-        dx = round(tr.m11() * x + tr.dx())
-        dy = round(tr.m22() * y + tr.dy())
-        return QPointF((dx - tr.dx()) / tr.m11(), (dy - tr.dy()) / tr.m22())
+        kx, ky, dx, dy = tr.m11(), tr.m22(), tr.dx(), tr.dy()
+        return QPointF((round(kx * x + dx) - dx) / kx, (round(ky * y + dy) - dy) / ky)
 
     # ================================================================ СТАТИКА
     def _draw_static(self, p, ti, empty):
@@ -410,7 +436,7 @@ class OfficeRenderer:
         p.drawPixmap(self._snap(p, 0, 0), self._static)
 
     def _paint_static(self, p, th, empty):
-        outer = QRectF(OX - RIM, TOP, FLOOR_W + 2 * RIM, OY + FLOOR_H + RIM - TOP)
+        outer = self.SOLID
         inner = QRectF(OX, WALL_Y0, FLOOR_W, OY + FLOOR_H - WALL_Y0)
         # тень комнаты на холсте
         soft_shadow(p, outer.translated(0, 7), ROOM_R + 2, 18, 0.55)
@@ -1212,6 +1238,13 @@ class OfficeRenderer:
                 ellipse(q, 33.5, 22, 4, 4, qc(lighten(col, 0.3)))
         return draw
 
+    @staticmethod
+    @functools.lru_cache(maxsize=512)
+    def _code_line(seed):
+        """Отступ и длина строчки «кода» на экране."""
+        rnd = random.Random(seed)
+        return rnd.choice((0, 0, 2, 4)), rnd.uniform(5, 15)
+
     def _desk(self, p, ti, desk, t):
         X, Y = cx(desk.x), cy(desk.y)
         self._sprite(p, ("desk", ti, desk.kind), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
@@ -1223,7 +1256,7 @@ class OfficeRenderer:
         p.setPen(Qt.NoPen)
         if working:
             # свечение экрана на столе и вокруг
-            p.setBrush(rgrad(scr.center().x(), scr.center().y() + 4, 26, qc(col, 0.38), qc(col, 0)))
+            p.setBrush(halo(scr.center().x(), scr.center().y() + 4, 26, col, 0.38))
             p.drawEllipse(QPointF(scr.center().x(), scr.center().y() + 4), 26, 18)
             p.setBrush(vgrad(scr.top(), scr.bottom(), lighten(col, 0.25), darken(col, 0.05)))
             p.drawRoundedRect(scr, 1.6, 1.6)
@@ -1234,10 +1267,8 @@ class OfficeRenderer:
             seed = int(t * 6 / 2.6 + desk.x * 7)
             p.setBrush(qc("#ffffff", 0.85))
             for i in range(5):
-                rnd = random.Random((seed + i) * 131 + desk.y)
                 ly = scr.top() + 2 + i * 2.6 - off
-                ind = rnd.choice((0, 0, 2, 4))
-                lw = rnd.uniform(5, 15)
+                ind, lw = self._code_line((seed + i) * 131 + desk.y)
                 p.drawRoundedRect(QRectF(scr.left() + 2.5 + ind, ly, min(lw, scr.width() - 6 - ind), 1.1), 0.5, 0.5)
             p.restore()
             c = user.cmd
@@ -1392,7 +1423,7 @@ class OfficeRenderer:
         p.setPen(Qt.NoPen)
         p.setBrush(rgrad(0, -51, 8, qc(light, 0.25 + 0.35 * pulse), qc(light, 0)))
         p.drawEllipse(QPointF(0, -51), 8, 8)
-        p.setBrush(rgrad(-0.8, -52, 3.6, qc(lighten(light, 0.6)), qc(light)))
+        p.setBrush(_bulb(light))
         p.setPen(pen(darken(light, 0.25), 0.6))
         p.drawEllipse(QPointF(0, -51), 3, 3)
         if not back:

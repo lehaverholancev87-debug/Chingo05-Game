@@ -98,6 +98,7 @@ def ease_out_back(k):
 
 
 class IsoOfficeRenderer(O.OfficeRenderer):
+    SOLID = None
     WORLD_W = WORLD_W
     WORLD_H = WORLD_H
     # то, что «Вписать» помещает в свободное место: остров вместе со стенами

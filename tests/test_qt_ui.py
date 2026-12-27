@@ -98,6 +98,17 @@ class QtUiTest(unittest.TestCase):
                 return True
         return False
 
+    def test_flood_of_prints_leaves_only_the_last_lines(self):
+        a = self.app
+        a.timer.stop()
+        a.drain_log()
+        a.clear_consoles()
+        for i in range(5000):
+            a.log(f"строка {i}", "print" if i % 3 else "warn")
+        a.drain_log()
+        self.assertTrue(a.logq.empty())
+        self.assertEqual(a.console.lines(), [f"строка {i}" for i in range(4500, 5000)])
+
     # ------------------------------------------------------------ окна
     def test_first_start_opens_code_and_output(self):
         a = self.app

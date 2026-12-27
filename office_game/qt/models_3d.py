@@ -8,6 +8,7 @@
 import functools
 import math
 import random
+import struct
 from array import array
 
 from .. import config as C
@@ -66,12 +67,17 @@ def _rgb(col):
     return lin(col) if isinstance(col, str) else col
 
 
+_pack = struct.Struct("10f").pack                               # вершина -> байты, те же, что в array("f")
+
+
 def grid(m, rows):
-    """Лента четырёхугольников между рядами вершин; вершина — готовые 10 чисел."""
-    put = m.data.extend
+    """Лента четырёхугольников между рядами вершин; вершина — готовые 10 чисел.
+    Вершина входит в шесть треугольников, поэтому в байты её переводим один раз."""
+    rows, out = [[_pack(*v) for v in row] for row in rows], []
     for a, b in zip(rows, rows[1:]):
         for p, q, r, s in zip(a, a[1:], b[1:], b):
-            put(p + q + r + p + r + s)
+            out += p, q, r, p, r, s
+    m.data.frombytes(b"".join(out))
     return m
 
 
@@ -480,7 +486,7 @@ def _meadow(m, rnd, taken, rim):
 def lawn(m, rnd, rim):
     """Стриженая трава: травинки по одному треугольнику, у земли темнее, к кончику светлее."""
     low, tones = _rgb(darken(rim, 0.22)), [_rgb(lighten(rim, k)) for k in (0.0, 0.10, 0.20, 0.30)]
-    u, pick, put = rnd.random, rnd.choice, m.data.extend
+    u, pick, out = rnd.random, rnd.choice, []
     k = 0.17                                            # до бордюра
     areas = ((-LEFT + 0.16, -BACK + 0.16, GW + RIGHT - 0.16, -k),
              (-LEFT + 0.16, GH + k, GW + RIGHT - 0.16, GH + FRONT - 0.13),
@@ -495,8 +501,9 @@ def lawn(m, rnd, rim):
                 continue                                # за скруглённым углом острова
             a, h, tip = u() * 6.283, 0.05 + 0.055 * u(), pick(tones)
             dx, dy = math.cos(a) * 0.017, math.sin(a) * 0.017
-            put((x - dx, y - dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0, x + dx, y + dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0,
-                 x + dy * 2 * u(), y - dx * 2 * u(), RIM_Z + h, 0.0, 0.0, 1.0, *tip, 0.0))
+            out += (x - dx, y - dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0, x + dx, y + dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0,
+                    x + dy * 2 * u(), y - dx * 2 * u(), RIM_Z + h, 0.0, 0.0, 1.0, *tip, 0.0)
+    m.data.extend(array("f", out))
 
 
 # ------------------------------------------------------------------ декор: природа

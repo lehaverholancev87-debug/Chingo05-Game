@@ -608,6 +608,7 @@ class MenuScreen(QWidget):
         self.is_open = False
         self.from_game = False
         self._bg = None
+        self._bg_for = None           # для какого размера нарисован фон
         self._shade = None
         self._pan = (0, 0)
         self._t0 = time.perf_counter()
@@ -619,11 +620,7 @@ class MenuScreen(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground)
 
         self.main = MainPage(self)
-        self.settings_card = SettingsCard(self)
-        self.new_card = NewGameCard(self)
-        self.cards = {"settings": self.settings_card, "new": self.new_card}
-        for c in self.cards.values():
-            c.hide()
+        self.cards = {}               # карточки строятся, когда их впервые открыли: меню появляется раньше
         self.footer = label("Python 3 · PySide6", tone="faint", size=9, parent=self)
         self.keys_hint = label("", tone="faint", size=9, parent=self)
 
@@ -634,6 +631,21 @@ class MenuScreen(QWidget):
         QWidget.hide(self)
 
     # ------------------------------------------------------------ состояние
+    def _card(self, page, make):
+        if page not in self.cards:
+            c = self.cards[page] = make(self)
+            c.hide()
+            c.stackUnder(self.footer)
+        return self.cards[page]
+
+    @property
+    def settings_card(self):
+        return self._card("settings", SettingsCard)
+
+    @property
+    def new_card(self):
+        return self._card("new", NewGameCard)
+
     @property
     def anim_on(self):
         return self.animate and getattr(self.app, "animations", True)
@@ -730,7 +742,7 @@ class MenuScreen(QWidget):
         self.update()
 
     def show_main(self):
-        self._switch(self.main, self.cards.get(self.page, self.settings_card))
+        self._switch(self.main, self.cards.get(self.page))
         self.page = "main"
         self.main.refresh()
         self.setFocus()
@@ -741,8 +753,9 @@ class MenuScreen(QWidget):
         if self._page_anim is not None:
             self._page_anim.stop()
             self._page_anim = None
-        old.setGraphicsEffect(None)
-        old.hide()
+        if old is not None:
+            old.setGraphicsEffect(None)
+            old.hide()
         new.show()
         self._relayout()
         if not self.anim_on or self._anim is not None:
@@ -786,7 +799,8 @@ class MenuScreen(QWidget):
     def retranslate(self):
         """Язык сменили: обновить то, что меню пишет само."""
         self.main.refresh()
-        self.settings_card.sync()
+        if "settings" in self.cards:
+            self.settings_card.sync()
         if self.page == "new":
             self.new_card.sync()
         self._update_hint()
@@ -825,9 +839,17 @@ class MenuScreen(QWidget):
         self._relayout()
         self._shade = None
         if self.is_open:
-            QTimer.singleShot(0, self.refresh_bg)
+            QTimer.singleShot(0, self._fit_bg)
 
     # ------------------------------------------------------------ фон
+    def _bg_size(self):
+        return self.width(), self.height(), self.devicePixelRatioF()
+
+    def _fit_bg(self):
+        """Размер поменялся. При открытии меню фон уже такого размера: второй раз не рисуем."""
+        if self._bg is None or self._bg_for != self._bg_size():     # None: открыли в свёрнутом окне
+            self.refresh_bg()
+
     def refresh_bg(self):
         """Нарисовать офис в низком разрешении, размыть, притушить и растянуть."""
         if self.width() < 10 or self.height() < 10 or self.window().isMinimized():
@@ -865,7 +887,7 @@ class MenuScreen(QWidget):
         big = img.scaled(int(fw * dpr), int(fh * dpr), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         pm = QPixmap.fromImage(big)
         pm.setDevicePixelRatio(dpr)
-        self._bg = pm
+        self._bg, self._bg_for = pm, (W, H, dpr)
         self.update()
 
     def _shade_pixmap(self):

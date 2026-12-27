@@ -17,9 +17,10 @@ from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPaint
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from .. import config as C
-from ..i18n import tr
+from ..i18n import language, tr
 from . import style as S
 from . import glview, theme as T
+from .office import ROOM_R
 from .widgets import Button
 
 ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
@@ -32,9 +33,11 @@ GAP = T.SP4
 @functools.lru_cache(maxsize=1)
 def grain(size=128):
     """Едва заметное зерно: без него на тёмном градиенте видны полосы."""
-    rnd = random.Random(1)
-    data = b"".join(b"\xff\xff\xff" + bytes((rnd.randrange(4),)) for _ in range(size * size))
-    return QImage(data, size, size, 4 * size, QImage.Format_ARGB32).copy()
+    n = size * size                     # все числа разом: те же, что по одному из Random(1).randrange(4)
+    top = random.Random(1).getrandbits(96 * n).to_bytes(12 * n, "little")[3::4]
+    data = bytearray(b"\xff") * (4 * n)
+    data[3::4] = top.translate(bytes(b >> 5 for b in range(256)), bytes(range(128, 256)))[:n]
+    return QImage(bytes(data), size, size, 4 * size, QImage.Format_ARGB32).copy()
 
 
 def make_renderer():
@@ -125,6 +128,7 @@ class StatsCard(Floating):
     """Сводка: баланс, доход в минуту, входящие и ранг с полосой до следующего."""
 
     W, H = 660, 58
+    INSET_X, INSET_Y = 12, 6            # поля картинки с надписями: рамка и скруглённые углы остаются снаружи
     COLS = (("money", 20, 140), ("income", 180, 100), ("inbox", 300, 86), ("rank", 410, 232))
 
     def __init__(self, desk):
@@ -136,11 +140,14 @@ class StatsCard(Floating):
         self.f_val = S.semi(11.5)
         self.f_rank = S.semi(10.5)
         self.f_small = S.font(8.5)
+        self._text = None               # готовая картинка с надписями
+        self._text_key = None           # (язык, масштаб экрана), для которых она нарисована
 
     def set_values(self, **kw):
         changed = any(self.v.get(k) != v for k, v in kw.items())
         if changed:
             self.v.update(kw)
+            self._text = None
             self.update()
 
     def paintEvent(self, e):
@@ -149,6 +156,25 @@ class StatsCard(Floating):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = self.paint_card(p)
+        dpr = self.devicePixelRatioF()
+        if dpr != int(dpr):             # при дробном масштабе картинка не ляжет точка в точку и размоется
+            self._paint_text(p, r)
+            return
+        # плоский офис заходит под сводку и перерисовывает её каждый кадр, а надписи меняются редко
+        at = self.card().adjusted(self.INSET_X, self.INSET_Y, -self.INSET_X, -self.INSET_Y)
+        if self._text is None or self._text_key != (language(), dpr):
+            pm = QPixmap(at.size() * dpr)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(S.qc(T.SURFACE))
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.translate(-at.topLeft())
+            self._paint_text(q, r)
+            q.end()
+            self._text, self._text_key = pm, (language(), dpr)
+        p.drawPixmap(at.topLeft(), self._text)
+
+    def _paint_text(self, p, r):
         ox, oy = r.x(), r.y()
         cols = {k: (x, w) for k, x, w in self.COLS}
 
@@ -704,6 +730,15 @@ class OfficeView(QWidget):
                 region += QRegion(p.x + 1, p.y + rad, max(0, p.w - 2), max(0, p.h - 2 * rad))
         return region
 
+    def solid(self):
+        """Где офис непрозрачен (QRegion): плоская комната без скруглённых углов и сглаженных краёв."""
+        if self.renderer.SOLID is None:
+            return QRegion()
+        (ox, oy), z, room = self.origin(), self.cam_z, self.renderer.SOLID
+        r = QRectF(ox + room.x() * z, oy + room.y() * z, room.width() * z, room.height() * z).toAlignedRect()
+        rad = math.ceil(ROOM_R * z)
+        return QRegion(r.adjusted(rad, 3, -rad, -3)) + QRegion(r.adjusted(3, rad, -3, -rad))
+
     def paintEvent(self, e):
         if (e.region() - self.covered()).isEmpty():
             return                      # обновилось окно (строка кода, вывод), офис под ним не виден
@@ -713,7 +748,9 @@ class OfficeView(QWidget):
         bg = self.background()
         r = QRectF(e.rect())
         k = bg.devicePixelRatio()
+        p.setClipRegion(e.region() - self.solid())      # под комнатой фон не виден, а копировать его долго
         p.drawPixmap(r, bg, QRectF(r.x() * k, r.y() * k, r.width() * k, r.height() * k))
+        p.setClipping(False)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
         self.paint_scene(p)

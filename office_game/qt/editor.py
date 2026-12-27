@@ -128,6 +128,7 @@ class CodeEditor(QPlainTextEdit):
         self.gutter = Gutter(self)
         self._exec = None
         self._error = None
+        self._marks = (None, None, None)        # отмеченные строки: курсор, выполнение, ошибка
         self.scroll_to_exec = True
         self._gutter_w = 0
         self.blockCountChanged.connect(self._update_margins)
@@ -215,7 +216,17 @@ class CodeEditor(QPlainTextEdit):
         if self._error is not None:
             sels.append(self._line_selection(self._error, E["error_line"]))
         self.setExtraSelections(sels)
-        self.gutter.update()
+        marks = (cur, self._exec, self._error)
+        for line in {n for pair in zip(marks, self._marks) if pair[0] != pair[1] for n in pair}:
+            self._update_number(line)
+        self._marks = marks
+
+    def _update_number(self, line):
+        """Перерисовать номер одной строки, а не всю колонку."""
+        block = self.document().findBlockByNumber(line - 1) if line else None
+        if block is not None and block.isValid():
+            geo = self.blockBoundingGeometry(block).translated(self.contentOffset()).toAlignedRect()
+            self.gutter.update(0, geo.y() - 1, self.gutter.width(), geo.height() + 2)
 
     def set_font_size(self, size):
         """Размер шрифта кода (настройки): текст, номера строк и ширина колонки номеров."""
@@ -257,19 +268,21 @@ class CodeEditor(QPlainTextEdit):
         p = QPainter(self.gutter)
         p.setRenderHint(QPainter.Antialiasing)
         g = self.gutter
-        p.fillRect(e.rect(), QColor(E["gutter_bg"]))
-        p.fillRect(QRect(g.width() - 1, e.rect().top(), 1, e.rect().height()), S.qc(T.BORDER_SOFT))
+        p.fillRect(g.rect(), QColor(E["gutter_bg"]))        # целиком: край куска при масштабе 125% вышел бы размытым
+        p.fillRect(QRect(g.width() - 1, 0, 1, g.height()), S.qc(T.BORDER_SOFT))
         p.setFont(self.font())
         block = self.firstVisibleBlock()
         num = block.blockNumber() + 1
         off = self.contentOffset()
         cur = self.textCursor().blockNumber() + 1
         bottom_limit = e.rect().bottom()
+        area = e.region()
         while block.isValid():
             geo = self.blockBoundingGeometry(block).translated(off)
             if geo.top() > bottom_limit:
                 break
-            if block.isVisible() and geo.bottom() >= e.rect().top():
+            if block.isVisible() and area.intersects(
+                    QRectF(0, geo.top(), g.width(), geo.height()).toAlignedRect()):
                 row = QRectF(0, geo.top(), g.width() - 1, geo.height())
                 color = E["gutter_fg"]
                 if num == self._exec:

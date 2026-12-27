@@ -1,3 +1,4 @@
+import sys
 import threading
 import time
 import unittest
@@ -275,6 +276,23 @@ class SharingTest(RunnerCase):
         self.runner.start("for i in range(200000):\n    pass\n1 / 0\n")
         self.assertTrue(wait_for(lambda: self.errors(), timeout=10))
         self.assertTrue(wait_for(lambda: not self.runner._turn.locked()))
+
+    @unittest.skipUnless(hasattr(sys, "monitoring"), "sys.settrace замолкает после первой остановки")
+    def test_stop_gets_through_bare_except(self):
+        self.runner.start("while True:\n    try:\n        x = 1\n    except:\n        pass\n")
+        time.sleep(0.05)
+        self.runner.stop(quiet=True)
+        self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in self.runner.threads)))
+
+    def test_endless_str_does_not_hold_the_world(self):
+        """bot.say(объект): __str__ игрока крутится бесконечно, а мир и интерфейс живут."""
+        self.runner.start("class A:\n    def __str__(self):\n        print('тут')\n        while True:\n"
+                          "            pass\nbot.say(A())\n")
+        self.assertTrue(wait_for(self.prints))
+        free = self.world.lock.acquire(timeout=1)
+        if free:
+            self.world.lock.release()
+        self.assertTrue(free)
 
 
 if __name__ == "__main__":

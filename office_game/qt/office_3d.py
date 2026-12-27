@@ -48,6 +48,7 @@ OUTLINE = [(x, y, z) for x, y in _RIM for z in (M.RIM_Z, -0.6)] + \
            k in M.ROCK[1:4]] + \
           [(x, y, DECOR_Z) for x, y in ((-0.7, -0.9), (GW + 0.2, -0.9), (-0.7, GH - 0.7))] + [(x, y, 0.8) for x,
                                                                                               y in _RIM]
+G.watch(M)
 _tint = functools.lru_cache(maxsize=1024)(tint)         # цвета повторяются из кадра в кадр
 
 
@@ -369,8 +370,8 @@ class Office3DRenderer(IsoOfficeRenderer):
             pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
             x, z, w, _, y = M.SCREEN
             solid.append(track)
-            solid.append(Draw(self._shape("card"), base * place(x + 0.04, y + 0.006, z + 0.035,
-                                                                scale=(max(0.02, (w - 0.08) * pr), 1.0, 0.045)),
+            solid.append(Draw(self._shape("card"), place(x + 0.04, y + 0.006, z + 0.035,
+                                                         scale=(max(0.02, (w - 0.08) * pr), 1.0, 0.045), on=base),
                               _tint("#ffffff"), shadow=False, gloss=0))
             lights.append(((desk.x + 0.54, desk.y + 0.55, 0.85), 1.3, col))
             if leds:
@@ -526,39 +527,39 @@ class Office3DRenderer(IsoOfficeRenderer):
             for s in (-1, 1):
                 step = s * math.sin(ph)
                 solid.append(Draw(self._mesh("foot", color),
-                                  ground * place(s * 0.115, -0.12 * step, max(0.0, s * math.cos(ph)) * 0.09,
-                                                                                 pitch=-14 * step), hue, gloss=0.7))
+                                  place(s * 0.115, -0.12 * step, max(0.0, s * math.cos(ph)) * 0.09, pitch=-14 * step,
+                                        on=ground), hue, gloss=0.7))
         px, pz = M.SHOULDER
         if left == right:
-            solid.append(Draw(self._mesh("arms", color), m * place(0, 0, pz, pitch=left), hue, gloss=0.7))
+            solid.append(Draw(self._mesh("arms", color), place(0, 0, pz, pitch=left, on=m), hue, gloss=0.7))
         else:
             for s, a in ((-1, left), (1, right)):
-                solid.append(Draw(self._mesh("arm", s, color), m * place(s * px, 0, pz, pitch=a), hue, gloss=0.7))
-        head = m * place(0, 0, M.HEAD_Z, look, pitch=nod)
+                solid.append(Draw(self._mesh("arm", s, color), place(s * px, 0, pz, pitch=a, on=m), hue, gloss=0.7))
+        head = place(0, 0, M.HEAD_Z, look, pitch=nod, on=m)
         solid.append(Draw(self._mesh("head", color), head, hue, gloss=0.9))
         # лицо
         mood = "error" if b.error else "tired" if tired else "happy" if done else "open"
         blink = mood == "open" and (t + b.id * 0.83) % 4.3 < 0.13
         solid.append(Draw(self._mesh("eyes", mood),
-                          head * place(0, 0, M.EYES_Z, scale=(1.0, 1.0, 0.18) if blink else None),
+                          place(0, 0, M.EYES_Z, scale=(1.0, 1.0, 0.18) if blink else None, on=head),
                           _tint(O.EYE_ERR if b.error else O.EYE_TIRED if tired else O.EYE), shadow=False, gloss=0))
         # лампочка на антенне
         light = (T.BAD if b.error else O.LIGHT_WORK if working else O.LIGHT_DRINK if drinking
                  else O.EYE_TIRED if tired else O.LIGHT_IDLE)
         pulse = 0.1 if tired else 0.5 + 0.5 * math.sin(t * (5 if working else 2.4) + b.id)
         glow = self._shape("glow")
-        solid.append(Draw(glow, head * place(0, 0, M.LAMP_Z, scale=0.047), _tint(lighten(light, 0.25))))
-        clear.append(Draw(glow, head * place(0, 0, M.LAMP_Z, scale=0.07 + 0.03 * pulse),
+        solid.append(Draw(glow, place(0, 0, M.LAMP_Z, scale=0.047, on=head), _tint(lighten(light, 0.25))))
+        clear.append(Draw(glow, place(0, 0, M.LAMP_Z, scale=0.07 + 0.03 * pulse, on=head),
                           tint(light, 0.15 + 0.2 * pulse)))
         if b.error:
             lights.insert(0, ((x, y, 1.5), 1.2 + 0.8 * math.sin(t * 6), T.BAD))
         if carrying:                                    # папка в руках (за работой она на экране)
-            solid.append(Draw(self._folder(b.task.kind), m * place(0, 0.33, 0.345, pitch=32)))
+            solid.append(Draw(self._folder(b.task.kind), place(0, 0.33, 0.345, pitch=32, on=m)))
         if drinking:
             a = math.radians(right)
-            solid.append(Draw(self._shape("cup"), m * place(px - 0.02, 0.235 * math.sin(a) + 0.05 + 0.09 * sip,
-                                                            pz + 0.03 - 0.235 * math.cos(a) + 0.03 * sip,
-                                                            pitch=40 * sip)))
+            solid.append(Draw(self._shape("cup"), place(px - 0.02, 0.235 * math.sin(a) + 0.05 + 0.09 * sip,
+                                                        pz + 0.03 - 0.235 * math.cos(a) + 0.03 * sip,
+                                                        pitch=40 * sip, on=m)))
         return x, y, 1.26 + lift
 
     def _status(self, p, world, b, head, t):

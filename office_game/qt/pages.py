@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QPlainTextEdit, QTextBr
 
 from .. import config as C
 from .. import docs as D
+from .. import i18n
 from .. import quests as Q
 from .. import trials as R
 from ..debugger import where_text
@@ -47,13 +48,14 @@ class Console(QPlainTextEdit):
     в add) — ссылка: нажатие на неё посылает link_clicked(адрес)."""
 
     link_clicked = Signal(str)
+    KEEP = 500                          # столько последних строк храним
 
     def __init__(self):
         super().__init__()
         self.setObjectName("console")
         self.setReadOnly(True)
         self.setFont(S.mono(9.5))
-        self.setMaximumBlockCount(500)
+        self.setMaximumBlockCount(self.KEEP)
         self.setFrameShape(QPlainTextEdit.NoFrame)
         self.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.document().setDocumentMargin(T.SP3)
@@ -73,13 +75,24 @@ class Console(QPlainTextEdit):
         c = QTextCursor(self.document())
         c.movePosition(QTextCursor.End)
         c.beginEditBlock()
-        for item in items:
+        first = self.document().isEmpty() and len(items) <= self.KEEP
+        run, run_fmt = [], None         # соседние строки одного вида вставляем одним куском: так в разы быстрее
+        for item in items[-self.KEEP:]:         # что было раньше, всё равно вытеснят эти
             text, kind = item[0], item[1]
+            if first and not text:
+                continue
             href = item[2] if len(item) > 2 else None
-            if not self.document().isEmpty():
-                c.insertBlock()
             fmt = self.fmts.get(kind, self.fmts["info"])
-            if href:
+            if run and (href or fmt is not run_fmt):
+                c.insertText("\n".join(run), run_fmt)
+                run = []
+            if not first and not run:
+                c.insertBlock()
+            first = False
+            if not href:
+                run.append(text)
+                run_fmt = fmt
+            else:
                 body = text.lstrip(" ›")             # отступ и «›» не подчёркиваем
                 c.insertText(text[:len(text) - len(body)], fmt)
                 text = body
@@ -88,7 +101,9 @@ class Console(QPlainTextEdit):
                 fmt.setAnchorHref(href)
                 fmt.setFontUnderline(True)
                 fmt.setUnderlineColor(S.qc(T.ACCENT, 110))
-            c.insertText(text, fmt)
+                c.insertText(text, fmt)
+        if run:
+            c.insertText("\n".join(run), run_fmt)
         c.endEditBlock()
         if at_end:
             sb.setValue(sb.maximum())
@@ -392,8 +407,14 @@ class CareerPage(ScrollPage):
         row.addStretch(1)
         lay.addLayout(row)
         lay.addStretch(1)
+        self._shown = None                  # язык и числа, которые сейчас на экране
 
     def refresh(self, w):
+        look = (i18n.language(), w.rank_index, w.total_earned, w.delivered, w.fast_delivered, len(w.bots), len(w.desks),
+                w.income_mult, w.move_mult, w.work_mult, w.spawn_interval)
+        if look == self._shown:
+            return
+        self._shown = look
         last = len(C.RANKS) - 1
         for i, (row, mark, lbl, price) in enumerate(self.rank_rows):
             current = i == w.rank_index

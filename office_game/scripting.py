@@ -51,6 +51,7 @@ class RunContext:
         self.until = time.perf_counter() + SLICE_S      # до какого времени считать без отдыха
         self.grace = 0.0            # до какого времени не обращать внимания на занятый интерфейс
         self.has_turn = False       # держит runner._turn
+        self.thread = None          # номер потока бота (threading.get_ident)
 
     def alive(self):
         return self.runner.gen == self.gen
@@ -72,7 +73,7 @@ class BotAPI:
         ctx.check()
         cmd = ctx.world.submit(self._bot, name, args, alive=ctx.alive, where=ctx.runner.current_line(self._bot.id))
         ctx.runner._end_turn(ctx)
-        while not cmd.event.wait(0.1):
+        while not cmd.event.wait(1.0):      # остановка будит сама (cancel_all), это на всякий случай
             ctx.check()
         ctx.check()
         ctx.until = time.perf_counter() + SLICE_S       # пока ждал команду, уже отдохнул
@@ -131,7 +132,7 @@ class BotAPI:
 
     def say(self, text):
         self._ctx.check()
-        self._ctx.world.bot_say(self._bot, text)
+        self._ctx.world.bot_say(self._bot, str(text))      # __str__ игрока выполняем до world.lock
 
     def find_desk(self, kind=None):
         if not self._ctx.world.has("scanner"):
@@ -234,8 +235,81 @@ class OfficeAPI:
         return self._ctx.world.tick / C.TICKS_PER_SEC
 
 
+# --- слежение за кодом игрока ---
+# Python 3.12+: sys.monitoring включает события только в коде игрока. sys.settrace в любом потоке
+# включает их во всей программе: пока боты работают, код интерфейса идёт в 2–3 раза медленнее.
+# Останавливать и придерживать бота хватает на повторах цикла и на выходе из функций: без них
+# программа долго не считает. События на каждой строке нужны только на паузе.
+_watched = {}               # поток бота -> его RunContext
+_tool = None                # номер инструмента sys.monitoring; None — работаем через sys.settrace
+
+
+def _on_jump(code, offset, dest, ident=threading.get_ident, clock=time.perf_counter):
+    """Повтор цикла. Вызывается на каждом круге: держим как можно короче."""
+    if dest > offset:
+        return sys.monitoring.DISABLE       # прыжок вперёд — не цикл
+    ctx = _watched.get(ident())
+    if ctx is None:
+        return
+    runner = ctx.runner
+    if runner.gen != ctx.gen:
+        raise StopScript()
+    if runner.paused and dest < offset and _line_at(code, offset) == _line_at(code, dest):
+        runner._gate(ctx)                   # цикл в одну строку: события новой строки в нём нет
+    now = clock()
+    if now >= ctx.until or (runner.ui_busy and now >= ctx.grace) or 0 <= now - runner._ui_at < SOON_S:
+        runner._rest(ctx)
+
+
+def _on_leave(code, offset, _value):
+    """Выход из функции или yield: так останавливаются рекурсия и бесконечные генераторы."""
+    _on_jump(code, offset, offset)
+
+
+def _on_line(code, _line):
+    ctx = _watched.get(threading.get_ident())
+    if ctx is not None and ctx.runner.paused:
+        ctx.runner._gate(ctx)
+
+
+def _on_start(code, _offset):
+    ctx = _watched.get(threading.get_ident())
+    if ctx is not None:
+        ctx.runner._lines.setdefault(ctx.bot.id, sys._getframe(1))
+
+
+def _line_at(code, offset):
+    return next((line for start, end, line in code.co_lines() if start <= offset < end), None)
+
+
+def _start_monitoring():
+    """Занять номер в sys.monitoring. False: Python старше 3.12 или все номера заняты."""
+    global _tool
+    mon = getattr(sys, "monitoring", None)
+    if mon is None or _tool is not None:
+        return _tool is not None
+    tool = next((n for n in (4, 3, 5) if mon.get_tool(n) is None), None)    # 0–2: отладчик, coverage, профилировщик
+    if tool is None:
+        return False
+    mon.use_tool_id(tool, "bot-office")
+    ev = mon.events
+    for event, fn in ((ev.JUMP, _on_jump), (ev.PY_RETURN, _on_leave), (ev.PY_YIELD, _on_leave),
+                      (ev.LINE, _on_line), (ev.PY_START, _on_start)):
+        mon.register_callback(tool, event, fn)
+    _tool = tool
+    return True
+
+
+def _nested(code):
+    """Код модуля и всего, что в нём объявлено: функций, классов, lambda."""
+    out = [code]
+    for c in out:
+        out += [k for k in c.co_consts if isinstance(k, types.CodeType)]
+    return out
+
+
 def _make_tracer(ctx):
-    """Трассировка кода игрока в потоке бота:
+    """То же для Python 3.10 и 3.11. Трассировка кода игрока в потоке бота:
     - останавливает даже бесконечный цикл без команд бота;
     - помнит самый глубокий кадр кода игрока (runner.current_line берёт из него
       f_lineno, так что на каждой строке писать ничего не нужно);
@@ -296,7 +370,8 @@ class ScriptRunner:
         self._ui_at = 0.0              # когда интерфейс собирался проснуться
         self._turn = threading.Lock()  # чья очередь считать, см. _rest
         # --- пошаговое выполнение (см. office_game/debugger.py) ---
-        self._lines = {}               # id бота -> самый глубокий кадр кода игрока
+        self._lines = {}               # id бота -> кадр кода игрока, см. current_line
+        self._codes = []               # весь код запуска: на паузе в нём включаем события строк
         self._dbg = threading.Condition()
         self.paused = False            # на паузе боты ждут на границе строк
         self._waiting = set()          # id ботов, которые стоят на паузе прямо сейчас
@@ -336,15 +411,41 @@ class ScriptRunner:
         ctx.has_turn = self._turn.acquire(timeout=TURN_WAIT_S)
         ctx.until = now() + SLICE_S
 
+    # ------------------------------------------------------ слежение за кодом
+    def _watch(self, code):
+        """Включить события в коде игрока до его запуска. Возвращает этот же код."""
+        if _start_monitoring():
+            codes = _nested(code)
+            with self._dbg:                     # чтобы пауза не проскочила мимо нового окна
+                self._codes += codes
+                self._line_events(codes)
+        return code
+
+    def _line_events(self, codes):
+        """Под _dbg: события каждой строки нужны только на паузе, остальные — всегда."""
+        if _tool is None:
+            return
+        ev = sys.monitoring.events
+        events = ev.JUMP | ev.PY_RETURN | ev.PY_YIELD | ev.PY_START | (ev.LINE if self.paused else 0)
+        for code in codes:
+            sys.monitoring.set_local_events(_tool, code, events)
+
     # ------------------------------------------------------ отладка: API
     def current_line(self, bot_id):
         """(окно, строка), которую бот `bot_id` выполняет сейчас, или None.
         Окно — имя окна кода (None у безымянного запуска)."""
-        if bot_id not in self._alive:
+        ctx = self._alive.get(bot_id)
+        if ctx is None:
             return None
-        frame = self._lines.get(bot_id)
+        frame = self._lines.get(bot_id)         # settrace: самый глубокий кадр, monitoring: кадр модуля
         if frame is None:
             return None
+        if _tool is not None:
+            ident = ctx.thread
+            f = sys._getframe() if ident == threading.get_ident() else sys._current_frames().get(ident)
+            while f is not None and f.f_code.co_filename not in self.filenames:
+                f = f.f_back
+            frame = f or frame
         return self.filenames.get(frame.f_code.co_filename), frame.f_lineno
 
     def is_waiting(self, bot_id):
@@ -355,12 +456,14 @@ class ScriptRunner:
         """Поставить ботов на паузу: каждый остановится перед следующей строкой своего кода."""
         with self._dbg:
             self.paused = True
+            self._line_events(self._codes)
 
     def resume(self):
         """Снять паузу: все боты продолжают работу."""
         with self._dbg:
             self.paused = False
             self._step_bot = self._step_state = None
+            self._line_events(self._codes)
             self._dbg.notify_all()
 
     def step(self, bot_id):
@@ -449,6 +552,9 @@ class ScriptRunner:
         self.filenames = {filename: name}
         self.filenames.update({script_filename(k): k for k in self.modules})
         self._compiled = {}
+        self._codes = []
+        for code in compiled.values():
+            self._watch(code)
         self.code_obj = compiled[name]
         self.running = True
         self.world.reset_errors()
@@ -500,7 +606,7 @@ class ScriptRunner:
                 if locked:
                     raise PermissionError(tr("окно «{name}», строка {line}: {text}", name=name,
                                              line=locked[0], text=locked[1]))
-                self._compiled[name] = compile(self.modules[name], script_filename(name), "exec")
+                self._compiled[name] = self._watch(compile(self.modules[name], script_filename(name), "exec"))
             return self._compiled[name]
 
     def _make_import(self, ns, own_name):
@@ -540,7 +646,11 @@ class ScriptRunner:
             "print": bot_print,
         }
         own_builtins["__import__"] = self._make_import(ns, name)
-        sys.settrace(_make_tracer(ctx))
+        if _tool is None:
+            sys.settrace(_make_tracer(ctx))
+        else:
+            ctx.thread = threading.get_ident()
+            _watched[ctx.thread] = ctx
         try:
             exec(code_obj, ns)
             if ctx.alive():
@@ -566,7 +676,10 @@ class ScriptRunner:
                                    error=_with_original(why, original)), line, script)
                 self.world.set_error(bot)
         finally:
-            sys.settrace(None)
+            if _tool is None:
+                sys.settrace(None)
+            else:
+                _watched.pop(ctx.thread, None)
             self._end_turn(ctx)
             with self._dbg:
                 if self._alive.get(bot.id) is ctx:

@@ -4,6 +4,7 @@
 
 import os
 import sys
+import threading
 import traceback
 
 from . import i18n
@@ -84,6 +85,32 @@ def linux_warning():
     if find_library("xcb-cursor"):
         return None
     return tr("Если окно не появится: {command}", command="sudo apt install libxcb-cursor0")
+
+
+def wake_driver():
+    """Windows грузит драйвер видеокарты при первом обращении к OpenGL, это десятая доля секунды.
+    Спрашиваем заранее, в отдельном потоке: пока он грузится, игра читает свои модули."""
+    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM") == "offscreen" or \
+            os.environ.get("OFFICE_VIEW", "3d") != "3d":
+        return None
+    t = threading.Thread(target=_ask_driver, name="driver", daemon=True)
+    t.start()
+    return t
+
+
+def _ask_driver():
+    try:
+        import ctypes as ct
+        user, gdi, ptr = ct.WinDLL("user32"), ct.WinDLL("gdi32"), ct.c_void_p
+        user.GetDC.restype, user.GetDC.argtypes = ptr, [ptr]
+        user.ReleaseDC.argtypes = [ptr, ptr]
+        gdi.DescribePixelFormat.argtypes = [ptr, ct.c_int, ct.c_uint, ptr]
+        dc = user.GetDC(None)
+        if dc:
+            gdi.DescribePixelFormat(dc, 1, 0, None)     # только вопрос: сколько форматов умеет экран
+            user.ReleaseDC(None, dc)
+    except (ImportError, OSError, AttributeError):      # не вышло — драйвер загрузит сам Qt, как обычно
+        pass
 
 
 def message(title, steps, log=None):

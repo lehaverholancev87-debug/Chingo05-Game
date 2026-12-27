@@ -272,11 +272,14 @@ class Panel(QWidget):
         self.deleteLater()
 
     # ------------------------------------------------------------ рисование
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
         p = QPainter(self)
+        card, rad = self.card_rect(), T.RADIUS_L
+        if card.adjusted(rad, self.BAR_H + 2, -rad, -rad).contains(e.rect()):
+            p.fillRect(self.rect(), S.qc(self.FILL))       # обновилось что-то внутри: рамка и тень не видны
+            return
         p.setRenderHint(QPainter.Antialiasing)
         normal, active, _ = S.shadows()
-        card = self.card_rect()
         (active if self.active else normal).paint(p, card)
         r = QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5)
         path = S.rounded(r, T.RADIUS_L)

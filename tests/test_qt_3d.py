@@ -130,6 +130,17 @@ class WorkshopTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - t, 5)
         self.assertEqual(len(steps), 200)
 
+    def test_nothing_is_watched_after_the_work(self):
+        """Забытая слежка замедлила бы всю игру до самого выхода."""
+        for tracing in (False, True):               # True: как на Python старше 3.12
+            calls = []
+            with mock.patch.object(G, "_start_monitoring", lambda: not tracing and G._tool is not None), \
+                    mock.patch.object(G.sys, "settrace", calls.append):
+                self.shop.add(tracing, self.box)
+                self.assertTrue(wait_for(lambda: tracing in self.shop.ready))
+                self.assertTrue(wait_for(lambda: not G._builders))
+            self.assertTrue(not calls or calls[-1] is None, calls)
+
     def test_broken_model_is_left_to_the_frame(self):
         self.shop.add("bad", lambda: 1 / 0)
         self.shop.add("good", self.box)

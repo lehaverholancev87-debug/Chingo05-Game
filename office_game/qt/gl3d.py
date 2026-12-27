@@ -18,6 +18,7 @@ import statistics
 import struct
 import threading
 import time
+import types
 from array import array
 
 from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QSize
@@ -56,7 +57,7 @@ GL_TEXTURE_2D, GL_TEXTURE_BUFFER, GL_TEXTURE0 = 0x0DE1, 0x8C2A, 0x84C0
 GL_MIN_FILTER, GL_MAG_FILTER, GL_LINEAR = 0x2801, 0x2800, 0x2601
 GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_COLOR0 = 0x8D40, 0x8D00, 0x8CE0
 GL_RGBA8, GL_R8, GL_RGBA16F, GL_RGBA32F, GL_RENDERER = 0x8058, 0x8229, 0x881A, 0x8814, 0x1F01
-GL_R32F = 0x822E
+GL_R32F, GL_NEAREST, GL_DRAW_FRAMEBUFFER = 0x822E, 0x2600, 0x8CA9
 T_TEX, T_SHADOW, T_INST, T_AO, T_GEOM, T_BLOCK = range(6)         # номера текстурных входов
 SOFTWARE = ("llvmpipe", "softpipe", "swiftshader", "gdi generic", "basic render", "software")
 
@@ -581,9 +582,10 @@ class Mesh:
         return self
 
 
-def place(x=0.0, y=0.0, z=0.0, turn=0.0, scale=None, roll=0.0, pitch=0.0):
-    """Матрица модели: сдвиг, поворот вокруг вертикали (радианы), наклоны (градусы), размер."""
-    m = QMatrix4x4()
+def place(x=0.0, y=0.0, z=0.0, turn=0.0, scale=None, roll=0.0, pitch=0.0, on=None):
+    """Матрица модели: сдвиг, поворот вокруг вертикали (радианы), наклоны (градусы), размер.
+    on — матрица предмета, к которому модель приделана: это вдвое быстрее, чем on * place(...)."""
+    m = QMatrix4x4() if on is None else QMatrix4x4(on)
     m.translate(x, y, z)
     if turn:
         m.rotate(math.degrees(turn), 0, 0, 1)
@@ -634,12 +636,6 @@ class Program:
         for name, unit in units.items():
             self.int(name, unit)
 
-    def _new(self, name, value):
-        if self.last.get(name) == value:
-            return None
-        self.last[name] = value
-        return self.at(name)
-
     def at(self, name):
         """Номер параметра, чтобы менять его напрямую много раз за кадр."""
         if name not in self.loc:
@@ -647,20 +643,20 @@ class Program:
         return self.loc[name]
 
     def int(self, name, value):
-        loc = self._new(name, value)
-        if loc is not None:
-            self.pr.setUniformValue1i(loc, value)
+        if self.last.get(name) != value:
+            self.last[name] = value
+            self.pr.setUniformValue1i(self.at(name), value)
 
     def float(self, name, value):
-        loc = self._new(name, value)
-        if loc is not None:
-            self.pr.setUniformValue1f(loc, value)
+        if self.last.get(name) != value:
+            self.last[name] = value
+            self.pr.setUniformValue1f(self.at(name), value)
 
     def set(self, name, value):
         """Вектор или матрица."""
-        loc = self._new(name, value)
-        if loc is not None:
-            self.pr.setUniformValue(loc, value)
+        if self.last.get(name) != value:
+            self.last[name] = value
+            self.pr.setUniformValue(self.at(name), value)
 
 
 class Target:
@@ -777,6 +773,55 @@ class GpuClock:
             self.open, self.waiting = False, True
 
 
+# Уступать интерфейсу фоновая постройка должна часто, на входе в каждую функцию. Python 3.12+: sys.monitoring
+# включает события только в коде моделей. sys.settrace включает их во всей программе и, если поток закончился,
+# не сняв слежку, не выключает: весь код интерфейса потом идёт в 2-3 раза медленнее.
+_builders = {}                  # поток -> его Workshop
+_sources = []                   # модули, код которых строит модели
+_seen = set()                   # код, в котором события уже включены
+_tool = None                    # номер инструмента sys.monitoring; None — работаем через sys.settrace
+
+
+def watch(module):
+    """Код этого модуля строит модели: пока интерфейс занят, он ждёт."""
+    _sources.append(module)
+
+
+def _on_start(_code, _offset, ident=threading.get_ident):
+    shop = _builders.get(ident())
+    if shop is not None:
+        shop._yield()
+
+
+def _start_monitoring():
+    """Занять номер в sys.monitoring. False: Python старше 3.12 или номера заняты."""
+    global _tool
+    mon = getattr(sys, "monitoring", None)
+    if mon is None or _tool is not None:
+        return _tool is not None
+    tool = next((n for n in (5, 3) if mon.get_tool(n) is None), None)       # 4 — для программ ботов, см. scripting.py
+    if tool is None:
+        return False
+    mon.use_tool_id(tool, "office_game models")
+    mon.register_callback(tool, mon.events.PY_START, _on_start)
+    _tool = tool
+    return True
+
+
+def _watch_code(*things):
+    """Включить события в функциях, методах классов и во всём, что в них вложено."""
+    for x in things:
+        x = getattr(x, "__wrapped__", x)
+        if isinstance(x, type):
+            _watch_code(*(f for f in vars(x).values() if hasattr(f, "__code__")))
+            continue
+        code = getattr(x, "__code__", x)
+        if isinstance(code, types.CodeType) and code not in _seen:
+            _seen.add(code)
+            sys.monitoring.set_local_events(_tool, code, sys.monitoring.events.PY_START)
+            _watch_code(*code.co_consts)
+
+
 class Workshop:
     """Строит модели заранее в фоновом потоке, чтобы новый бот или ранг не задерживал кадр.
 
@@ -801,8 +846,8 @@ class Workshop:
         self.busy = False
         self.free.set()
 
-    def _yield(self, _frame, _event, _arg):
-        """Вызывается на входе в каждую функцию фонового потока (sys.settrace)."""
+    def _yield(self, *_trace):
+        """Вызывается на входе в каждую функцию, которая строит модель в фоновом потоке."""
         if self.busy and not self.urgent and time.perf_counter() >= self.grace:
             if not self.free.wait(self.WAIT_S):
                 self.grace = time.perf_counter() + self.GRACE_S
@@ -817,7 +862,22 @@ class Workshop:
                 threading.Thread(target=self._work, name="models", daemon=True).start()
 
     def _work(self):
-        sys.settrace(self._yield)
+        ident = threading.get_ident()
+        _builders[ident] = self
+        traced = not _start_monitoring()
+        try:
+            if traced:
+                sys.settrace(self._yield)
+            else:
+                own = [x for m in _sources for x in vars(m).values() if getattr(x, "__module__", None) == m.__name__]
+                _watch_code(Mesh, *own)
+            self._build_all()
+        finally:
+            if traced:
+                sys.settrace(None)
+            del _builders[ident]
+
+    def _build_all(self):
         while True:
             with self.lock:
                 if self.closed or not self.queue:
@@ -825,6 +885,8 @@ class Workshop:
                     return
                 self.now = next(iter(self.queue))
                 build, done = self.queue.pop(self.now), self.done
+            if _tool is not None:
+                _watch_code(build)
             try:
                 raw = build().data.tobytes()
             except Exception:                   # ошибку покажет обычная сборка в кадре
@@ -1045,16 +1107,16 @@ class Device:
         """Складывает модели кадра в буфер и делит их на группы: (модель, картинка, тень, начало, сколько)."""
         groups = {}
         for d in solid:
-            key = (d.tex is not None, id(d.mesh), id(d.tex), d.shadow)
-            if key in groups:
-                groups[key].append(d)
-            else:
+            key = (d.mesh, d.tex, d.shadow)
+            run = groups.get(key)
+            if run is None:
                 groups[key] = [d]
-        opaque = sorted(groups.items(), key=lambda g: g[0][0])      # картинки с прозрачностью — после моделей
-        runs = [g for _, g in opaque]
+            else:
+                run.append(d)
+        runs = sorted(groups.values(), key=lambda g: g[0].tex is not None)      # картинки с прозрачностью — после моделей
         first_clear, last = len(runs), None
         for d in clear:                                             # прозрачные: порядок важен
-            key = (id(d.mesh), id(d.tex))
+            key = (d.mesh, d.tex)
             if key == last:
                 runs[-1].append(d)
             else:
@@ -1078,14 +1140,16 @@ class Device:
 
     def _draw(self, pr, groups, shadow=False):
         draw, set_base, base_at = self.gx.glDrawArraysInstanced, pr.pr.setUniformValue1i, pr.at("uBase")
-        pool = None
+        pool = textured = None
         for (n, first, size), tex, casts, base, count in groups:
             if shadow:
                 if not casts:
                     continue
             else:
-                pr.int("uTextured", int(tex is not None))
-                if tex is not None:
+                if textured is not (tex is not None):
+                    textured = tex is not None
+                    pr.int("uTextured", int(textured))
+                if textured:
                     tex.bind()
             if n != pool:
                 self._vao(n).bind()
@@ -1228,7 +1292,9 @@ class Device:
         gl.glDepthMask(False)
         self._draw(pr, glass)
         gl.glDepthMask(True)
-        QOpenGLFramebufferObject.blitFramebuffer(tg.flat, tg.ms)
+        # не QOpenGLFramebufferObject.blitFramebuffer: он спрашивает у драйвера нынешний буфер и ждёт ответа
+        gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tg.flat.handle())
+        self.gx.glBlitFramebuffer(0, 0, *tg.size, 0, 0, *tg.size, GL_COLOR, GL_NEAREST)
         if tg.geom is not None:
             self._glow(tg)
         self.empty.bind()

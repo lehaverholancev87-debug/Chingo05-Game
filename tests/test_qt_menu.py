@@ -473,6 +473,16 @@ class QtMenuTest(unittest.TestCase):
         img = a.grab()
         self.assertFalse(img.isNull())
 
+    def test_background_appears_after_opening_minimized(self):
+        """Меню открыли в свёрнутом окне: фон рисуется, когда окно развернули до прежнего размера."""
+        m = self.make().menu
+        m._bg = None
+        m._fit_bg()
+        self.assertIsNotNone(m._bg)
+        ready = m._bg
+        m._fit_bg()                             # размер тот же: второй раз не рисуем
+        self.assertIs(m._bg, ready)
+
 
 @unittest.skipUnless(HAS_QT, "нет PySide6")
 class SavedWhenTest(unittest.TestCase):

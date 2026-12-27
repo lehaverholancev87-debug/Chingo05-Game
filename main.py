@@ -25,6 +25,10 @@ def start():
         from office_game.ui import run
         return run()
     from office_game import startup
+    for view in ("2d", "iso"):
+        if "--" + view in sys.argv[1:]:
+            os.environ["OFFICE_VIEW"] = view
+    startup.wake_driver()
     try:
         from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     except ImportError as e:            # PySide6 не установлен или сломан: запускаем Tk-версию
@@ -36,9 +40,6 @@ def start():
     warning = startup.linux_warning()
     if warning:
         print(warning, file=sys.stderr)
-    for view in ("2d", "iso"):
-        if "--" + view in sys.argv[1:]:
-            os.environ["OFFICE_VIEW"] = view
     from office_game.qt.app import run as run_qt
     return run_qt([a for a in sys.argv if a not in ("--qt", "--iso", "--2d")])
 

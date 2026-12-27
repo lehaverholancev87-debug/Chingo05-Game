@@ -95,6 +95,7 @@ class TreeCanvas(QWidget):
         self.money = 0
         self.hover = None
         self._sig = None
+        self._edges_sig, self._edges_now = None, []
         self._width = 0
         self._drag = None
         self.setMouseTracking(True)
@@ -144,15 +145,25 @@ class TreeCanvas(QWidget):
         return False
 
     # ---------------------------------------------------------------- рисование
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
+        """Рисуем только то, что попало в обновлённое место: дерево большое, а меняется обычно полоска."""
         if not self.pos:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        self._paint_edges(p)
-        self._paint_root(p)
-        for key in self.pos:
-            self._paint_node(p, key)
+        area = e.region()
+        self._paint_edges(p, area)
+        if area.intersects(self._box(self.root)):
+            self._paint_root(p)
+        for key, rect in self.pos.items():
+            if area.intersects(self._box(rect)):
+                self._paint_node(p, key)
+
+    @staticmethod
+    def _box(rect):
+        """Место карточки вместе с тенью и точкой ветки над ней."""
+        x, y, w, h = rect
+        return QRectF(x, y, w, h).toAlignedRect().adjusted(-8, -8, 8, 8)
 
     def _branch(self, x0, y0, x1, y1, through=()):
         """Плавная ветка сверху вниз; through — точки (x, y_верх, y_низ) прохода сквозь ряды."""
@@ -200,8 +211,13 @@ class TreeCanvas(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
 
-    def _paint_edges(self, p):
+    def _edges(self):
+        """Ветки [(путь, цвет, горит, место)] снизу вверх. Считаются заново, только если что-то купили
+        или сменилась ширина."""
         lv = self.world.levels
+        sig = (self._width, tuple(lv.get(k, 0) > 0 for k in self.pos))
+        if sig == self._edges_sig:
+            return self._edges_now
         rx, ry, rw, rh = self.root
         edges = []                                  # (вес для порядка, путь, цвет, горит)
         roots = [u["key"] for u in C.UPGRADES if not u.get("requires")]
@@ -229,8 +245,16 @@ class TreeCanvas(QWidget):
                 color, rank = EDGE_OPEN, 1
             edges.append((rank, self._route(src, dst, port), color, rank == 2))
         edges.sort(key=lambda e: e[0])
-        for _, path, color, lit in edges:
-            self._stroke(p, path, color, lit)
+        self._edges_sig = sig
+        self._edges_now = [(path, color, lit, path.boundingRect().toAlignedRect().adjusted(-6, -6, 6, 6))
+                           for _, path, color, lit in edges]
+        return self._edges_now
+
+    def _paint_edges(self, p, area):
+        lv = self.world.levels
+        for path, color, lit, rect in self._edges():
+            if area.intersects(rect):
+                self._stroke(p, path, color, lit)
         # узлы на концах веток
         p.setPen(Qt.NoPen)
         for k in self.pos:

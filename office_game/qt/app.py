@@ -10,7 +10,7 @@ import queue
 import sys
 import time
 
-from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QEvent, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
 
@@ -76,6 +76,7 @@ DEFAULT_SIZE = (1360, 860)
 REST_MS, REST_SHARE = 1, 0.25   # после кадра интерфейс отдыхает не меньше этого (и этой доли кадра): очередь ботов
 HIDDEN_MS = 16                  # офис не виден, кадров нет: так часто идёт игровой цикл
 LOST_MS = 50                    # кадр заказан, но так и не показан: дольше не ждём
+WATCHED = frozenset((QEvent.UpdateRequest, QEvent.KeyPress, QEvent.MouseButtonPress, QEvent.MouseMove))
 SWITCH_S = 0.001        # как быстро боты уступают интерпретатор: обычные 5 мс — треть кадра
 BACKUP_NAME = "save.backup.json"      # сюда старые версии копировали игру перед «Новой игрой»
 
@@ -906,7 +907,7 @@ class App(QWidget):
         data["help_seen"] = sorted(self.help_seen)
         tmp = self.save_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
+            f.write(json.dumps(data, ensure_ascii=False, indent=1))     # втрое быстрее, чем json.dump в файл
         os.replace(tmp, self.save_path)
         self._save_failed = False
 
@@ -1083,14 +1084,11 @@ class App(QWidget):
         self.console = con
 
     def drain_log(self):
-        items = []
-        while True:
-            try:
-                items.append(self.logq.get_nowait())
-            except queue.Empty:
-                break
-        if not items:
+        if self.logq.empty():
             return
+        with self.logq.mutex:           # всё разом: пока берём по одной, боты успевают дописать ещё
+            items = list(self.logq.queue)
+            self.logq.queue.clear()
         for con in self.consoles:
             con.add([(t, k, s if k == "hint" else None) for t, k, _, s in items])
         for text, kind, line, script in items:
@@ -1120,7 +1118,8 @@ class App(QWidget):
     def panels_changed(self, moved=False):
         if not self.panels or "help" not in self.panels:
             return
-        self.refresh_menu()
+        if not moved:                   # меню окон от их места не зависит
+            self.refresh_menu()
         self.refresh_codebar()
         self.desk.relayout()
 
@@ -1210,6 +1209,8 @@ class App(QWidget):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t not in WATCHED:            # сюда приходит каждое событие программы: лишние отпускаем сразу
+            return False
         if t == ev.Type.UpdateRequest and obj is self and not self._drawing and self.desk.scene is not None \
                 and self.devicePixelRatioF() < 1:
             # Масштаб 90%: Qt отправляет в видеокарту прямоугольник изменений, забыв его уменьшить, и левый
@@ -1701,11 +1702,23 @@ class App(QWidget):
         self._check_trial()
         self.tell_rank()
         self._play_events()
-        self._drawing = self.desk.request_frame()
+        self._drawing = False
         self.drain_log()
         self._do_chores(now)
+        self._show_changes()
+        self._drawing = self.desk.request_frame()
         # следующий круг начнётся, когда этот кадр окажется на экране, см. _presented
         self.timer.start(LOST_MS if self._drawing else max(HIDDEN_MS, round(self._period * 1000)))
+
+    def _show_changes(self):
+        """Показать то, что поменялось в окнах, до кадра офиса. Если отдать Qt и то и другое сразу, он
+        перерисует целиком все окна над 3D-сценой, даже когда в сводке сменилась одна цифра."""
+        if self.desk.scene is None:
+            return
+        frames = self._fps_count
+        QCoreApplication.sendPostedEvents(None, QEvent.LayoutRequest)       # перестановки тоже войдут сюда
+        QCoreApplication.sendPostedEvents(self, QEvent.UpdateRequest)
+        self._fps_count = frames        # это был не кадр офиса
 
     def _play_events(self):
         events = self.world.events
