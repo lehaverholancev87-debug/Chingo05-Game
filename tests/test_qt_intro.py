@@ -6,11 +6,12 @@ from unittest import mock
 
 from office_game import i18n
 from tests import test_qt_menu as base
-from tests.test_qt_menu import HAS_QT, QApplication, pump
+from tests.test_qt_menu import HAS_QT, pump
 
 if HAS_QT:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QApplication
 
     from office_game.qt import intro as I
     from office_game.qt.settings import Settings

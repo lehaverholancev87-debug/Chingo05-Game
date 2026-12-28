@@ -25,7 +25,13 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m unittest -v 2>&1 | tee test.log
+          # Каждый файл в своём процессе: Tk и Qt в одном процессе мешают друг другу
+          failed=0
+          for f in tests/test_*.py; do
+            name=$(basename "$f" .py)
+            python -m unittest -v "tests.$name" 2>&1 | tee -a test.log || failed=1
+          done
+          exit $failed
       - name: Show failures
         if: failure()
         shell: bash
