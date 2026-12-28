@@ -7,13 +7,15 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
     os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
     HAS_QT = True
 except ImportError:
@@ -308,6 +310,106 @@ class QtUiTest(unittest.TestCase):
                 self.assertGreater(y, pos[r][1])
             self.assertGreater(y, root[1] + root[3])
 
+    def test_rows_too_wide_for_the_window_move_down(self):
+        """Лишняя карточка в ряду не заставляет прокручивать магазин вбок: конец ветки спускается ниже."""
+        from office_game.qt import shop
+        extra = {"key": "extra", "title": "x", "desc": "", "base": 1, "growth": 1, "max": 1,
+                 "requires": ["desk_ai", "cpu"]}
+        with mock.patch.object(C, "UPGRADES", [*C.UPGRADES, extra]), \
+                mock.patch.dict(C.UPGRADE_BY_KEY, {"extra": extra}):
+            for width in (704, 900, 1200):
+                pos, rows, _, (cw, _) = shop._layout(width)
+                self.assertLessEqual(cw, width)
+                self.assertEqual(sorted(k for r in rows.values() for k in r), sorted(pos))
+                for r in extra["requires"]:
+                    self.assertGreater(pos["extra"][1], pos[r][1])
+
+    def test_arrows_point_at_what_they_unlock(self):
+        from PySide6.QtCore import QRectF
+        a = self.app
+        a.panels["shop"].show()
+        tree = a.tree
+        for width in (500, 704, 900, 1200):
+            tree.set_width(width)
+            links = {(e.src, e.dst) for e in tree.edges}
+            self.assertEqual(links, {(r, u["key"]) for u in C.UPGRADES for r in u["requires"] or [None]})
+            tips = [(e.tip.x(), e.tip.y()) for e in tree.edges]
+            for i, (x, y) in enumerate(tips):               # наконечники не закрывают друг друга
+                self.assertTrue(all(abs(x - x2) > 12 for x2, y2 in tips[i + 1:] if y2 == y))
+            for e in tree.edges:
+                x, y, w, _ = tree.pos[e.dst]
+                self.assertEqual(e.tip.y(), y)
+                self.assertTrue(x < e.tip.x() < x + w)
+                for k, box in tree.pos.items():             # линия не проходит под чужой карточкой
+                    if k != e.src:
+                        self.assertFalse(e.path.intersects(QRectF(*box)) and any(
+                            QRectF(*box).contains(e.path.pointAtPercent(i / 200)) for i in range(201)), (width, e.src, e.dst, k))
+
+    def test_tree_shows_what_the_purchase_changes(self):
+        from office_game.qt.shop import effects
+        w = self.app.world
+        self.assertEqual([x[1:] for x in effects(w, "motors")], [("100%", "120%")])
+        self.assertEqual([x[1:] for x in effects(w, "hire")], [("1", "2")])
+        self.assertEqual([x[1:] for x in effects(w, "battery")], [("100", "150")])
+        w.levels["cpu"] = C.UPGRADE_BY_KEY["cpu"]["max"]
+        self.assertEqual([x[1:] for x in effects(w, "cpu")], [("250%", None)])
+        self.assertEqual(w.levels["motors"], 0)             # сам мир не тронут
+
+    def test_tree_refuses_with_a_reason(self):
+        a = self.app
+        a.world.money = 0
+        a.panels["shop"].show()
+        heard = []
+        a.sounds.play = heard.append
+        self.assertFalse(a.tree.buy_key("hire"))
+        self.assertEqual((a.tree.notice, heard), ("hire", ["deny"]))
+        a.world.money = 1000
+        self.assertTrue(a.tree.buy_key("hire"))
+        self.assertIsNone(a.tree.notice)
+        self.assertFalse(a.tree.buy_key("loops"))           # уже куплено: это не отказ
+        self.assertIsNone(a.tree.notice)
+
+    def test_tree_works_from_the_keyboard(self):
+        from PySide6.QtTest import QTest
+        a = self.app
+        a.world.money = 1000
+        a.panels["shop"].show()
+        tree = a.tree
+        self.assertIs(QApplication.focusWidget() or tree, tree)
+        QTest.keyClick(tree, Qt.Key_Down)
+        self.assertEqual(tree.hover, "desk_doc")            # первая, которую можно купить
+        QTest.keyClick(tree, Qt.Key_Left)
+        self.assertEqual(tree.hover, "loops")
+        QTest.keyClick(tree, Qt.Key_Right)
+        QTest.keyClick(tree, Qt.Key_Return)
+        self.assertEqual(a.world.levels["desk_doc"], 1)
+        QTest.keyClick(tree, Qt.Key_M, Qt.NoModifier)       # остальные клавиши — по-прежнему окна
+        self.assertFalse(a.panels["shop"].visible)
+
+    def test_tree_animation_stops_by_itself(self):
+        a = self.app
+        a.timer.stop()                                      # деньги и уровни меняет только тест
+        a.world.levels.update({k: 0 for k in a.world.levels})
+        a.world.money = 45
+        a.panels["shop"].show()
+        tree = a.tree
+        tree.anim_on = lambda: True
+        tree.set_world(a.world)
+        self.assertTrue(pump_until(lambda: not tree._timer.isActive()))
+        self.assertTrue(tree.buy_key("desk_doc"))
+        kinds = {(kind, getattr(what, "dst", what)) for kind, what, _, _ in tree._fx}
+        self.assertEqual(kinds, {("bought", "desk_doc"), ("run", "desk_code"), ("run", "cpu"),
+                                 ("opened", "desk_code"), ("opened", "cpu")})
+        self.assertTrue(tree._timer.isActive())
+        tree._set_hover("cpu")
+        self.assertTrue(pump_until(lambda: not tree._timer.isActive(), 6000))
+        self.assertEqual((tree._fx, tree._lift["cpu"]), ([], 1.0))
+        tree.anim_on = lambda: False                        # «Анимации» выключены: всё сразу на местах
+        tree._set_hover(None)
+        self.assertEqual((tree._timer.isActive(), tree._lift["cpu"]), (False, 0.0))
+        tree.buy_key("motors")
+        self.assertEqual(tree._fx, [])
+
     # ------------------------------------------------------------ подсказки
     def test_hints_listed_in_output_and_open_in_window(self):
         from PySide6.QtTest import QTest
@@ -498,7 +600,7 @@ class QtUiTest(unittest.TestCase):
         QTest.keyClick(a, Qt.Key_Tab)
         QApplication.processEvents()
         self.assertTrue(menu.isVisible())
-        self.assertEqual([t.name for t in menu.tiles], ["output", "shop", "quests", "career", "trials", "help"])
+        self.assertEqual([t.name for t in menu.tiles], ["output", "shop", "quests", "career", "trials", "bots", "help"])
         rects = [i.rect for i in menu.all]
         self.assertTrue(all(menu.card.contains(r) for r in rects))
         self.assertFalse(any(p.intersects(q) for i, p in enumerate(rects) for q in rects[:i]))
@@ -535,6 +637,118 @@ class QtUiTest(unittest.TestCase):
         QApplication.processEvents()
         self.assertTrue(a.launcher.isVisible())
         a.launcher.close_menu()
+
+    def test_bot_colors(self):
+        from PySide6.QtTest import QTest
+        from office_game.qt.office import bot_color
+        a = self.app
+        a.world.levels["hire"] = 1
+        a.world._add_bot()
+        page, new = a.bots_page, C.BOT_PALETTE[-1]
+        a.show_bot_colors(2)                                # так открывает окно щелчок по боту
+        self.assertTrue(a.panels["bots"].visible)
+        self.assertEqual([c.bot_id for c in page.chips if c.selected], [2])
+        QTest.mouseClick(page.swatches[-1], Qt.LeftButton)
+        self.assertEqual([b.color for b in a.world.bots], [C.BOT_COLORS[0], new])
+        self.assertEqual([s.color for s in page.swatches if s.isChecked()], [new])
+        self.assertEqual(a.bot_color(2), bot_color(new))
+        a.refresh_debug()
+        self.assertEqual(a.debug_bar.chips[1].color, bot_color(new))
+        a.start_trial("crowd")
+        self.assertEqual(a.world.bots[1].color, new)        # в испытании тот же цвет
+        a.leave_trial()
+        page.btn_reset.click()
+        self.assertEqual(a.world.bots[1].color, C.BOT_COLORS[1])
+        self.assertFalse(page.btn_reset.isEnabled())
+
+    def on_screen(self, x, y):
+        from PySide6.QtCore import QPoint
+        d = self.app.desk
+        ox, oy = d.origin()
+        return QPoint(round(ox + x * d.cam_z), round(oy + y * d.cam_z))
+
+    def click_office(self, x, y):
+        from PySide6.QtTest import QTest
+        QTest.mouseClick(self.app.desk, Qt.LeftButton, pos=self.on_screen(x, y))
+
+    def quiet_office(self):
+        """Часы стоят, окна закрыты, бот на пустой клетке."""
+        a = self.app
+        a.timer.stop()
+        a.close_all()
+        a.world.bots[0].x, a.world.bots[0].y = 9, 4
+        a.desk.grab()
+        return a, a.desk
+
+    def test_click_on_bot_opens_its_card(self):
+        from PySide6.QtTest import QTest
+        a, d = self.quiet_office()
+        x0, y0, x1, y1 = d.renderer.spots[1]
+        at = self.on_screen(x1, y1 + 6)                     # голова выше клетки, но это тоже бот
+        QTest.mousePress(d, Qt.LeftButton, pos=at)
+        d.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(at.x() + 60, at.y()), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        QTest.mouseRelease(d, Qt.LeftButton, pos=at)
+        self.assertFalse(d.card.isVisible())                # тащили офис, а не щёлкали
+        self.click_office(x1, y1 + 6)
+        self.assertTrue(d.card.isVisible())
+        self.assertTrue(a.world.bots[0].speech)
+        self.assertEqual(d.renderer.moments.live[-1].kind, "cheer")
+        self.assertFalse(d.card.b_treat.isEnabled())        # энергия полная
+        a.world.bots[0].energy = 10
+        d.refresh_hover()
+        d.card.b_treat.click()
+        self.assertEqual(a.world.bots[0].energy, 35)
+        self.assertFalse(d.card.b_treat.isEnabled())
+        d.card.b_code.click()
+        self.assertTrue(a.scripts["main"].visible)
+        self.click_office(x1, y1 + 6)
+        d.card.b_color.click()
+        self.assertTrue(a.panels["bots"].visible)
+
+    def test_card_closes(self):
+        a, d = self.quiet_office()
+        for close in (lambda: self.click_office(*d.renderer.cell_center(1, 7)), lambda: d.zoom_by(1.1),
+                      lambda: a.handle_key(Qt.Key_Escape), d.card.b_close.click, lambda: a.start_trial("crowd")):
+            d.fit_view()
+            d.grab()
+            x0, y0, x1, y1 = d.renderer.spots[1]
+            self.click_office(x1, y1 + 6)
+            self.assertTrue(d.card.isVisible())
+            close()
+            self.assertFalse(d.card.isVisible())
+        self.assertFalse(a.in_menu)
+
+    def test_click_on_things(self):
+        a, d = self.quiet_office()
+        w = a.world
+        w.inbox.clear()
+        inbox = d.renderer.cell_center(*C.INBOX_POS)
+        self.click_office(*inbox)
+        self.click_office(*inbox)                           # второй раз клиент ещё не готов
+        self.assertEqual(len(w.inbox), 1)
+        self.assertIn(str(C.CALL_S), d.hover_pill.text)
+        w.bots[0].energy = 10
+        self.click_office(*d.renderer.cell_center(*C.COFFEE_POS))
+        self.assertEqual(w.bots[0].energy, 35)
+        w.find = {"x": 5, "y": 4, "born": w.tick - 20, "until": w.tick + 200, "amount": 12}
+        d.grab()
+        money = w.money
+        self.click_office(*d.renderer.cell_center(5, 4))
+        self.assertEqual((w.money, w.find), (money + 12, None))
+        d.grab()
+        self.click_office(*d.renderer.cell_center(*C.DESK_SLOTS[-1]))
+        self.assertTrue(a.panels["shop"].visible)
+        a.close_all()
+        d.grab()
+        self.click_office(*d.renderer.cell_center(*C.OUTBOX_POS))
+        self.assertTrue(a.panels["career"].visible)
+
+    def test_pointer_shows_what_can_be_clicked(self):
+        a, d = self.quiet_office()
+        for pos, shape in ((C.INBOX_POS, Qt.PointingHandCursor), ((2, 7), Qt.ArrowCursor)):
+            at = self.on_screen(*d.renderer.cell_center(*pos))
+            d.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(at), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+            self.assertEqual(d.cursor().shape(), shape)
 
     def test_camera_zoom_keeps_point(self):
         d = self.app.desk

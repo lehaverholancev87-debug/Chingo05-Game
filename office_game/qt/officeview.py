@@ -14,18 +14,21 @@ import time
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
                            QRegion)
-from PySide6.QtWidgets import QHBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import config as C
 from ..i18n import language, tr
 from . import style as S
 from . import glview, theme as T
-from .office import ROOM_R
-from .widgets import Button
+from .office import ROOM_R, bot_color
+from .moments import HAZE
+from .widgets import Button, IconLabel, label
 
 ZOOM_MIN, ZOOM_MAX = 0.6, 4.0
 ZOOM_STEP = 1.15
 DRAG_SLOP = 4
+BUBBLE_H = 46               # реплика над головой бота: карточка встаёт выше неё
+BOT_R, FIND_R = 17, 20      # как близко к боту и к монете надо попасть мышью, в единицах картинки
 ORBIT_SPEED = 0.006         # радиан на пиксель, когда правой кнопкой крутят 3D-сцену
 GAP = T.SP4
 
@@ -315,6 +318,117 @@ class ZoomBar(Floating):
         self.paint_card(p)
 
 
+def doing(b):
+    """Чем бот занят, словами."""
+    c = b.cmd
+    what = c.name if c is not None and c.result is None else None
+    kind = C.TASK_TYPES[b.task.kind]["name"] if b.task is not None else ""
+    if b.error:
+        return tr("Ошибка в программе")
+    if what == "work":
+        return tr("Работает: «{kind}»", kind=kind)
+    if what == "drink":
+        return tr("Пьёт кофе")
+    if b.task is not None:
+        return tr("Несёт «{kind}» на отправку", kind=kind) if b.task.done else tr("Несёт «{kind}» к столу", kind=kind)
+    return tr("Без задачи") if c is not None else tr("Ждёт программу")
+
+
+class BotCard(Floating):
+    """Карточка бота, по которому щёлкнули: чем занят, энергия, кофе, цвет и код."""
+
+    W, H = 292, 118
+    BAR_Y = 62
+
+    def __init__(self, desk):
+        super().__init__(desk, self.W, self.H)
+        self.bot_id = None
+        self.frac = 1.0                 # доля энергии
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(self.PAD + 14, self.PAD + 8, self.PAD + 10, self.PAD + 12)
+        lay.setSpacing(0)
+        head = QHBoxLayout()
+        head.setSpacing(T.SP2)
+        self.picture = IconLabel("bot", T.ACCENT, 28)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        self.lbl_name = label("", size=11)
+        self.lbl_doing = label("", "muted", size=9)
+        names.addWidget(self.lbl_name)
+        names.addWidget(self.lbl_doing)
+        self.b_close = Button("", "close", "ghost", tip=tr("Закрыть"), height=26)
+        self.b_close.clicked.connect(self.hide)
+        head.addWidget(self.picture)
+        head.addLayout(names, 1)
+        head.addWidget(self.b_close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        row.setSpacing(T.SP1)
+        self.b_treat = Button(tr("Угостить"), "cup", "secondary", tip=tr("Чашка кофе: четверть запаса энергии"))
+        self.b_color = Button(tr("Цвет"), "pen", "ghost", tip=tr("Перекрасить робота"))
+        self.b_code = Button(tr("Код"), "code", "ghost", tip=tr("Открыть программу этого бота"))
+        self.b_treat.clicked.connect(lambda: desk.app.treat_bot(self.bot_id))
+        self.b_color.clicked.connect(lambda: desk.app.show_bot_colors(self.bot_id))
+        self.b_code.clicked.connect(lambda: desk.app.show_bot_code(self.bot_id))
+        row.addWidget(self.b_treat, 1)
+        row.addWidget(self.b_color)
+        row.addWidget(self.b_code)
+        lay.addLayout(row)
+        self.hide()
+
+    def open(self, bot_id, x, y):
+        """Показать карточку над точкой (x, y) стола, а если сверху нет места, то под ней."""
+        self.bot_id = bot_id
+        if not self.refresh():
+            return
+        ww, wh = self.desk.size_wh()
+        left, right = self.desk.edge_insets(band=(y - self.H, y))
+        lo, hi = left + GAP, ww - right - self.W - GAP
+        top = y - self.H - BUBBLE_H * self.desk.cam_z
+        if top < self.desk.fit_top():
+            top = y + 70 * self.desk.cam_z
+        self.place(max(lo, min(hi, x - self.W / 2)) if hi > lo else max(0, min(ww - self.W, x - self.W / 2)),
+                   max(GAP, min(wh - self.H - GAP, top)))
+        self.show()
+        self.raise_()
+
+    def refresh(self):
+        """Обновить надписи. False: такого бота в этом офисе нет."""
+        w = self.desk.app.world
+        with w.lock:
+            b = next((b for b in w.bots if b.id == self.bot_id), None)
+            if b is None:
+                self.hide()
+                return False
+            what, color = doing(b), b.color
+            frac = max(0.0, min(1.0, b.energy / w.max_energy))
+            wait = w.treat_wait(b.id)
+        self.picture.set(color=bot_color(color))
+        self.lbl_name.setText(tr("Бот {n}", n=self.bot_id))
+        self.lbl_doing.setText(what)
+        self.b_treat.setText(tr("Кофе через {n} с", n=wait) if wait else tr("Угостить"))
+        self.b_treat.setEnabled(wait == 0)
+        if frac != self.frac:
+            self.frac = frac
+            self.update()
+        return True
+
+    def paintEvent(self, e):
+        if self.only_shadow(e):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.paint_card(p)
+        bar = QRectF(r.x() + 14, r.y() + self.BAR_Y - 6, r.width() - 28, 5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(S.qc(T.SURFACE_3))
+        p.drawRoundedRect(bar, 2.5, 2.5)
+        if self.frac > 0:
+            p.setBrush(S.qc(T.GOOD if self.frac > 0.5 else T.WARN if self.frac > 0.2 else T.BAD))
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(5, bar.width() * self.frac), 5), 2.5, 2.5)
+
+
 # ------------------------------------------------------------- рабочий стол
 class OfficeView(QWidget):
     presented = Signal()                # кадр офиса показан
@@ -342,6 +456,7 @@ class OfficeView(QWidget):
         self.stats = StatsCard(self)
         self.hover_pill = HoverPill(self)
         self.zoombar = ZoomBar(self)
+        self.card = BotCard(self)
         self.zoombar.b_out.clicked.connect(lambda: self.zoom_by(1 / ZOOM_STEP))
         self.zoombar.b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
         self.zoombar.b_fit.clicked.connect(self.fit_view)
@@ -486,6 +601,7 @@ class OfficeView(QWidget):
 
     def _camera_changed(self):
         self.zoombar.set_zoom(self.cam_z)
+        self.card.hide()                # бот на экране уже в другом месте
         if self.mouse_xy:
             self.pick_cell(*self.mouse_xy)
         self.touch()
@@ -582,8 +698,89 @@ class OfficeView(QWidget):
             self.update_hover()
             self.touch()
 
+    def _to_picture(self, sx, sy, x, y):
+        """Расстояние от мыши до точки картинки, в единицах картинки."""
+        mx, my = self.screen_to_world(sx, sy)
+        return math.hypot(mx - x, my - y)
+
+    def target(self, sx, sy):
+        """На что можно нажать в этой точке: (что, номер бота или None), иначе None."""
+        w = self.app.world
+        cell = self.renderer.cell_at(*self.screen_to_world(sx, sy))
+        with w.lock:
+            bots = {b.id: (b.x, b.y) for b in w.bots}
+            find, desk = w.find, w.desk_at(*cell) if cell else None
+            worker = desk.user.id if desk is not None and desk.user is not None else None
+        if find and (cell == (find["x"], find["y"]) or
+                     self._to_picture(sx, sy, *self.renderer.find_at(find)) <= FIND_R):
+            return "find", None
+        near = []
+        for i, (x0, y0, x1, y1) in self.renderer.spots.items():
+            if i in bots:                       # расстояние до бота: до отрезка от ног к макушке
+                mx, my = self.screen_to_world(sx, sy)
+                dx, dy = x1 - x0, y1 - y0
+                k = max(0.0, min(1.0, ((mx - x0) * dx + (my - y0) * dy) / (dx * dx + dy * dy or 1)))
+                near.append((self._to_picture(sx, sy, x0 + dx * k, y0 + dy * k), i))
+        if near and min(near)[0] <= BOT_R:
+            return "bot", min(near)[1]
+        if cell == C.INBOX_POS:
+            return "inbox", None
+        if cell == C.OUTBOX_POS:
+            return "outbox", None
+        if cell == C.COFFEE_POS:
+            return "coffee", None
+        if worker is not None:
+            return "bot", worker
+        if desk is None and cell in C.DESK_SLOTS:
+            return "slot", None
+        return None
+
+    def hint(self, target):
+        """Что будет, если нажать."""
+        what, bot = target
+        w = self.app.world
+        if what == "find":
+            return tr("подобрать монету")
+        if what == "bot":
+            return tr("подбодрить бота {n}", n=bot)
+        if what == "slot":
+            return tr("открыть магазин")
+        if what == "outbox":
+            return tr("открыть карьеру")
+        if not w.HELP:
+            return ""
+        if what == "coffee":
+            i = w.thirsty()
+            return "" if i is None else tr("угостить бота {n}", n=i)
+        wait = w.call_wait()
+        if wait is None:
+            return ""
+        return tr("клиент ответит через {n} с", n=wait) if wait else tr("позвать клиента")
+
+    def refresh_hover(self):
+        """Боты ходят и без мыши: раз в несколько кадров сверяем подсказку, курсор и карточку."""
+        if self.hover_cell:
+            self.update_hover()
+        self._update_cursor()
+        if self.card.isVisible():
+            self.card.refresh()
+
+    def _update_cursor(self):
+        if self._pan or self._orbit:
+            return
+        if self.mouse_xy and self.target(*self.mouse_xy):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+
+    def burst(self, kind, x, y, bot_id=None, color=T.GOLD):
+        """Показать искры в клетке: игрок что-то сделал мышью."""
+        self.renderer.moments.add(kind, x, y, time.perf_counter() - self.t0, bot_id, color)
+        self.touch()
+
     def clear_hover(self):
         self.mouse_xy = None
+        self.unsetCursor()
         if self.hover_cell is not None:
             self.hover_cell = None
             self.touch()
@@ -612,6 +809,10 @@ class OfficeView(QWidget):
         with w.lock:
             bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
         extra = tr("   ·   боты: {bots}", bots=", ".join(bots)) if bots else ""
+        target = self.target(*self.mouse_xy) if self.mouse_xy else None
+        action = self.hint(target) if target else ""
+        if action:
+            extra += tr("   ·   щелчок: {action}", action=action)
         self.hover_pill.set_text(tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))
         if not self.hover_pill.isVisible():
             self.hover_pill.show()
@@ -652,11 +853,35 @@ class OfficeView(QWidget):
             self.clamp_camera()
             return
         self.pick_cell(pos.x(), pos.y())
+        self._update_cursor()
 
     def mouseReleaseEvent(self, e):
         if self._pan or self._orbit:
+            click = self._pan and self._pan[0] == Qt.LeftButton and not self._pan[-1]
             self._pan = self._orbit = None
             self.unsetCursor()
+            if click:
+                self.click(e.position().x(), e.position().y())
+
+    def click(self, sx, sy):
+        """Щёлкнули по офису: сделать то, что обещала подсказка."""
+        self.mouse_xy = sx, sy
+        self.pick_cell(sx, sy)
+        target = self.target(sx, sy)
+        self.card.hide()
+        if target is None:
+            return
+        what, bot = target
+        app = self.app
+        if what == "bot":
+            app.cheer_bot(bot)
+            x0, y0, x1, y1 = self.renderer.spots.get(bot, (*self.screen_to_world(sx, sy),) * 2)
+            ox, oy = self.origin()
+            self.card.open(bot, ox + x1 * self.cam_z, oy + min(y0, y1) * self.cam_z)
+        else:
+            {"find": app.pick_find, "inbox": app.call_client, "coffee": app.treat_thirsty,
+             "slot": app.panels["shop"].show, "outbox": app.panels["career"].show}[what]()
+        self.refresh_hover()
 
     def leaveEvent(self, e):
         if not self._pan and not self._orbit:
@@ -675,6 +900,8 @@ class OfficeView(QWidget):
         """Где на экране сейчас что-то движется (QRect). Вокруг 3D-острова пусто: пока там нет
         реплик, монет и баннера, перерисовывать пустоту и плашки над ней незачем."""
         w = self.app.world
+        if self.renderer.moments.arrivals:
+            return self.rect()                  # корабль с новым ботом прилетает из-за края экрана
         if not self.can_orbit() or w.banner:
             return self.world_rect()
         project = self.renderer.project
@@ -685,6 +912,15 @@ class OfficeView(QWidget):
             for y in (0, C.GRID_H):
                 px, py = project(x, y, 1.45)
                 l, t, r, b = min(l, px - 32), min(t, py - up), max(r, px + 32), max(b, py)
+        moments = self.renderer.moments
+        if moments.on:
+            if any(m.kind == "firework" for m in moments.live):
+                return self.rect()              # салют взлетает выше острова
+            x0, y0, x1, y1, top = HAZE
+            for x in (x0, x1):                  # бабочки, огоньки, дым и искры
+                for y in (y0, y1):
+                    px, py = project(x, y, top)
+                    l, t, r, b = min(l, px), min(t, py), max(r, px), max(b, py)
         for bot in bots:                        # реплики над головами
             if bot.speech and bot.speech_until >= w.tick:
                 c, half = bot.cmd, 60 + 6 * len(bot.speech)
@@ -692,8 +928,8 @@ class OfficeView(QWidget):
                 for x, y in cells:
                     px, py = project(x + 0.5, y + 0.5, 1.45)
                     l, t, r = min(l, px - half), min(t, py - 80), max(r, px + half)
-        if w.floaters:                          # монеты и «+$» над «Отправкой»
-            px, py = project(C.OUTBOX_POS[0] + 0.5, C.OUTBOX_POS[1] + 0.5)
+        for f in list(w.floaters):              # монеты и «+$» над «Отправкой» и находкой
+            px, py = project(f["x"] + 0.5, f["y"] + 0.5)
             l, t, r, b = min(l, px - 130), min(t, py - 180), max(r, px + 130), max(b, py + 80)
         ox, oy = self.origin()
         z = self.cam_z
@@ -766,6 +1002,7 @@ class OfficeView(QWidget):
         p.translate(*self.origin())
         p.scale(self.cam_z, self.cam_z)
         w = self.app.world
+        self.renderer.moments.on = getattr(self.app, "animations", True)
         with w.lock:
             self.renderer.paint(p, w, self.frac, time.perf_counter() - self.t0, self.hover_cell)
         if getattr(self.renderer, "lost", False):

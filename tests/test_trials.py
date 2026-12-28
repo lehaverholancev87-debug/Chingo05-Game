@@ -31,6 +31,7 @@ class TrialWorldTest(unittest.TestCase):
             self.assertEqual([d.kind for d in w.desks], t["desks"], t["id"])
             self.assertEqual({k: w.levels[k] for k in t["levels"]}, t["levels"])
             self.assertTrue(all(w.has(k) for k in (*lessons.KEYS, "gps", "scanner")))
+            self.assertFalse(w.has("rtx5090"))          # медали рассчитаны без него
             self.assertEqual(w.income_mult, 1)
             self.assertEqual(sorted(t["medals"]), t["medals"])
 

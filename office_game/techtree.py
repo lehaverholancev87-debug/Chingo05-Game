@@ -330,10 +330,10 @@ class TechTree(tk.Frame):
                 color = EDGE_OPEN
             pts = [(x * SS, y * SS) for x, y in self._edge_path(src, dst, port)]
             d.line(pts, fill=_rgb(color), width=int(1.6 * SS), joint="curve")
-            # точки-«разъёмы» на концах
-            for (px, py) in (pts[0], pts[-1]):
-                r = 2.6 * SS
-                d.ellipse([px - r, py - r, px + r, py + r], fill=_rgb(color))
+            # точка в начале и наконечник у карточки, которую открывает покупка
+            (px, py), (tx, ty), r = pts[0], pts[-1], 2.6 * SS
+            d.ellipse([px - r, py - r, px + r, py + r], fill=_rgb(color))
+            d.polygon([(tx, ty), (tx - 4.5 * SS, ty - 8 * SS), (tx + 4.5 * SS, ty - 8 * SS)], fill=_rgb(color))
         img = img.resize((w, h), Image.LANCZOS)
         self._edge_img = ImageTk.PhotoImage(img, master=self.canvas)
         self.canvas.create_image(0, 0, image=self._edge_img, anchor="nw", tags=("edges",))

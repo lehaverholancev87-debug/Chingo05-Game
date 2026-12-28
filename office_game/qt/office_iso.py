@@ -12,10 +12,11 @@ import math
 import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
 
 from .. import config as C
 from ..i18n import language, tr
+from . import moments as N
 from . import office as O
 from . import theme as T
 from .office import (INK, INK_2, LABEL_INK, PAPER, PAPER_SHADE, STEEL, THEMES, bot_color, darken, ellipse,
@@ -146,23 +147,37 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         items = [(depth(C.INBOX_POS, 0.25, 0.5), lambda: self._iso_tray(p, world, "in", tick, t)),
                  (depth(C.OUTBOX_POS, 0.75, 0.5), lambda: self._iso_tray(p, world, "out", tick, t)),
                  (depth(C.COFFEE_POS, 0.5, 0.25), lambda: self._iso_coffee(p, world, t))]
+        if world.find:
+            items.append((depth((world.find["x"], world.find["y"]), 0.5, 0.5), lambda: self._find(p, world.find, tick, t)))
         desk_cells = {(d.x, d.y) for d in world.desks}
         for desk in world.desks:
             items.append((desk.x + desk.y + 0.83, lambda d=desk: self._iso_desk(p, ti, d, t)))
-        heads = {}
+            pc = self._iso_pc if world.has("rtx5090") else self._iso_office_pc
+            items.append((desk.x + desk.y + 0.84, lambda d=desk, pc=pc: pc(p, d, t)))
+        heads, stands = {}, {}
+        self.spots = {}
         for bot in world.bots:
             bx, by, dirv, prog = self._bot_pos(bot, frac)
+            if bot.cmd is not None and bot.cmd.name == "drink" and bot.cmd.result is None:
+                dirv = (0, -1)
             gx, gy = self._stand(bot, bx, by, prog, desk_cells)
+            age = self.moments.arrival_age(bot.id, t)
+            if age is not None and age < N.RELEASE:     # ещё на корабле
+                continue
             heads[bot.id] = iso(gx, gy, 50)
+            self.spots[bot.id] = *iso(gx, gy), *heads[bot.id]
+            stands[bot.id] = gx - 0.5, gy - 0.5
             items.append((gx + gy, lambda b=bot, gx=gx, gy=gy, dv=dirv, pr=prog:
-                          self._iso_bot(p, world, b, gx, gy, dv, pr, t)))
+                          self._falling(p, b, *iso(gx, gy), t, lambda: self._iso_bot(p, world, b, gx, gy, dv, pr, t))))
         items.sort(key=lambda it: it[0])
         for _, fn in items:
             fn()
+        self._ships(p, t)
 
+        self._sparks(p, t, stands)
         self._iso_labels(p, world)
         for bot in world.bots:
-            if bot.speech and bot.speech_until > world.tick:
+            if bot.id in heads and bot.speech and bot.speech_until > world.tick:
                 self._iso_bubble(p, bot, *heads[bot.id])
         self._iso_floaters(p, world, tick)
         p.save()
@@ -171,8 +186,16 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         p.restore()
         p.restore()
 
+    SQUASH = 0.5
+
+    @staticmethod
+    def _floor_at(x, y):
+        return iso(x + 0.5, y + 0.5)
+
     def _track_desks(self, world, t):
         cells = {(d.x, d.y) for d in world.desks}
+        if self.moments.update(world, t):               # другой мир (испытание): его столы стояли с начала
+            self._desk_born = None
         if self._desk_born is None:
             self._desk_born = dict.fromkeys(cells)
             return
@@ -533,6 +556,53 @@ class IsoOfficeRenderer(O.OfficeRenderer):
                      self._iso_desk_sprite(ti, desk.kind), 0, 0)
         self._iso_screen(p, desk, t)
         p.restore()
+
+    @staticmethod
+    def _iso_wires(q):
+        """Провода: от мыши в корпус и от корпуса по полу."""
+        q.setBrush(Qt.NoBrush)
+        for col, w, pts in ((INK, 1.1, ((0.80, 0.34, 18), (0.93, 0.30, 19), (0.98, 0.28, 31), (1.06, 0.24, 25))),
+                            (INK, 1.3, ((1.13, 0.0, 3), (1.24, 0.10, 0), (1.18, 0.40, 0), (1.05, 0.52, 0)))):
+            a, b, c, d = (QPointF(*_loc(*v)) for v in pts)
+            path = QPainterPath(a)
+            path.cubicTo(b, c, d)
+            q.setPen(pen(col, w))
+            q.drawPath(path)
+
+    def _iso_office_pc(self, p, desk, _t):
+        """Обычный ПК справа от стола."""
+        col = T.TASK[desk.kind]
+
+        def draw(q):
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, "#dfe4ec")
+            q.save()
+            q.setTransform(wall_x_tr(*_loc(0.99, 0.34, 25)), True)
+            w = 0.16 * UNIT
+            rrect(q, 0.6, 1, w - 1.2, 23, 0.8, qc(INK_2))
+            rrect(q, 1.2, 3, w - 2.4, 1.6, 0.4, qc("#c3cbd9"))
+            rrect(q, 1.2, 6, w - 2.4, 1.2, 0.4, qc(col))
+            ellipse(q, w / 2 - 1, 9.5, 2, 2, qc("#7dffb0"))
+            q.restore()
+            self._iso_wires(q)
+        X, Y = iso(desk.x, desk.y)
+        self._sprite(p, ("isoofficepc", desk.kind), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+
+    def _iso_pc(self, p, desk, t):
+        """ПК с RTX 5090 справа от стола: стеклянный бок и три цветных вентилятора."""
+        def draw(q):
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, INK_2)
+            self._iso_wires(q)
+            q.setTransform(wall_y_tr(*_loc(1.15, 0.34, 25)), True)
+            rrect(q, 1.2, 1.5, 0.44 * UNIT - 2.4, 22, 1, qc("#141927"))
+            rrect(q, 2, 13.5, 0.44 * UNIT - 4, 5, 0.8, qc(STEEL))
+            rrect(q, 2, 12.5, 0.44 * UNIT - 4, 0.9, 0.4, qc("#76e04a"))
+        X, Y = iso(desk.x, desk.y)
+        self._sprite(p, ("isopc",), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+        p.setPen(Qt.NoPen)
+        for i in range(3):
+            gx, gy = _loc(1.07, 0.34, 20 - i * 7)
+            p.setBrush(QColor.fromHsvF((t * 0.25 + i * 0.13 + desk.x * 0.1) % 1, 0.75, 1.0))
+            p.drawEllipse(QPointF(X + gx, Y + gy), 1.8, 2.2)
 
     @staticmethod
     def _iso_screen(p, desk, t):

@@ -62,6 +62,8 @@ def record(world, trial, score):
 class TrialWorld(World):
     """Мир одной попытки. Часы стоят, пока не вызвали begin()."""
 
+    HELP = False                        # медаль зарабатывает программа, а не мышь
+
     def __init__(self, trial, log=None):
         self.trial = trial
         self.running = False

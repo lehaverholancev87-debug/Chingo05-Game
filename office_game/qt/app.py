@@ -28,13 +28,15 @@ from ..i18n import tr
 from ..paths import DATA_DIR, FROZEN
 from ..saves import Saves
 from ..scripting import ScriptRunner
-from ..sound import Sounds
+from ..sound import Music, Sounds
 from . import glview, icons
 from . import style as S
 from . import theme as T
+from .bots import BotsPage
 from .codebar import CodeBar
 from .editor import CodeEditor
 from .menu import MenuScreen, saved_when
+from .office import bot_color
 from .officeview import OfficeView
 from .pages import CareerPage, Console, DebugBar, HelpPage, HintPage, MEDAL_COLORS, QuestsPage, TrialsPage
 from .launcher import Item, Launcher
@@ -54,6 +56,7 @@ PANELS = i18n.data({
     "quests": ("Задания", "Q", 81, "qй"),
     "career": ("Карьера", "K", 75, "kл"),
     "trials": ("Испытания", "T", 84, "tе"),
+    "bots":   ("Роботы", "B", 66, "bи"),
     "help":   ("Справка", "H", 72, "hр"),
 })
 FIT_KEY = (70, "fа")
@@ -446,8 +449,9 @@ class TopBar(QWidget):
 
 # ------------------------------------------------------------------ приложение
 class App(QWidget):
-    def __init__(self, save_path=None, settings_path=None, menu=False):
-        """menu=True: сначала главное меню (так запускает run()); иначе сразу игра."""
+    def __init__(self, save_path=None, settings_path=None, menu=False, intro=False):
+        """menu=True: сначала главное меню (так запускает run()); иначе сразу игра.
+        intro=True: новому игроку поверх меню — знакомство с игрой."""
         super().__init__()
         self.save_path = save_path or SAVE_PATH
         self.settings = Settings(settings_path or default_settings_path(self.save_path))
@@ -455,7 +459,10 @@ class App(QWidget):
         self.ui_scale_applied = self.settings["ui_scale"]   # масштаб, с которым запущен Qt
         self.animations = self.settings["animations"]
         self.sounds = Sounds()           # молчит, пока run() его не включит
+        self.music = Music()
+        self._brewing = ()               # команды «пить кофе», которые уже прозвучали
         self.in_menu = menu
+        self._want_intro = menu and intro
         self._played = not menu          # игрок заходил в игру: только тогда сохраняем при выходе
         self._menu_paused_runner = False
         self.logq = queue.Queue()
@@ -464,6 +471,7 @@ class App(QWidget):
         self.saves.adopt(BACKUP_NAME)
         save = self._load_save() or {}
         self.world = World(save or None, log=self.log)
+        self._first_visit = not save    # новая игра: первого бота ещё не сбросил корабль
         self._home = None                # мир игрока, пока на экране испытание
         self.runner = ScriptRunner(self.world, self.log)
         self.debugger = Debugger(self.runner, self.world)
@@ -537,6 +545,11 @@ class App(QWidget):
         self.trials_page = TrialsPage(self.trial_clicked)
         self.panels["trials"].body_layout.addWidget(self.trials_page)
         self.panels["trials"].body_layout.setContentsMargins(0, 0, 0, 10)
+        self.panels["bots"] = Panel(self, "bots", tr("Роботы"), 420, 470, key="B")
+        self.bots_page = BotsPage(self.paint_bot, self.reset_bot_colors)
+        self.panels["bots"].body_layout.addWidget(self.bots_page)
+        self.panels["bots"].body_layout.setContentsMargins(0, 0, 0, 10)
+        self.panels["bots"].on_show = lambda: self.bots_page.refresh(self.home)
         self.help = HelpPage(self.select_help)
         hp = self.panels["help"]
         hp.body_layout.addWidget(self.help)
@@ -594,6 +607,11 @@ class App(QWidget):
             self._ready = True
             QTimer.singleShot(0, self._open_initial)
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and hasattr(self, "music"):
+            self.music.pause(self.isMinimized())        # свёрнутая игра не играет музыку
+
     def _add_saved_scripts(self, save):
         bots = save.get("script_bots")
         bots = bots if isinstance(bots, dict) else {}
@@ -637,6 +655,12 @@ class App(QWidget):
         if self.in_menu:
             self._set_shortcuts(False)
             self.menu.open(from_game=False)
+            self.music.play("menu")
+            if self._want_intro and not self.settings["intro_seen"]:
+                if self.is_new_player():
+                    self.menu.show_intro()
+                else:                   # играл ещё до того, как знакомство появилось
+                    self.settings.set("intro_seen", True)
             return
         self.setFocus()
         self._start_loop()
@@ -646,6 +670,7 @@ class App(QWidget):
         self._fps_count = 0
         self.timer.start(REST_MS)
         self.autosave_timer.start()
+        self.music.play("game")
 
     def _set_shortcuts(self, on):
         for sc in self._shortcuts:
@@ -684,6 +709,7 @@ class App(QWidget):
         self.desk.clear_hover()
         self.toast.clear()
         self.menu.open(from_game=True)
+        self.music.play("menu")
 
     def resume_game(self):
         """«Продолжить»: вернуться в игру ровно туда, где она была."""
@@ -698,6 +724,10 @@ class App(QWidget):
         self.menu.close_menu()
         self.setFocus()
         self.refresh_all()
+        if self._first_visit and self.animations:
+            self.desk.renderer.moments.welcome = True
+            self.sounds.play("ship")
+        self._first_visit = False
         self._start_loop()
 
     def save_info(self):
@@ -720,6 +750,10 @@ class App(QWidget):
     def has_game(self):
         """Есть ли что сохранять: игра уже начата сейчас или раньше."""
         return self._played or os.path.exists(self.save_path)
+
+    def is_new_player(self):
+        """Ни открытой игры, ни сохранений."""
+        return not self.has_game() and not self.saves.list()
 
     def _save_played(self):
         if self._played:                # иначе в файле и так то же самое, что на экране
@@ -827,7 +861,8 @@ class App(QWidget):
         """Применить настройку key (или все). Экран переключается только по ключу (при запуске
         режим окна выбирает run()), масштаб интерфейса — после перезапуска."""
         st = self.settings
-        keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations", "sound"]
+        keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations", "sound",
+                                 "music"]
         for k in keys:
             if k == "fps":
                 self._period = 1 / st["fps"] if st["fps"] else 0.0
@@ -842,6 +877,8 @@ class App(QWidget):
                 self.animations = st["animations"]
             elif k == "sound":
                 self.sounds.volume = st["sound"] / 100
+            elif k == "music":
+                self.music.volume = st["music"] / 100
             elif k == "language" and i18n.apply(st["language"]):
                 self.retranslate()
             elif k == "fullscreen" and self.isVisible():
@@ -864,6 +901,7 @@ class App(QWidget):
         self.hint_page.show_hint(D.HINT_BY_ID[self.hint_page.hint_id])
         self.quests_page.retranslate()
         self.trials_page.retranslate()
+        self.bots_page.retranslate()
         self.help.retranslate()
         self.debug_bar.retranslate()
         self.codebar.refresh([])                # вкладки соберутся заново в refresh_all
@@ -915,6 +953,7 @@ class App(QWidget):
         try:
             self.save()
             self.log(tr("Игра сохранена"), "info")
+            self.sounds.play("save")
         except OSError as e:
             self.log(tr("Не удалось сохранить: {e}", e=e), "error")
 
@@ -958,6 +997,7 @@ class App(QWidget):
         self.runner.ui_end()
         self.runner.stop(quiet=True)
         self.sounds.close()
+        self.music.close()
         if not self._played:
             return                       # из меню в игру не заходили: сохранение не трогаем
         try:
@@ -986,6 +1026,7 @@ class App(QWidget):
     def _reset_world(self, save=None):
         self._home = None
         self._use_world(World(save, log=self.log))
+        self._first_visit = not save
         self.tree.set_world(self.world)
         self.scripts[MAIN_SCRIPT].update_hint()
         self.toast.clear()
@@ -996,6 +1037,7 @@ class App(QWidget):
         """Показать другой мир. Программа в прежнем останавливается."""
         self.runner.stop(quiet=True)
         self.world = world
+        self.desk.card.hide()
         self.runner = ScriptRunner(world, self.log)
         self.debugger.runner, self.debugger.world = self.runner, world
         self.debugger.selected_bot = None
@@ -1024,9 +1066,11 @@ class App(QWidget):
             self.log(tr("Программа остановлена на время испытания"), "info")
         self._home = self.home
         self._use_world(trials.TrialWorld(trials.TRIAL_BY_ID[tid], log=self.log))
+        self.world.paint_bots(self.home.bot_colors)
         self.log(tr("Испытание «{title}»: {goal}", title=self.trial["title"], goal=self.trial["goal"]), "rank")
         self.log(tr("Проверьте код и нажмите «Запустить»: пойдут часы"), "info")
         self.panels["trials"].hide()
+        self.sounds.play("trial")
         self.refresh_all()
 
     def leave_trial(self):
@@ -1048,7 +1092,7 @@ class App(QWidget):
         fresh = trials.record(self._home, w.trial, w.score)
         title, lines = news.tried(w, self._home.trials.get(w.trial["id"], 0), fresh)
         got = trials.medal(w.trial, w.score)
-        self.sounds.play("victory" if got == len(trials.MEDALS) else "rank" if got else "stop")
+        self.sounds.play("victory" if got == len(trials.MEDALS) else "medal" if got else "stop")
         self.log(". ".join([title, *lines]), "rank" if got else "info")
         self.toast.push("trial", "trophy" if got else "bolt", MEDAL_COLORS[got - 1] if got else T.MUTED, title, lines)
         self.refresh_all()
@@ -1190,7 +1234,10 @@ class App(QWidget):
             cw.raise_()
 
     def toggle_panel(self, name):
-        self.panels[name].toggle()
+        p = self.panels[name]
+        p.toggle()
+        shown = p.visible and not getattr(p, "rolled", False)       # окно кода не прячется, а сворачивается
+        self.sounds.play("open" if shown else "close")
 
     def panel_of(self, widget):
         while widget is not None:
@@ -1265,6 +1312,8 @@ class App(QWidget):
                 self.setFocus()             # из редактора — к офису и горячим клавишам, код остаётся
             elif p is not None and p.visible:
                 p.hide()
+            elif self.desk.card.isVisible():
+                self.desk.card.hide()
             elif any(p.visible and not isinstance(p, CodeWindow) for p in self.panels.values()):
                 self.close_all()
             else:
@@ -1277,7 +1326,7 @@ class App(QWidget):
             return False
         name = self.panel_by_key(text, vk)
         if name is not None:
-            self.panels[name].toggle()
+            self.toggle_panel(name)
             return True
         ch = (text or "").lower()
         if (vk and vk == FIT_KEY[0]) or (ch and ch in FIT_KEY[1]) or key == Qt.Key_Home:
@@ -1403,9 +1452,75 @@ class App(QWidget):
                 act.triggered.connect(lambda _=False, i=i: self.new_script(i))
         m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
 
-    @staticmethod
-    def bot_color(bot_id):
-        return T.BOT_COLORS[(bot_id - 1) % len(T.BOT_COLORS)]
+    # ------------------------------------------------------------ цвета роботов
+    def bot_color(self, bot_id):
+        return bot_color(self.home.bot_color(bot_id))
+
+    def show_bot_colors(self, bot_id):
+        """«Цвет» в карточке бота: окно «Роботы» сразу на нём."""
+        self.bots_page.select(bot_id)
+        self.panels["bots"].show()
+        self.bots_page.refresh(self.home)
+
+    # ------------------------------------------------------ помощь мышью
+    def _cell_of(self, bot_id):
+        with self.world.lock:
+            return next(((b.x, b.y) for b in self.world.bots if b.id == bot_id), (0, 0))
+
+    def cheer_bot(self, bot_id):
+        """Щёлкнули по боту: он подпрыгивает, а если работает, то заканчивает быстрее."""
+        helped = self.world.cheer(bot_id)
+        self.sounds.play("done" if helped else "click")
+        self.desk.burst("cheer", *self._cell_of(bot_id), bot_id, T.GOLD if helped else "#ff8ab8")
+
+    def treat_bot(self, bot_id):
+        ok = self.world.treat(bot_id)
+        self.sounds.play("coffee" if ok else "deny")
+        if ok:
+            self.desk.burst("coffee", *self._cell_of(bot_id), bot_id, T.WARN)
+        self.desk.card.refresh()
+
+    def treat_thirsty(self):
+        """Щёлкнули по кофемашине: чашка достаётся самому уставшему."""
+        bot_id = self.world.thirsty()
+        if bot_id is None:
+            self.sounds.play("deny")
+        else:
+            self.treat_bot(bot_id)
+
+    def call_client(self):
+        ok = self.world.call_client()
+        self.sounds.play("take" if ok else "deny")
+        if ok:
+            self.desk.burst("take", *C.INBOX_POS, None, T.ACCENT)
+
+    def pick_find(self):
+        find = self.world.find
+        amount = self.world.pick_find()
+        if amount:
+            self.sounds.play("fast")
+            self.desk.burst("find", find["x"], find["y"])
+            self.log(tr("Вы подобрали монету: +{money}", money=S.money_str(amount)), "buy")
+
+    def show_bot_code(self, bot_id):
+        """Окно с программой, которую выполняет этот бот."""
+        self.scripts[self.own_scripts().get(bot_id, MAIN_SCRIPT)].show()
+
+    def paint_bot(self, bot_id, color):
+        self._paint_bots({**self.home.bot_colors, bot_id: color})
+
+    def reset_bot_colors(self):
+        self._paint_bots({})
+
+    def _paint_bots(self, colors):
+        self.home.paint_bots(colors)
+        if self._home is not None:          # в испытании боты того же цвета, что и дома
+            self.world.paint_bots(colors)
+        self.sounds.play("click")
+        self.bots_page.refresh(self.home)
+        self.refresh_codebar()
+        self.refresh_debug()
+        self.desk.touch()
 
     def tab_clicked(self, name):
         """Вкладка: свёрнутое окно открыть, закрытое другими поднять, активное свернуть."""
@@ -1470,6 +1585,8 @@ class App(QWidget):
         ok, msg, new_bot = self.home.buy(key)
         self.log(msg, "buy" if ok else "warn")
         self.sounds.play("buy" if ok else "deny")
+        if ok and key.startswith("desk_"):
+            self.sounds.play("desk")
         if new_bot is not None and self._home is None:      # в испытании свои боты
             self.runner.bot_added(new_bot)
         self.refresh_shop()
@@ -1724,6 +1841,11 @@ class App(QWidget):
         events = self.world.events
         while events:
             self.sounds.play(events.popleft())
+        brewing = [c for c in (b.cmd for b in self.world.bots) if c is not None and c.name == "drink" and
+                   c.result is None]
+        if any(c not in self._brewing for c in brewing):
+            self.sounds.play("brew")
+        self._brewing = brewing
 
     def _do_chores(self, now):
         """Редкие обновления по часам, а не по кадрам, и по одному за кадр: чтобы не было рывков."""
@@ -1741,12 +1863,13 @@ class App(QWidget):
             self._refresh_quests()
         if self.panels["trials"].visible:
             self._refresh_trials()
+        if self.panels["bots"].visible:
+            self.bots_page.refresh(self.home)
         if self.panels["help"].visible:
             self.refresh_help()
 
     def _refresh_hover(self):
-        if self.desk.hover_cell:
-            self.desk.update_hover()
+        self.desk.refresh_hover()
 
     def _presented(self):
         """Кадр показан: назначаем следующий."""
@@ -1825,7 +1948,7 @@ def open_app():
     """Главное окно. Сохранение занято — предлагаем повторить: новая игра затёрла бы его. None — выход."""
     while True:
         try:
-            return App(menu=True)
+            return App(menu=True, intro=True)
         except savefile.Unreadable as e:
             text = tr("Файл сохранения сейчас не открывается: {e}", e=e) + "\n\n" + \
                 tr("Возможно, его держит другая программа. Ваша игра цела: закройте эту программу и повторите.")
@@ -1845,6 +1968,7 @@ def run(argv=None):
     if win is None:
         return 1
     win.sounds.open()
+    win.music.open()
     show_popups_in_fullscreen(win)
     if win.settings["fullscreen"]:
         win.showFullScreen()

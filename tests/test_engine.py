@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from office_game import config as C
@@ -143,7 +144,22 @@ class BotActionsTest(unittest.TestCase):
             w.step()
         bot.x, bot.y = C.COFFEE_POS
         self.assertTrue(do(w, bot, "drink"))
-        self.assertEqual(bot.energy, w.max_energy)
+        self.assertEqual(bot.energy, w.max_energy / 4)      # одной чашки мало: нужны while или if
+        for _ in range(4):
+            do(w, bot, "drink")
+        self.assertEqual(bot.energy, w.max_energy)          # больше запаса не выпить
+
+    def test_bot_colors_are_saved(self):
+        w = make_world(hire=1)
+        w._add_bot()
+        w.paint_bots({2: C.BOT_PALETTE[-1]})
+        self.assertEqual([b.color for b in w.bots], [C.BOT_COLORS[0], C.BOT_PALETTE[-1]])
+        save = json.loads(json.dumps(w.to_save()))
+        self.assertEqual(World(save).bots[1].color, C.BOT_PALETTE[-1])
+        for bad in (None, [1], {"x": "#ffffff", "1": "red", "2": ["#ffffff"]}):       # испорченное сохранение
+            self.assertEqual(World({**save, "bot_colors": bad}).bots[1].color, C.BOT_COLORS[1])
+        w.paint_bots({})
+        self.assertEqual(w.bots[1].color, C.BOT_COLORS[1])
 
     def test_upgrades_change_speed(self):
         w = make_world(motors=5, cpu=4)
@@ -197,6 +213,19 @@ class ShopTest(unittest.TestCase):
                 pass
         self.assertLessEqual(len(w.desks), len(C.DESK_SLOTS))
         self.assertEqual(len({(d.x, d.y) for d in w.desks}), len(w.desks))
+
+    def test_rtx_pc_speeds_up_desks_once(self):
+        w = make_world(money=C.upgrade_cost("rtx5090", 0), desk_ai=1, cpu=2, battery=1)
+        before = w.work_mult
+        self.assertTrue(w.buy("rtx5090")[0])
+        self.assertEqual(w.money, 0)
+        self.assertAlmostEqual(w.work_mult, before * 1.5)
+        w.money = 10**9
+        self.assertFalse(w.buy("rtx5090")[0])
+        self.assertEqual(World(w.to_save()).work_mult, w.work_mult)
+        old = w.to_save()
+        del old["levels"]["rtx5090"]                    # сохранение, сделанное до появления ПК
+        self.assertAlmostEqual(World(old).work_mult, before)
 
     def test_battery_refills(self):
         w = make_world(money=1000, hire=1)

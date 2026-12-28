@@ -17,6 +17,7 @@ from ..i18n import tr
 from . import style as S
 from . import theme as T
 from .editor import tokens
+from .office import bot_color
 from .widgets import (Button, Card, Clickable, Divider, IconLabel, Progress, ScrollPage,
                       label, set_tone)
 
@@ -683,7 +684,7 @@ class DebugBar(QWidget):
         self.lbl_where = ElidedLabel()
         lay.addWidget(self.lbl_where, 1)
         self.chips = []
-        self._last = None
+        self._last = self._colors = None
 
     def _toggle(self):
         self.debugger.toggle()
@@ -706,8 +707,7 @@ class DebugBar(QWidget):
         self.chips = []
         compact = len(ids) >= self.COMPACT_FROM
         for i, bid in enumerate(ids[: self.MAX_CHIPS]):
-            color = T.BOT_COLORS[(bid - 1) % len(T.BOT_COLORS)] if isinstance(bid, int) \
-                else T.BOT_COLORS[i % len(T.BOT_COLORS)]
+            color = bot_color(self.debugger.world.bot_color(bid if isinstance(bid, int) else i + 1))
             chip = BotChip(bid, color, compact)
             chip.clicked.connect(lambda b=bid: self._select(b))
             self.chips_box.addWidget(chip)
@@ -723,10 +723,12 @@ class DebugBar(QWidget):
 
     def refresh(self, state=None):
         st = state if state is not None else self.debugger.poll()
-        if st == self._last:
+        colors = dict(self.debugger.world.bot_colors)
+        if st == self._last and colors == self._colors:
             return
         prev, self._last = self._last, st
-        if prev is None or prev.bot_ids != st.bot_ids:
+        if prev is None or prev.bot_ids != st.bot_ids or colors != self._colors:
+            self._colors = colors
             self._rebuild_chips(st.bot_ids)
         for c in self.chips:
             c.set_selected(c.bot_id == st.bot_id)

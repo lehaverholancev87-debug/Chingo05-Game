@@ -10,6 +10,8 @@ from tests.test_qt_office import QApplication, busy_world
 if QApplication is not None:
     from PySide6.QtGui import QImage, QPainter
 
+    from office_game.qt import moments as N
+    from office_game.qt import office as O
     from office_game.qt import office_iso as I
     from office_game.qt.officeview import make_renderer
 
@@ -38,6 +40,15 @@ class IsoOfficeTest(unittest.TestCase):
             w.rank_index = rank
             floors.add(self.paint(r, w, t=rank * 0.7, hover=(3, 3)).pixel(int(x) + 8, int(y)))
         self.assertGreaterEqual(len(floors), 6)
+
+    def test_rtx_pc_appears_at_the_desk(self):
+        from office_game.qt.office import OfficeRenderer
+        for make in (I.IsoOfficeRenderer, OfficeRenderer):
+            w, r = make_world(), make()
+            w.bots.clear()
+            before = self.paint(r, w)
+            w.levels["rtx5090"] = 1
+            self.assertNotEqual(self.paint(r, w), before)
 
     def test_empty_world_and_rank_above_themes(self):
         w = make_world()
@@ -72,6 +83,30 @@ class IsoOfficeTest(unittest.TestCase):
         self.assertEqual(r._desk_born[(d.x, d.y)], 2.0)
         self.paint(r, w, t=2.0 + I.SPRING_S * 1.1)
         self.assertIsNone(r._desk_born[(d.x, d.y)])
+
+    def test_new_bot_falls_from_a_ship(self):
+        """И в изометрии, и в плоском офисе: прилетел корабль, потом падает сам бот, потом снова всё как обычно."""
+        for r in (I.IsoOfficeRenderer(), O.OfficeRenderer()):
+            w = make_world(money=10**6)
+            self.paint(r, w, t=1.0)
+            self.assertEqual(r.moments.arrivals, {})
+            w.buy("hire")
+            body = "_iso_bot" if isinstance(r, I.IsoOfficeRenderer) else "_bot"
+            for t, bots, flies in ((2.0, 1, True), (2.0 + N.RELEASE + 0.1, 2, True), (2.0 + N.GONE + 0.1, 2, False)):
+                with mock.patch.object(r, body, wraps=getattr(r, body)) as drawn, \
+                        mock.patch.object(r, "_ship", wraps=r._ship) as ship:
+                    self.paint(r, w, t=t)
+                self.assertEqual((drawn.call_count, ship.called), (bots, flies), (body, t))
+
+    def test_effects_are_painted(self):
+        for r in (I.IsoOfficeRenderer(), O.OfficeRenderer()):
+            w = make_world()
+            self.paint(r, w, t=1.0)
+            for kind in N.LIFE:
+                r.moments.add(kind, 5, 5, 1.05, w.bots[0].id)
+            busy = self.paint(r, w, t=1.3)
+            r.moments.live.clear()
+            self.assertNotEqual(busy, self.paint(r, w, t=1.3))
 
     def test_switch_by_environment(self):
         with mock.patch.dict(os.environ, {"OFFICE_VIEW": "iso"}):

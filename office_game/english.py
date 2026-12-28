@@ -11,7 +11,7 @@ TEXTS = {
     "Циклы": "Loops",
     "Открывает while и for: программа повторяется сама": "Unlocks while and for: the program repeats by itself",
     "Кофемашина": "Coffee machine",
-    "Открывает bot.drink(): энергия снова полная": "Unlocks bot.drink(): full energy again",
+    "Открывает bot.drink(): чашка даёт четверть энергии": "Unlocks bot.drink(): a cup gives a quarter of the energy",
     "Условия": "Conditions",
     "if, not, сравнения, bot.wait": "if, not, comparisons, bot.wait",
     "Открывает if, else, not, сравнения и bot.wait()": "Unlocks if, else, not, comparisons and bot.wait()",
@@ -42,6 +42,9 @@ TEXTS = {
     "+20% к скорости ходьбы ботов": "Bots walk 20% faster",
     "Мощные процессоры": "Powerful processors",
     "+25% к скорости работы за столом": "Bots work 25% faster at desks",
+    "ПК с RTX 5090": "RTX 5090 PC",
+    "Игровой ПК у каждого стола: работа идёт в 1,5 раза быстрее":
+        "A gaming PC at every desk: bots work 1.5 times faster",
     "Выгодные контракты": "Better contracts",
     "+20% к доходу с каждой задачи": "+20% income from every task",
     "Маркетинг": "Marketing",
@@ -453,7 +456,12 @@ TEXTS = {
     "20 с": "20 s",
     "60 с": "60 s",
     "Автосохранение": "Autosave",
-    "Общие": "General",
+    "Сохранить игру": "Save game",
+    "Сейв добавлен. Игру можно продолжать: копия не изменится.":
+        "Save added. You can keep playing: the copy will not change.",
+    "Сейв удалён.": "Save deleted.",
+    "Знакомство с игрой": "Introduction",
+    "← → — листать   ·   Enter — дальше   ·   Esc — пропустить": "← →: turn pages   ·   Enter: next   ·   Esc: skip",
     "Сохранения": "Saves",
     "Добавить сейв": "Add save",
     "Удалить сейв": "Delete save",
@@ -471,12 +479,14 @@ TEXTS = {
     "Как часто игра сохраняется сама": "How often the game saves itself",
     "Звук": "Sound",
     "Сигналы о деньгах, заданиях и ошибках": "Cues for money, quests and errors",
+    "Музыка": "Music",
+    "Спокойная мелодия в меню и в игре": "A calm tune in the menu and in the game",
     "Выкл.": "Off",
     "Тихо": "Quiet",
     "Средне": "Medium",
     "Громко": "Loud",
     "Анимации": "Animations",
-    "Плавное появление окон и переходы меню": "Smooth windows and menu transitions",
+    "Плавные окна и меню, эффекты в офисе": "Smooth windows and menus, effects in the office",
     "Сбросить настройки": "Reset settings",
     "Перезапустить": "Restart",
     "Сохранить игру и перезапустить, чтобы применить масштаб": "Save the game and restart to apply the scale",
@@ -487,6 +497,35 @@ TEXTS = {
     "Стрелки — выбор   ·   Enter — открыть   ·   Esc — вернуться в игру":
         "Arrows: select   ·   Enter: open   ·   Esc: back to the game",
     "Стрелки — выбор   ·   Enter — открыть": "Arrows: select   ·   Enter: open",
+
+    # --- qt/intro.py
+    "Роботы работают за вас": "Robots do the work",
+    "Боты носят задачи по офису и зарабатывают деньги. Сами они ничего не решают: "
+    "что делать, говорит ваша программа на Python.":
+        "Bots carry tasks around the office and earn money. They decide nothing on their own: "
+        "your Python program tells them what to do.",
+    "Взять, сделать, сдать": "Take, do, deliver",
+    "Задачу берут во «Входящих», выполняют за столом и несут в «Отправку». "
+    "Чем быстрее бот справится, тем больше заплатят.":
+        "A bot takes a task from the Inbox, does it at a desk and brings it to the Outbox. "
+        "The faster it is, the more you are paid.",
+    "Программу пишете вы": "You write the program",
+    "Команды идут сверху вниз, по одной в строке. Нажмите «Запустить» или Ctrl+Enter, и бот их выполнит. "
+    "Опыт не нужен: первая программа уже начата, а справка всегда под рукой.":
+        "Commands go from top to bottom, one per line. Press Run or Ctrl+Enter, and the bot carries them out. "
+        "No experience needed: the first program is already started, and help is always at hand.",
+    "Магазин открывает новое": "The shop unlocks new things",
+    "За заработанные деньги вы получаете циклы, условия и другие команды, а ещё столы и новых ботов. "
+    "Справка сразу покажет, как пользоваться покупкой.":
+        "The money you earn buys loops, conditions and other commands, as well as desks and new bots. "
+        "Help shows you at once how to use what you bought.",
+    "Настроим под себя?": "Adjust a few things?",
+    "Можно ничего не менять: всё это и многое другое есть в настройках.":
+        "You can leave everything as it is: all this and more is in the settings.",
+    "Дальше": "Next",
+    "Назад": "Back",
+    "Пропустить": "Skip",
+    "Начать игру": "Start the game",
 
     # --- qt/officeview.py
     "3D на экране не заработало ({e})": "3D could not start on the screen ({e})",
@@ -506,6 +545,42 @@ TEXTS = {
     "стол «{kind}»: bot.work()": "{kind} desk: bot.work()",
     "место под новый стол": "place for a new desk",
     "   ·   боты: {bots}": "   ·   bots: {bots}",
+    "   ·   щелчок: {action}": "   ·   click: {action}",
+    "подобрать монету": "pick up the coin",
+    "подбодрить бота {n}": "cheer on bot {n}",
+    "открыть магазин": "open the shop",
+    "открыть карьеру": "open the career window",
+    "угостить бота {n}": "treat bot {n} to coffee",
+    "клиент ответит через {n} с": "the client will answer in {n} s",
+    "позвать клиента": "call a client",
+    "Вы подобрали монету: +{money}": "You picked up a coin: +{money}",
+    "Закрыть": "Close",
+    "Привет!": "Hello!",
+    "Спасибо!": "Thank you!",
+    "Стараюсь!": "Doing my best!",
+    "Бип-буп!": "Beep boop!",
+    "Мы справимся!": "We can do it!",
+    "Ускоряюсь!": "Speeding up!",
+    "Кофе бы…": "I need coffee…",
+    "Ой, гляньте мой код!": "Oops, check my code!",
+    "Ошибка в программе": "Error in the program",
+    "Работает: «{kind}»": "Working: {kind}",
+    "Пьёт кофе": "Drinking coffee",
+    "Несёт «{kind}» на отправку": "Taking {kind} to the outbox",
+    "Несёт «{kind}» к столу": "Taking {kind} to a desk",
+    "Без задачи": "No task",
+    "Ждёт программу": "Waiting for a program",
+    "Угостить": "Treat",
+    "Кофе через {n} с": "Coffee in {n} s",
+    "Чашка кофе: четверть запаса энергии": "A cup of coffee: a quarter of the energy",
+    "Цвет": "Colour",
+    "Перекрасить робота": "Recolour the robot",
+    "Открыть программу этого бота": "Open this bot's program",
+    "Роботы": "Robots",
+    "Цвета роботов": "Robot colours",
+    "Выберите робота и цвет. Можно и так: щёлкните по роботу в офисе и нажмите «Цвет».":
+        "Pick a robot and a colour. You can also click a robot in the office and press Colour.",
+    "Вернуть обычные цвета": "Restore the usual colours",
     "Клетка ({x}, {y}) — {what}{extra}": "Cell ({x}, {y}): {what}{extra}",
 
     # --- qt/pages.py
@@ -548,10 +623,19 @@ TEXTS = {
     "куплено": "bought",
     "максимум": "maximum",
     "Дерево улучшений": "Upgrade tree",
-    "Ветки растут от вашего офиса: покупка открывает следующие улучшения. Наведите курсор на "
-    "карточку, чтобы прочитать описание; нажмите, чтобы купить.":
-        "Branches grow from your office: each purchase unlocks the next upgrades. Point at a card to read "
-        "about it; click it to buy.",
+    "Стрелки ведут от вашего офиса к тому, что откроет покупка. Наведите курсор на "
+    "карточку, чтобы прочитать описание; нажмите, чтобы купить. С клавиатуры: стрелки и Enter.":
+        "The arrows lead from your office to what each purchase unlocks. Point at a card to read "
+        "about it; click it to buy. On the keyboard: arrows and Enter.",
+    "Не хватает {short}": "Need {short} more",
+    "Сначала: {names}": "First: {names}",
+    "Доход с задачи": "Income per task",
+    "Задач в минуту": "Tasks per minute",
+    "Запас энергии": "Energy capacity",
+    "Боты": "Bots",
+    "Столы «{kind}»": "{kind} desks",
+    "В программе": "In your code",
+    "   ·   накопится за {n} мин": "   ·   {n} min at your current income",
     "Куплено {owned} из {total}": "{owned} of {total} bought",
     "   ·   можно купить сейчас: {ready}": "   ·   you can buy now: {ready}",
     "ур. {level} из {max}": "level {level} of {max}",
@@ -561,7 +645,8 @@ TEXTS = {
     "Нажмите на карточку, чтобы купить за {cost}": "Click the card to buy for {cost}",
     "Цена {cost}   ·   не хватает {short}": "Price {cost}   ·   you need {short} more",
     "Улучшения": "Upgrades",
-    "Покупка открывает следующие улучшения на ветке.": "Each purchase unlocks the next upgrades on its branch.",
+    "Покупка открывает улучшения, к которым ведут её стрелки.":
+        "Each purchase unlocks the upgrades its arrows point to.",
 
     # --- qt/widgets.py
     "Меньше": "Smaller",

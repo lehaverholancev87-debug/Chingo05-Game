@@ -20,7 +20,7 @@ bot.work()
 bot.deliver()
 '''
 STRAIGHT = 'bot.move("right", 10)\nbot.move("down", 2)'
-VIA_COFFEE = 'bot.move("up", 2)\nbot.move("right", 4)\nbot.drink()\nbot.move("right", 6)\nbot.move("down", 4)'
+VIA_COFFEE = 'bot.move("up", 2)\nbot.move("right", 4)\nfor i in range(2):\n    bot.drink()\nbot.move("right", 6)\nbot.move("down", 4)'
 FIRST = 'bot.say("Привет")\nbot.move("left")\n' + ROUND.format(coffee=STRAIGHT)
 
 

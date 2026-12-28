@@ -20,6 +20,7 @@ if QApplication is not None:
 
     from office_game.qt import gl3d as G
     from office_game.qt import models_3d as M
+    from office_game.qt import moments as N
     from office_game.qt import office_3d as R
     from office_game.qt import officeview as V
     from office_game.qt.office import bot_color
@@ -300,6 +301,50 @@ class Office3DTest(unittest.TestCase):
             self.assertLess(bars[-1], track.model.column(0).length())
         self.assertGreater(bars[1], bars[0])
 
+    def test_rtx_pc_stands_at_every_desk(self):
+        r = self.r
+        w = make_world()
+        w._place_desk("ai")
+
+        def parts(t):
+            self.paint(w, t)
+            return [d.mesh for d in r._scene(w, 0.5, t, 0.5, None)[0]]
+        pc = r._mesh("pc")
+        usual = [r._mesh("office_pc", d.kind) for d in w.desks]
+        now = parts(1.0)
+        self.assertNotIn(pc, now)
+        self.assertEqual([now.count(m) for m in usual], [1, 1])         # обычный ПК есть с самого начала
+        w.levels["rtx5090"] = 1
+        now = parts(1.0)
+        self.assertEqual([now.count(pc), now.count(r._mesh("wires"))], [2, 2])
+        self.assertFalse(any(m in now for m in usual))
+        fans = [r._mesh("pc_fans", i) for i in range(M.PC_FANS)]
+        self.assertGreater(len({id(m) for t in (1.0, 1.3, 1.6) for m in parts(t) if m in fans}), 2)     # крутятся
+
+    def test_rtx_pc_keeps_clear_of_bots_and_desk(self):
+        x0, y0, x1, y1, h = M.PC
+        self.assertGreater(x0, 0.98)                    # край столешницы
+        self.assertLess(h, 0.62)                        # ниже ушей
+        self.assertLess(x1, 1.5 - 0.335)                # бот идёт по середине соседней клетки
+        m = G.Mesh()
+        M.pc(m)
+        self.assertGreaterEqual(min(m.data[0::10]), x0 - 1e-6)
+        self.assertLessEqual(max(m.data[0::10]), x1 + 1e-6)
+        m = G.Mesh()
+        M.office_pc(m, "doc")                           # вместе с проводами
+        self.assertLessEqual(max(m.data[0::10]), x1 + 1e-3)
+        self.assertGreaterEqual(min(m.data[1::10]), -0.5 + 0.285)       # бот проходит за столом
+        self.assertGreaterEqual(min(m.data[2::10]), 0)
+
+    def test_tyre_is_hollow(self):
+        m = G.Mesh()
+        M.tyre(m)
+        rows = [m.data[i:i + 6] for i in range(0, len(m.data), 10)]
+        rim = min(math.hypot(v[0], v[1]) for v in rows)
+        inside = [v for v in rows if 0.04 < v[2] < 0.12 and v[0] * v[3] + v[1] * v[4] < -1e-3]     # смотрят внутрь
+        self.assertTrue(inside)
+        self.assertGreater(min(math.hypot(v[0], v[1]) for v in inside), rim + 0.08)
+
     def test_new_desk_springs_out_of_the_floor(self):
         w = make_world(money=10**6)
         self.scene(w, 1.0)
@@ -313,6 +358,226 @@ class Office3DTest(unittest.TestCase):
         self.assertLess(size[1], 0.9)
         self.assertAlmostEqual(size[2], 1.0, places=3)
         self.assertAlmostEqual(size[3], 1.0, places=3)
+
+    # --- движения ---
+    THINGS = (((0.04, 0.05, 0.70, 0.95, 0.44), C.INBOX_POS), ((0.30, 0.05, 0.96, 0.95, 0.44), C.OUTBOX_POS),
+              ((0.03, 0.05, 0.97, 0.60, 0.48), C.COFFEE_POS), ((0.25, 0.085, 0.75, 0.51, 1.2), C.COFFEE_POS))
+    DESK = ((0.02, 0.07, 0.98, 0.675, 0.44), (0.155, 0.19, 0.905, 0.27, 1.05), (0.71, 0.73, 0.95, 0.95, 0.25),
+            (0.945, 0.735, 0.985, 0.945, 0.52))
+
+    def deepest(self, w, solid):
+        """Насколько глубоко боты и их ноша зашли в мебель и насколько ноша зашла в голову."""
+        names = {id(m): k for k, m in self.dev.meshes.items()}
+        boxes = [(x + a, y + b, x + c, y + d, h) for (a, b, c, d, h), (x, y) in
+                 (*self.THINGS, *((r, (d.x, d.y)) for d in w.desks
+                                  for r in (*self.DESK, M.PC)))]
+        worst, heads = (0.0, None), []
+        for d in solid:
+            key = names.get(id(d.mesh), ("?",))
+            if key[0] == "head":
+                heads.append(d.model.inverted()[0])
+        for d in solid:
+            key = names.get(id(d.mesh), ("?",))
+            if key[0] not in ("torso", "head", "arms", "arm", "foot", "folder") and key != ("shape", "cup"):
+                continue
+            data = d.mesh.data
+            for i in range(0, len(data), 330):
+                p = d.model.map(QVector3D(*data[i:i + 3]))
+                x, y, z = p.x(), p.y(), p.z()
+                for a, b, c, e, h in boxes:
+                    if a < x < c and b < y < e and z < h and key[0] != "folder":
+                        worst = max(worst, (min(x - a, c - x, y - b, e - y, h - z), str(key)))
+                if key[0] in ("folder", "arm", "arms") or key == ("shape", "cup"):
+                    for m in heads:
+                        q = m.map(p)
+                        v = sum((abs(c) / r) ** 2.55 for c, r in zip((q.x(), q.y(), q.z() - 0.235), M._HEAD.r))
+                        if v < 1:
+                            worst = max(worst, ((1 - v ** (1 / 2.55)) * 0.25, "лицо " + str(key)))
+        return worst
+
+    def play(self, w, b, orders, t, look, each=4):
+        """Выполнить команды бота, рисуя 60 кадров в секунду; look(кадр) зовётся для каждого each-го."""
+        n = 0
+        for name, *args in orders:
+            c = w.submit(b, name, args)
+            self.assertIsNot(c.result, False, (name, args))
+            while not c.event.is_set():
+                for i in range(3):
+                    self.r.dt, t, n = 1 / 60, t + 1 / 60, n + 1
+                    self.r._track_desks(w, t)
+                    solid = self.r._scene(w, i / 3, t, w.tick + i / 3, None)[0]
+                    if n % each == 0:
+                        look(solid, name)
+                w.step()
+        return t
+
+    def test_bots_do_not_pass_through_furniture_or_themselves(self):
+        self.walk_around(make_world())
+
+    def test_bots_do_not_pass_through_the_pc(self):
+        self.walk_around(make_world(rtx5090=1))
+
+    def walk_around(self, w):
+        w.spawn_acc = -10**9
+        b = w.bots[0]
+        for i in range(15):
+            w.inbox.append(Task("doc", -100))
+        right, left, up, down = (("move", d) for d in ((1, 0), (-1, 0), (0, -1), (0, 1)))
+        b.x, b.y = 0, 3
+        found = []
+
+        def look(solid, name):
+            deep, what = self.deepest(w, solid)
+            if deep > 0.025:                            # волосок: пальцы касаются стола
+                found.append((round(deep, 3), what, name, b.x, b.y))
+        self.play(w, b, [down, ("take", None), up, up, up, right, right, right, down, ("work",), right, left, up,
+                         right, down, up, right, right, right, up, ("wait", 1), right, left, down], 1.0, look)
+        b.x, b.y = 13, 3
+        self.play(w, b, [down, ("deliver",), ("wait", 1), left, right, up], 40.0, look)
+        b.x, b.y = 6, 0
+        self.play(w, b, [right, ("drink",), left], 80.0, look)
+        self.assertEqual(found, [])
+
+    def test_bot_faces_what_it_uses(self):
+        w = make_world()
+        b = w.bots[0]
+        for name, args, pos, want in (("take", (None,), C.INBOX_POS, (-1, 0)), ("work", (), (3, 2), (0, -1)),
+                                      ("deliver", (), C.OUTBOX_POS, (1, 0)), ("drink", (), C.COFFEE_POS, (0, -1))):
+            w.inbox[:] = [Task("doc", 0)]
+            b.x, b.y = pos
+            b.task = None if name in ("take", "drink") else Task("doc", 0)
+            if name == "deliver":
+                b.task.done = True
+            self.assertIsNot(w.submit(b, name, args).result, False)
+            self.scene(w)
+            a = self.r._facing[b.id]
+            self.assertGreater(-math.sin(a) * want[0] + math.cos(a) * want[1], 0.99, name)
+            w.cancel_all()
+
+    def test_bots_make_room_for_each_other(self):
+        w = make_world()
+        for _ in range(7):
+            w._add_bot()
+        for pos in (C.INBOX_POS, C.OUTBOX_POS, (3, 2), (6, 5)):
+            for b in w.bots:
+                b.x, b.y = pos
+            self.r.dt = 1.0
+            for t in (1.0, 2.0):
+                self.r.moments.update(w, t)
+                at = self.r._places(w, 0.5, t, {(d.x, d.y) for d in w.desks})
+            spots = [v[:2] for v in at.values()]
+            near = min(math.dist(p, q) for i, p in enumerate(spots) for q in spots[i + 1:])
+            self.assertGreater(near, 0.55, pos)
+            self.assertTrue(all(0 < x < C.GRID_W and 0 < y < C.GRID_H + 0.2 for x, y in spots))
+
+    def keys(self, solid):
+        names = {id(m): k for k, m in self.dev.meshes.items()}
+        return [names.get(id(d.mesh)) for d in solid]
+
+    def test_new_bot_falls_from_a_ship(self):
+        w = make_world(money=10**6)
+        ship = ("shape", "ship")
+        self.assertNotIn(ship, self.keys(self.scene(w, 1.0)[0]))        # кто был с начала, просто стоит
+        w.buy("hire")
+        self.assertIn("ship", w.events)
+        new = w.bots[-1]
+        solid, _, _, heads = self.scene(w, 2.0)
+        self.assertIn(ship, self.keys(solid))
+        self.assertNotIn(new.id, heads)
+        self.paint(w, 2.1)                              # подписей у спрятанного бота нет
+        tops = [self.scene(w, 2.0 + N.RELEASE + i * 0.1)[3][new.id][2] for i in range(1, 5)]
+        self.assertEqual(tops, sorted(tops, reverse=True))              # летит вниз
+        self.assertGreater(tops[0], 2.5)
+        self.scene(w, 2.0 + N.LAND + 0.02)
+        self.assertEqual([m.kind for m in self.r.moments.live if m.who == new.id], ["land"])
+        solid, _, _, heads = self.scene(w, 2.0 + N.GONE + 0.1)
+        self.assertNotIn(ship, self.keys(solid))
+        self.assertLess(heads[new.id][2], 1.3)
+
+    def test_new_game_starts_with_a_ship(self):
+        w = make_world()
+        self.r.moments.welcome = True
+        self.assertNotIn(w.bots[0].id, self.scene(w, 1.0)[3])
+        self.assertIn(w.bots[0].id, self.scene(w, 1.0 + N.STAND)[3])
+        self.scene(w, 1.1 + N.GONE)
+        self.assertEqual(self.r.moments.arrivals, {})
+        self.r.moments.on, self.r.moments.welcome = False, True
+        self.assertIn(w.bots[0].id, self.scene(w, 9.0)[3])              # без анимаций бот сразу на месте
+
+    def test_no_ship_in_another_world_after_a_break_or_without_animations(self):
+        def ships():
+            return self.r.moments.arrivals
+        w = make_world()
+        self.scene(w, 1.0)
+        other = make_world()
+        other._add_bot()
+        self.scene(other, 1.1)
+        self.assertEqual(ships(), {})
+        self.scene(w, 1.2)
+        self.assertEqual(ships(), {})
+        w._add_bot()
+        self.scene(w, 1.2 + N.GAP_S + 1)                # всё это время был открыт не офис
+        self.assertEqual(ships(), {})
+        self.r.moments.on = False
+        w._add_bot()
+        w.set_error(w.bots[0])
+        self.scene(w, 5.0)
+        self.assertEqual((ships(), self.r.moments.live), ({}, []))
+
+    def test_new_effects_follow_the_world(self):
+        w = make_world(money=10**6)
+        self.scene(w, 1.0)
+        kinds = lambda t: (self.scene(w, t), {m.kind for m in self.r.moments.live})[1]
+        w.buy("contracts") if w.levels["desk_code"] else w.levels.update(motors=1)
+        self.assertEqual(kinds(1.1), {"upgrade"})
+        w.paint_bots({1: C.BOT_PALETTE[-1]})
+        self.assertIn("paint", kinds(1.2))
+        w.fast_delivered += 1
+        self.assertIn("fast", kinds(1.3))
+        w.rank_index = 1
+        self.assertIn("firework", kinds(1.4))
+        for i in range(1, 25):
+            left = kinds(1.4 + i * 0.2)
+        self.assertEqual(left, set())                       # всё погасло
+        self.r.moments.on = False
+        w.rank_index = 2
+        self.assertEqual(kinds(6.3), set())
+        self.assertNotIn(("shape", "wing"), self.keys(self.scene(w, 6.4)[0]))
+
+    def test_work_tiredness_and_ranks_have_their_own_haze(self):
+        w = make_world()
+        b = w.bots[0]
+        places = {b.id: (3.5, 3.0)}
+        what = lambda: {q[0] for t in (1.0, 1.3) for q in N.around(w, places, t)}
+        self.assertEqual(what(), set())                     # просто стоит
+        b.energy = 0
+        self.assertEqual(what(), {"drop"})
+        b.error = True
+        self.assertEqual(what(), {"puff"})
+        b.error, b.energy, b.task = False, 50, Task("doc", 0)
+        b.x, b.y = 3, 2
+        w.submit(b, "work", ())
+        self.assertEqual(what(), {"star", "chip"})
+        self.assertEqual([{q[0] for q in N.ambient(r, 2.0)} for r in (0, 4, 6)], [{"wing"}, {"drop"}, {"star"}])
+
+    def test_effects_appear_and_go_away(self):
+        w = make_world()
+        b = w.bots[0]
+        b.x, b.y = C.INBOX_POS
+        w.inbox.append(Task("doc", 0))
+        self.scene(w, 1.0)
+        w.submit(b, "take", (None,))
+        self.scene(w, 1.1)
+        self.assertEqual([m.kind for m in self.r.moments.live], ["aim"])
+        for _ in range(C.TAKE_TICKS):
+            w.step()
+        self.assertIn(("shape", "star"), self.keys(self.scene(w, 1.2)[0] + self.scene(w, 1.35)[0]))
+        self.assertIn("take", [m.kind for m in self.r.moments.live])
+        w.set_error(b)
+        self.scene(w, 1.4)
+        self.assertIn("error", [m.kind for m in self.r.moments.live])
+        self.scene(w, 3.5)
+        self.assertEqual(self.r.moments.live, [])
 
     def test_face_shows_mood(self):
         w = make_world()

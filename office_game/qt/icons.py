@@ -175,6 +175,12 @@ def _trash(p, col):
     p.drawPath(path)
 
 
+def _disk(p, col):
+    p.drawRoundedRect(QRectF(2.8, 2.8, 10.4, 10.4), 1.6, 1.6)
+    p.drawRect(QRectF(5.4, 2.8, 5.2, 3.2))
+    p.drawRect(QRectF(5, 8.8, 6, 4.4))
+
+
 def _reset(p, col):
     p.drawArc(QRectF(3, 3, 10, 10), 100 * 16, 290 * 16)
     path = QPainterPath()
@@ -489,16 +495,26 @@ def _func(p, col):
     p.drawLine(QPointF(9.6, 6.4), QPointF(6.4, 9.8))
 
 
+def _gpu(p, col):
+    """Видеокарта: планка крепления, корпус с двумя вентиляторами и разъём снизу."""
+    p.drawPolyline([QPointF(1.2, 3), QPointF(2.6, 3), QPointF(2.6, 13.4)])
+    p.drawRoundedRect(QRectF(2.6, 4.2, 12, 7), 1.2, 1.2)
+    for x in (6, 11.2):
+        p.drawEllipse(QPointF(x, 7.7), 1.8, 1.8)
+    p.drawLine(QPointF(5.4, 13.4), QPointF(10.4, 13.4))
+
+
 _ICONS = {
     "cup": _cup, "loop": _loop, "branch": _branch, "eye": _eye, "func": _func,
     "terminal": _terminal, "bag": _bag, "target": _target, "trophy": _trophy, "bulb": _bulb,
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
     "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows, "maximize": _maximize,
-    "code": _code, "trash": _trash, "reset": _reset, "clear": _clear, "dot": _dot,
+    "code": _code, "trash": _trash, "disk": _disk, "reset": _reset, "clear": _clear, "dot": _dot,
     "circle": _circle, "ring": _ring, "example": _example, "bot": _bot,
     "chevron_left": _chevron_left, "menu": _menu, "gear": _gear, "exit": _exit,
-    "bolt": _bolt, "battery": _battery, "pin": _pin, "scan": _scan, "chip": _chip, "doc": _doc,
+    "bolt": _bolt, "battery": _battery, "pin": _pin, "scan": _scan, "chip": _chip, "gpu": _gpu,
+    "doc": _doc,
     "pen": _pen_tool, "spark": _spark, "coins": _coins, "trend": _trend, "office": _office,
 }
 

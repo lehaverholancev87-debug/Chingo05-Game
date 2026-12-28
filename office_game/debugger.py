@@ -315,10 +315,10 @@ class DebugBar(tk.Frame):
         for c in self.chips:
             c.destroy()
         self.chips = []
+        from .render import bot_color       # здесь, а не сверху: Qt-версии Pillow не нужен
         compact = len(ids) >= self.COMPACT_FROM
         for i, bid in enumerate(ids[: self.MAX_CHIPS]):
-            color = T.BOT_COLORS[(bid - 1) % len(T.BOT_COLORS)] if isinstance(bid, int) \
-                else T.BOT_COLORS[i % len(T.BOT_COLORS)]
+            color = bot_color(self.debugger.world.bot_color(bid if isinstance(bid, int) else i + 1))
             chip = _BotChip(self.chips_box, bid, color, self._select, compact=compact)
             chip.pack(side="left", padx=(0, 1 if compact else 2))
             self.chips.append(chip)

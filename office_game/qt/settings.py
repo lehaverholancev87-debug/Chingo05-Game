@@ -16,10 +16,13 @@ SPEC = {
     "show_fps": (False, (False, True)),
     "autosave": (20, (10, 20, 60)),
     "sound": (60, (0, 30, 60, 100)),    # громкость в процентах, 0 — без звука
+    "music": (30, (0, 30, 60, 100)),    # громкость музыки, отдельно от сигналов
     "animations": (True, (False, True)),
     "language": ("auto", ("auto", "ru", "en")),       # auto: язык системы
+    "intro_seen": (False, (False, True)),   # знакомство с игрой уже показали
 }
 DEFAULTS = {k: v for k, (v, _) in SPEC.items()}
+KEEP = ("intro_seen",)                  # это не выбор игрока: сброс настроек не трогает
 
 
 def default_path(save_path=None):
@@ -87,8 +90,8 @@ class Settings:
 
     def reset(self):
         """Вернуть значения по умолчанию. Возвращает ключи, которые поменялись."""
-        changed = [k for k, v in DEFAULTS.items() if self.values[k] != v]
-        self.values = dict(DEFAULTS)
+        changed = [k for k, v in DEFAULTS.items() if self.values[k] != v and k not in KEEP]
+        self.values = {k: self.values[k] if k in KEEP else v for k, v in DEFAULTS.items()}
         try:
             self.save()
         except OSError:

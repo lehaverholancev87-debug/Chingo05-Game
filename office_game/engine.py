@@ -7,7 +7,7 @@ from collections import deque
 
 from . import config as C
 from . import lessons
-from .i18n import tr
+from .i18n import data, tr
 from .quests import Quests
 
 
@@ -34,7 +34,7 @@ class Desk:
 
 
 class Command:
-    __slots__ = ("name", "args", "total", "left", "event", "result", "data", "where")
+    __slots__ = ("name", "args", "total", "left", "event", "result", "data", "where", "cheered")
 
     def __init__(self, name, args, where=None):
         self.name = name
@@ -45,6 +45,7 @@ class Command:
         self.event = threading.Event()
         self.result = None
         self.data = None
+        self.cheered = False    # игрок уже подбодрил бота за этим делом
 
 
 class Bot:
@@ -59,9 +60,16 @@ class Bot:
         self.speech_until = 0
         self.error = False
         self.last_fail = {}     # причина -> тик (чтобы не спамить в консоль)
+        self.treat_at = 0       # с какого тика его снова можно угостить кофе
+
+
+# что бот отвечает на щелчок
+THANKS = data(["Привет!", "Спасибо!", "Стараюсь!", "Бип-буп!", "Мы справимся!"])
 
 
 class World:
+    HELP = True                     # игрок может помогать ботам мышью (в испытаниях нельзя)
+
     def __init__(self, save=None, log=None, rng=random):
         self.rng = rng              # откуда берётся порядок задач
         self.lock = threading.RLock()
@@ -83,6 +91,11 @@ class World:
         self.banner = None          # (текст, до какого тика)
         self.rank_index = 0
         self.trials = {}            # id испытания -> лучший результат (см. trials.py)
+        self.bot_colors = {}        # id бота -> цвет, который выбрал игрок
+        self.luck = random.Random()     # случайности для игрока: порядок задач (rng) от них не зависит
+        self.call_at = 0            # с какого тика можно снова позвать клиента
+        self.find = None            # монета на полу: {"x", "y", "born", "until", "amount"}
+        self._find_in = self._find_delay()
 
         if save:
             self.money = save.get("money", self.money)
@@ -93,6 +106,7 @@ class World:
                 if k in self.levels:
                     self.levels[k] = int(v)
             self.trials = dict(save.get("trials", {}))
+            self.bot_colors = self._saved_colors(save.get("bot_colors"))
             order = [k for k in save.get("desk_order", []) if k in C.TASK_TYPES]
             if order:
                 self.desk_order = order[: len(C.DESK_SLOTS)]
@@ -123,6 +137,7 @@ class World:
                 "desk_order": list(self.desk_order),
                 "quests": self.quests.to_save(),
                 "trials": dict(self.trials),
+                "bot_colors": {str(i): c for i, c in self.bot_colors.items()},
             }
 
     # ----------------------------------------------------------- множители
@@ -135,7 +150,7 @@ class World:
 
     @property
     def work_mult(self):
-        return 1 + 0.25 * self.levels["cpu"]
+        return (1 + 0.25 * self.levels["cpu"]) * (C.RTX_FACTOR if self.has("rtx5090") else 1)
 
     @property
     def income_mult(self):
@@ -164,9 +179,27 @@ class World:
     def _add_bot(self):
         i = len(self.bots)
         x, y = C.BOT_START[i % len(C.BOT_START)]
-        b = Bot(i + 1, x, y, C.BOT_COLORS[i % len(C.BOT_COLORS)], self.max_energy)
+        b = Bot(i + 1, x, y, self.bot_color(i + 1), self.max_energy)
         self.bots.append(b)
         return b
+
+    # ---------------------------------------------------------- цвета ботов
+    @staticmethod
+    def _saved_colors(data):
+        """Цвета из сохранения; всё непонятное пропускаем."""
+        if not isinstance(data, dict):
+            return {}
+        return {int(i): c for i, c in data.items() if str(i).isdecimal() and c in C.BOT_PALETTE}
+
+    def bot_color(self, bot_id):
+        return self.bot_colors.get(bot_id) or C.BOT_COLORS[(bot_id - 1) % len(C.BOT_COLORS)]
+
+    def paint_bots(self, colors):
+        """Перекрасить ботов: {id: цвет}. Кого в словаре нет, тот обычного цвета."""
+        with self.lock:
+            self.bot_colors = dict(colors)
+            for b in self.bots:
+                b.color = self.bot_color(b.id)
 
     def bots_home(self):
         """Поставить ботов на их места у «Входящих»."""
@@ -203,6 +236,7 @@ class World:
                 self._spawn_task()
             if self.tick % C.TICKS_PER_SEC == 0:
                 self.quests.check()        # цели «доход», «ботов», «купить» и «аврал»
+                self._update_find()
 
             for b in self.bots:
                 c = b.cmd
@@ -349,7 +383,7 @@ class World:
         elif name == "deliver":
             c.result = self._pay(bot)
         elif name == "drink":
-            bot.energy = self.max_energy
+            bot.energy = min(self.max_energy, bot.energy + math.ceil(self.max_energy * C.DRINK_SHARE))
             self.events.append("coffee")
             self.say(bot, tr("Ммм, кофе!"), 1.2)
             self.quests.on_drink()
@@ -419,6 +453,98 @@ class World:
         with self.lock:
             self.say(bot, text)
             self.quests.on_say()
+
+    # ------------------------------------------------------- помощь игрока
+    def _bot(self, bot_id):
+        return next((b for b in self.bots if b.id == bot_id), None)
+
+    def cheer(self, bot_id):
+        """Подбодрить бота. True, если он от этого закончит работу быстрее."""
+        with self.lock:
+            b = self._bot(bot_id)
+            if b is None:
+                return False
+            c, helped = b.cmd, False
+            if self.HELP and c is not None and c.name == "work" and c.result is None and not c.cheered:
+                c.cheered = helped = True
+                c.left = max(1, round(c.left * (1 - C.CHEER_CUT)))
+            self.say(b, tr("Ой, гляньте мой код!") if b.error else tr("Кофе бы…") if b.energy <= 0 else
+                     tr("Ускоряюсь!") if helped else self.luck.choice(THANKS), 1.5)
+            return helped
+
+    def treat_wait(self, bot_id):
+        """Через сколько секунд бота можно угостить кофе; 0: уже можно, None: не нужно или нельзя."""
+        with self.lock:
+            b = self._bot(bot_id)
+            if b is None or not self.HELP or b.energy >= self.max_energy:
+                return None
+            return max(0, math.ceil((b.treat_at - self.tick) / C.TICKS_PER_SEC))
+
+    def treat(self, bot_id):
+        """Принести боту чашку кофе прямо в руки. True, если он её выпил."""
+        with self.lock:
+            if self.treat_wait(bot_id) != 0:
+                return False
+            b = self._bot(bot_id)
+            b.treat_at = self.tick + C.TREAT_S * C.TICKS_PER_SEC
+            b.energy = min(self.max_energy, b.energy + math.ceil(self.max_energy * C.DRINK_SHARE))
+            self.say(b, tr("Ммм, кофе!"), 1.5)
+            return True
+
+    def thirsty(self):
+        """Номер самого уставшего бота, которого сейчас можно угостить, или None."""
+        with self.lock:
+            ready = [b for b in self.bots if self.treat_wait(b.id) == 0]
+            return min(ready, key=lambda b: b.energy).id if ready else None
+
+    def call_wait(self):
+        """Через сколько секунд можно позвать клиента; 0: уже можно, None: нельзя или лоток полон."""
+        with self.lock:
+            if not self.HELP or len(self.inbox) >= C.INBOX_CAPACITY:
+                return None
+            return max(0, math.ceil((self.call_at - self.tick) / C.TICKS_PER_SEC))
+
+    def call_client(self):
+        """Позвать клиента: во «Входящих» сразу появится задача. True, если он откликнулся."""
+        with self.lock:
+            if self.call_wait() != 0:
+                return False
+            self.call_at = self.tick + C.CALL_S * C.TICKS_PER_SEC
+            self._spawn_task()
+            return True
+
+    def _find_delay(self):
+        return self.luck.randint(*C.FIND_EVERY_S)
+
+    def _update_find(self):
+        """Раз в секунду: пока боты работают, на свободной клетке иногда появляется монета."""
+        if self.find is not None:
+            if self.tick >= self.find["until"]:
+                self.find = None
+            return
+        if not self.HELP or all(b.cmd is None for b in self.bots):
+            return
+        self._find_in -= 1
+        if self._find_in > 0:
+            return
+        self._find_in = self._find_delay()
+        busy = {C.INBOX_POS, C.OUTBOX_POS, C.COFFEE_POS, *C.DESK_SLOTS, *((b.x, b.y) for b in self.bots)}
+        x, y = self.luck.choice([(x, y) for x in range(C.GRID_W) for y in range(C.GRID_H) if (x, y) not in busy])
+        best = max((C.TASK_TYPES[d.kind]["reward"] for d in self.desks), default=0)
+        self.find = {"x": x, "y": y, "born": self.tick, "until": self.tick + C.FIND_LIFE_S * C.TICKS_PER_SEC,
+                     "amount": max(1, round(best * self.income_mult))}
+
+    def pick_find(self):
+        """Подобрать монету с пола. Возвращает, сколько в ней было (0: её уже нет).
+        Это не заработок: на ранг и доход в минуту находка не влияет."""
+        with self.lock:
+            f, self.find = self.find, None
+            if f is None:
+                return 0
+            self.money += f["amount"]
+            self.floaters.append({"x": f["x"], "y": f["y"], "text": f"+${f['amount']}", "color": "#ffd84d",
+                                  "born": self.tick})
+            return f["amount"]
 
     # ----------------------------------------------------------- остановка
     def _cancel(self, bot):
@@ -506,6 +632,7 @@ class World:
             new_bot = None
             if key == "hire":
                 new_bot = self._add_bot()
+                self.events.append("ship")
             elif key.startswith("desk_"):
                 kind = key[5:]
                 self.desk_order.append(kind)

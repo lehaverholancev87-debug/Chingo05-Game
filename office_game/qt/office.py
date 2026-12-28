@@ -20,6 +20,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinear
 
 from .. import config as C
 from ..i18n import data, language, tr
+from . import moments as N
 from . import theme as T
 
 # ------------------------------------------------------------------ геометрия
@@ -104,6 +105,9 @@ THEMES = [
      "sky": ("#8fc2ea", "#fbd9a8"), "city": 4, "rug": "#c9ad6a",
      "decor": ["trophy", "logo", "clock", "tv", "trophy"]},
 ]
+
+
+LOOKS_AT = {"work": (0, -1), "take": (-1, 0), "deliver": (1, 0)}        # куда бот смотрит за делом
 
 
 # ------------------------------------------------------------------ утилиты
@@ -309,6 +313,8 @@ class OfficeRenderer:
         self._static_key = None
         self._sprites = {}
         self._banner_seen = None    # (баннер, тик появления)
+        self.spots = {}             # id бота -> (x, y) ног и (x, y) макушки на картинке: по ним его ловит мышь
+        self.moments = N.Moments()  # что только что случилось: жесты, искры и прилёт нового бота
 
     # --- публичное -------------------------------------------------------
     @staticmethod
@@ -335,26 +341,182 @@ class OfficeRenderer:
         items = [(C.INBOX_POS[1] + 0.5, 0, lambda: self._inbox(p, world, t)),
                  (C.OUTBOX_POS[1] + 0.5, 0, lambda: self._outbox(p, world, tick, t)),
                  (C.COFFEE_POS[1] + 0.5, 0, lambda: self._coffee(p, world, t))]
+        if world.find:
+            items.append((world.find["y"] + 0.5, 0, lambda: self._find(p, world.find, tick, t)))
         for desk in world.desks:
             items.append((desk.y + 0.5, 0, lambda d=desk: self._desk(p, ti, d, t)))
+            pc = self._pc if world.has("rtx5090") else self._office_pc
+            items.append((desk.y + 0.5, 0, lambda d=desk, pc=pc: pc(p, d, t)))
         positions = {}
+        self.spots = {}
+        self.moments.update(world, t)
         for bot in world.bots:
             bx, by, dirv, prog = self._bot_pos(bot, frac)
+            age = self.moments.arrival_age(bot.id, t)
+            if age is not None and age < N.RELEASE:     # ещё на корабле
+                continue
             positions[bot.id] = (bx, by)
+            fx, fy = self._floor_at(bx, by)
+            self.spots[bot.id] = fx, fy, fx, fy - 48
             items.append((by + 0.6, 1, lambda b=bot, bx=bx, by=by, dv=dirv, pr=prog:
-                          self._bot(p, world, b, bx, by, dv, pr, t)))
+                          self._falling(p, b, *self._floor_at(bx, by), t, lambda: self._bot(p, world, b, bx, by, dv, pr, t))))
         items.sort(key=lambda it: (it[0], it[1]))
         for _, _, fn in items:
             fn()
+        self._ships(p, t)
 
+        self._sparks(p, t, positions)
         self._labels(p, world)
         for bot in world.bots:
-            if bot.speech and bot.speech_until > world.tick:
+            if bot.id in positions and bot.speech and bot.speech_until > world.tick:
                 bx, by = positions[bot.id]
                 self._bubble(p, bot, bx, by)
         self._floaters(p, world, tick)
         self._banner(p, world, tick)
         p.restore()
+
+    # --- корабль с новым ботом и искры ---
+    SQUASH = 0.9                    # во сколько раз круг на полу ниже своей ширины
+
+    @staticmethod
+    def _floor_at(x, y):
+        """Точка на картинке, где стоит бот в клетке (x, y)."""
+        return cx(x) + CELL / 2, cy(y) + CELL - 5
+
+    def _ships(self, p, t):
+        for born, cell in self.moments.arrivals.values():
+            self._ship(p, *self._floor_at(*cell), t - born)
+
+    def _ship(self, p, x, y, age):
+        """Космический корабль: прилетел, завис над точкой (x, y), сбросил бота и улетел."""
+        at = N.ship(age)
+        if at is None:
+            return
+        dx, dy, z, tilt, size = at
+
+        def draw(q):
+            hull, dark = "#a9aeb8", "#525a6b"
+            edge = pen("#3f4657", 0.9)
+            ellipse(q, -14, 2, 28, 13, vgrad(2, 15, "#59658c", "#39425f"), edge)        # люк
+            q.setPen(edge)                              # клыки смотрят влево: туда он и летит
+            q.setBrush(vgrad(-9, 0, lighten(hull, 0.2), hull))
+            q.drawPolygon(poly(-26, -9, -60, -5, -60, -1, -30, -1))
+            ellipse(q, -38, -12, 76, 24, vgrad(-12, 12, lighten(hull, 0.35), hull, darken(hull, 0.4)), edge)
+            q.setPen(edge)
+            q.setBrush(vgrad(0, 9, lighten(hull, 0.2), darken(hull, 0.2)))
+            q.drawPolygon(poly(-30, 1, -60, 2, -60, 7, -22, 9))
+            q.setPen(pen(dark, 0.7, 0.6))               # швы и заплатки
+            for a in range(0, 360, 30):
+                c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+                q.drawLine(QPointF(15 * c, -4 + 4 * s), QPointF(34 * c, -1.5 + 9.5 * s))
+            q.setPen(Qt.NoPen)
+            for pts, col in (((-20, -6, -13, -8, -10, -6, -17, -4), "#a5533f"), ((15, 2, 23, 0, 27, 3, 18, 5), "#a5533f"),
+                             ((14, -8, 21, -7, 18, -5, 12, -6), "#c6cad2")):
+                q.setBrush(qc(col))
+                q.drawPolygon(poly(*pts))
+            ellipse(q, -12, -9, 24, 9, qc(lighten(hull, 0.25)), edge)
+            q.setPen(pen(dark, 1.8))
+            q.drawLine(QPointF(0, -8), QPointF(-12, -11))
+            ellipse(q, -5, -11, 10, 6, qc(dark))
+            q.setPen(pen(dark, 1.6))                    # антенна
+            q.drawLine(QPointF(-20, -8), QPointF(-20, -13))
+            ellipse(q, -27, -18, 14, 7, vgrad(-18, -11, "#ffffff", "#aab0bd"), edge)
+            rrect(q, -25, 6, 20, 8, 3.5, vgrad(6, 14, lighten(hull, 0.3), darken(hull, 0.15)), edge)     # кабина
+            q.setPen(edge)
+            q.setBrush(vgrad(6, 14, "#d3f5ff", "#6fc3e0"))
+            q.drawPolygon(poly(-24, 6, -32, 8.5, -32, 11.5, -24, 14))
+        glow = N.beam(age)
+        if glow > 0:
+            top = y - N.HEIGHT * 38 + 8
+            p.setPen(Qt.NoPen)
+            p.setBrush(vgrad(top, y, qc(EYE, 0.55 * glow), qc(EYE, 0.12 * glow)))
+            p.drawPolygon(poly(x - 11, top, x + 11, top, x + 24, y, x - 24, y))
+            p.setBrush(qc(EYE, 0.25 * glow))
+            p.drawEllipse(QPointF(x, y), 24, 24 * self.SQUASH * 0.5)
+        p.save()
+        p.translate(x + dx * 40, y + dy * 40 * self.SQUASH - z * 38)
+        p.rotate(tilt)
+        p.scale(size, size)
+        flame = 0.75 + 0.25 * math.sin(age * 40)        # двигатели сзади
+        p.setPen(Qt.NoPen)
+        p.setBrush(rgrad(37, 1, 17, qc("#6fc3ff", 0.9 * flame), qc("#6fc3ff", 0)))
+        p.drawEllipse(QPointF(37, 1), 17, 9)
+        self._sprite(p, ("ship",), (-64, -22, 106, 42), draw, 0, 0)
+        p.setPen(pen("#c9efff", 2.6, flame))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(-37, -11, 74, 22), -42 * 16, 80 * 16)
+        p.restore()
+
+    def _falling(self, p, b, x, y, t, draw):
+        """Нарисовать бота, который стоит в точке (x, y); того, кто падает с корабля, — в воздухе."""
+        age = self.moments.arrival_age(b.id, t)
+        if age is None or age >= N.STAND:
+            up = N.hop(self.moments.since(b.id, "cheer", t)) * 38
+            p.translate(0, -up)
+            draw()
+            p.translate(0, up)
+            return
+        k, tall = N.fallen(age), N.squash(age)
+        x0, y0 = self._floor_at(*self.moments.arrivals[b.id][1])
+        p.save()
+        p.translate(x0 + (x - x0) * k, y0 + (y - y0) * k - N.height(age) * 38)
+        if age < N.LAND:                                # барахтается
+            p.rotate(9 * math.sin(age * 26))
+        size = min(1.0, 0.4 + (age - N.RELEASE) * 6)
+        p.scale(size * (1.5 - tall / 2), size * tall)
+        p.translate(-x, -y)
+        draw()
+        p.restore()
+
+    def find_at(self, f):
+        """Середина монеты, лежащей на полу, на картинке."""
+        x, y = self._floor_at(f["x"], f["y"])
+        return x, y - 14
+
+    def _find(self, p, f, tick, t):
+        """Монета на полу: крутится и ждёт щелчка."""
+        k = N.find_size(f, tick)
+        if k <= 0:
+            return
+        x, y = self.find_at(f)
+        p.setPen(Qt.NoPen)
+        p.setBrush(rgrad(x, y, 22 * k, qc(T.GOLD, 0.5), qc(T.GOLD, 0)))
+        p.drawEllipse(QPointF(x, y), 22 * k, 22 * k)
+        p.save()
+        p.translate(x, y + 2 * math.sin(t * 3))
+        p.scale(2.4 * k, 2.4 * k)
+        self._coin(p, 0, 0, t * 6)
+        p.restore()
+
+    def _sparks(self, p, t, positions):
+        """Кольца перед делом, искры, конфетти и пыль после него."""
+        for m in self.moments.live:
+            x, y = self._floor_at(*positions.get(m.who, (m.x, m.y)) if m.kind in N.ON_BOT
+                                  else (m.x, m.y))
+            if m.kind == "aim":
+                k = (t - m.t) / N.LIFE["aim"]
+                r = 30 - 11 * k
+                p.setBrush(Qt.NoBrush)
+                p.setPen(pen(m.color, 2.2, 0.8 * math.sin(math.pi * min(1.0, k + 0.15))))
+                p.drawEllipse(QPointF(x, y - 6), r, r * self.SQUASH)
+                continue
+            p.setPen(Qt.NoPen)
+            for what, dx, dy, z, size, _, col, k in N.particles(m, t):
+                px_, py_, r = x + dx * 40, y + dy * 40 * self.SQUASH - z * 38, size * 42
+                if what == "star":
+                    p.setBrush(qc(col))
+                    p.drawPolygon(poly(px_, py_ - r * 1.5, px_ + r * 0.4, py_, px_, py_ + r * 1.5, px_ - r * 0.4, py_))
+                    p.drawPolygon(poly(px_ - r, py_, px_, py_ - r * 0.4, px_ + r, py_, px_, py_ + r * 0.4))
+                elif what == "chip":
+                    p.setBrush(qc(col))
+                    p.drawRect(QRectF(px_ - r * 0.8, py_ - r * 0.5, r * 1.6, r))
+                elif what in ("coin", "drop"):
+                    r *= 0.22 if what == "coin" else 1.0
+                    p.setBrush(qc(col))
+                    p.drawEllipse(QPointF(px_, py_), r * (abs(math.cos(k * 14)) if what == "coin" else 1.0), r)
+                else:
+                    p.setBrush(qc(col, 0.5 * (1 - k)))
+                    p.drawEllipse(QPointF(px_, py_), r, r)
 
     # --- масштаб и кеши ---------------------------------------------------
     def _update_scale(self, p, t):
@@ -1051,8 +1213,8 @@ class OfficeRenderer:
             else:
                 q.setPen(pen(mix(acc, PAPER, 0.3), 1.6, 0.8))
                 q.drawLine(QPointF(26, 15), QPointF(26, 31))
-                q.drawLine(QPointF(20, 25), QPointF(26, 31))
-                q.drawLine(QPointF(32, 25), QPointF(26, 31))
+                q.drawLine(QPointF(20, 21), QPointF(26, 15))
+                q.drawLine(QPointF(32, 21), QPointF(26, 15))
         return draw
 
     def _folder(self, p, kind, x, y, big=False):
@@ -1300,6 +1462,36 @@ class OfficeRenderer:
                 p.setBrush(qc(lighten(col, 0.3) if on else "#59647a", 1 if on else 0.8))
                 p.drawEllipse(QPointF(X + 11, Y + 8.2 + i * 3.6), 0.8, 0.8)
 
+    @staticmethod
+    def _wire(p, X, Y):
+        """Провод от стола к ПК."""
+        path = QPainterPath(QPointF(X - 9, Y + 21))
+        path.cubicTo(QPointF(X - 3, Y + 30), QPointF(X + 5, Y + 32), QPointF(X + 4.5, Y + 23))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(INK, 1.3))
+        p.drawPath(path)
+
+    @staticmethod
+    def _office_pc(p, desk, _t):
+        """Обычный ПК справа от стола."""
+        X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
+        OfficeRenderer._wire(p, X, Y)
+        rrect(p, X, Y, 9, 24, 1.8, qc("#dfe4ec"), pen(INK, 0.6))
+        rrect(p, X + 1.8, Y + 3, 5.4, 1.8, 0.6, qc(INK_2))
+        rrect(p, X + 1.8, Y + 6.5, 5.4, 1.4, 0.6, qc(T.TASK[desk.kind]))
+        ellipse(p, X + 3.4, Y + 11, 2.2, 2.2, qc("#39c77f"))
+
+    @staticmethod
+    def _pc(p, desk, t):
+        """ПК с RTX 5090 справа от стола: три цветных вентилятора."""
+        X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
+        OfficeRenderer._wire(p, X, Y)
+        rrect(p, X, Y, 9, 24, 1.8, qc(INK_2), pen(INK, 0.6))
+        rrect(p, X + 1.2, Y + 1.2, 6.6, 21.6, 1.2, qc("#141927"))
+        for i in range(3):
+            c = QColor.fromHsvF((t * 0.25 + i * 0.13 + desk.x * 0.1) % 1, 0.75, 1.0)
+            ellipse(p, X + 2.2, Y + 2.4 + i * 6.8, 4.6, 4.6, Qt.NoBrush, pen(c.name(), 1.1))
+
     # --- боты ---
     @staticmethod
     def _bot_pos(b, frac):
@@ -1309,8 +1501,8 @@ class OfficeRenderer:
                 fx, fy, tx, ty = c.data
                 p = min(1.0, max(0.0, (c.total - c.left + frac) / c.total))
                 return fx + (tx - fx) * p, fy + (ty - fy) * p, (tx - fx, ty - fy), p
-            if c.name == "work":
-                return float(b.x), float(b.y), (0, -1), None
+            if c.name in LOOKS_AT:
+                return float(b.x), float(b.y), LOOKS_AT[c.name], None
         return float(b.x), float(b.y), (0, 0), None
 
     def _bot_body(self, color, error, back, num):

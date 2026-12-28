@@ -17,6 +17,7 @@ from ..i18n import language
 from . import gl3d as G
 from . import models_3d as M
 from . import office as O
+from . import moments as N
 from . import theme as T
 from .gl3d import Draw, Mesh, place, tint
 from .glview import Canvas
@@ -32,6 +33,10 @@ TURN, PITCH = 0.32, 0.76        # обычный вид: поворот и на�
 PITCH_MIN, PITCH_MAX = 0.35, 1.45
 WORLD_W, WORLD_H = 1240.0, 1120.0
 SUN = (-0.50, 0.36, 0.86)       # откуда светит солнце: слева-спереди, тени ложатся вправо и назад
+CLEAR = 0.36                    # ближе бот к мебели не подходит: иначе ранец и руки уйдут в стенку
+APART = 0.74                    # и друг к другу тоже
+FLY_S = 0.26                    # сколько папка летит из лотка в руки и обратно
+BREW = 0.42                     # какую долю перерыва кофе наливается
 DECOR_Z = 1.55                  # самые высокие предметы сзади и слева
 
 
@@ -112,6 +117,8 @@ SHAPES = {
     "ring": lambda m: M.spin(m, (0, 0, 0), [(0.90, 0), (0.93, 0.03), (0.97, 0.03), (1.0, 0)], "#ffffff", 40, glow=1),
     "tile": lambda m: m.box(0.05, 0.05, 0.012, 0.95, 0.95, 0.016, "#ffffff", 0),
     "slot": _slot, "border": _border, "coffee": M.coffee, "cup": _cup,
+    "ship": M.ship, "ship_engine": M.ship_engine, "beam": M.ship_beam,
+    "star": M.star, "chip": M.chip, "wing": M.wing,
 }
 
 
@@ -128,7 +135,8 @@ def _model(key):
         return M.island(*args)
     if what == "shape":
         return _build(SHAPES[args[0]])
-    fn = {"tray": M.tray, "desk": M.desk, "folder": M.folder, "leds": _leds, "code": _code_window}.get(what)
+    fn = {"tray": M.tray, "desk": M.desk, "folder": M.folder, "leds": _leds, "code": _code_window,
+          "pc": M.pc, "office_pc": M.office_pc, "wires": M.wires, "pc_fans": M.pc_fans}.get(what)
     return _build(fn or getattr(M, "bot_" + what), *args)
 
 
@@ -142,6 +150,9 @@ class Office3DRenderer(IsoOfficeRenderer):
         self.dev = dev or G.device()
         self.lost = False               # видеокарта перестала отвечать: офис пора рисовать по-старому
         self._facing = {}               # id бота -> куда смотрит сейчас (угол)
+        self._aside = {}                # id бота -> насколько он отступил от своей точки
+        self._cells, self._nearby = None, {}            # клетки столов и мебель возле каждой клетки
+        self._hold = {}                 # id бота -> где папка в его руках: (x, y, z, поворот)
         self._last_t = None
         self._prepared = None           # для какого ранга модели уже заказаны
         self._kept = {}                 # модели, которые не меняются от кадра к кадру: готовые Draw
@@ -232,12 +243,14 @@ class Office3DRenderer(IsoOfficeRenderer):
         self._track_desks(world, t)
         solid, clear, lights, heads = self._scene(world, frac, t, tick, hover)
         self._draw_scene(p, solid, clear, lights)
+        self.spots = {i: (*self.project(x, y), *self.project(x, y, z)) for i, (x, y, z) in heads.items()}
 
         self._iso_labels(p, world)
+        for b in world.bots:                            # бота на корабле ещё не видно
+            if b.id in heads:
+                self._status(p, world, b, heads[b.id], t)
         for b in world.bots:
-            self._status(p, world, b, heads[b.id], t)
-        for b in world.bots:
-            if b.speech and b.speech_until > world.tick:
+            if b.id in heads and b.speech and b.speech_until > world.tick:
                 x, y = self.project(*heads[b.id])
                 self._iso_bubble(p, b, x, y - 14)
         self._iso_floaters(p, world, tick)
@@ -293,6 +306,7 @@ class Office3DRenderer(IsoOfficeRenderer):
                      ("arm", -1, c), ("arm", 1, c)]
         keys += [("folder", kind) for kind in C.TASK_ORDER] + [("leds", i) for i in range(-1, 5)]
         keys += [("eyes", mood) for mood in ("open", "happy", "tired", "error")]
+        keys += [("office_pc", kind) for kind in C.TASK_ORDER] + [("wires",), ("pc",)] + [("pc_fans", i) for i in range(M.PC_FANS)]
         keys += [("code", i) for i in range(CODE_STEPS)] + [("shape", name) for name in SHAPES]
         if ti + 1 < len(THEMES):
             keys += [("island", ti + 1)] + [("desk", ti + 1, kind) for kind in C.TASK_ORDER]
@@ -315,19 +329,27 @@ class Office3DRenderer(IsoOfficeRenderer):
                 shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0)))
         for desk in world.desks:
             self._add_desk(solid, lights, ti, desk, t)
+        self._add_pcs(solid, clear, world, t)
         self._add_trays(solid, clear, world, tick, t)
-        x, y = C.COFFEE_POS
-        for i in range(3):                              # пар
-            ph = (t * 0.5 + i / 3) % 1
-            clear.append(Draw(shape("glow"), place(x + 0.5 + math.sin(ph * 6 + i) * 0.04, y + 0.40, 0.66 + ph * 0.75,
-                                                   scale=0.03 + ph * 0.07),
-                              tint("#ffffff", 0.40 * math.sin(ph * math.pi))))
+        self._add_coffee(solid, clear, world, frac, t)
+        if world.find:
+            self._add_find(solid, clear, world.find, tick, t)
         heads = {}
         cells = {(d.x, d.y) for d in world.desks}
+        places = self._places(world, frac, t, cells)
         for b in world.bots:
-            heads[b.id] = self._add_bot(solid, clear, lights, b, frac, t, cells)
-        for i in self._facing.keys() - heads.keys():
+            age = self.moments.arrival_age(b.id, t)
+            if age is not None:
+                self._add_ship(solid, clear, lights, self.moments.arrivals[b.id][1], age)
+                if age < N.RELEASE:
+                    continue
+            heads[b.id] = self._add_bot(solid, clear, lights, b, frac, t, places[b.id])
+        for i in self._facing.keys() - places.keys():
             del self._facing[i]
+        self._add_effects(solid, clear, places, t)
+        if self.moments.on:
+            for q in (*N.around(world, {i: places[i] for i in heads if i not in self.moments.arrivals}, t), *N.ambient(world.rank_index, t)):
+                self._add_particle(solid, clear, q)
         solid += still                                  # остров последним: закрытое предметами не раскрашивается зря
         if hover:
             clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
@@ -336,9 +358,8 @@ class Office3DRenderer(IsoOfficeRenderer):
         return solid, clear, lights, heads
 
     def _still(self, ti):
-        """То, что стоит на месте весь ранг: остров, приём, отправка и кофемашина."""
+        """То, что стоит на месте весь ранг: остров, приём и отправка."""
         return [Draw(self._mesh("island", ti), gloss=0.12),
-                Draw(self._shape("coffee"), place(*C.COFFEE_POS), gloss=0.6),
                 *(Draw(self._mesh("tray", kind), place(*pos), gloss=0.35)
                   for kind, pos in (("in", C.INBOX_POS), ("out", C.OUTBOX_POS)))]
 
@@ -400,6 +421,27 @@ class Office3DRenderer(IsoOfficeRenderer):
                      _tint(darken(col, 0.6)), shadow=False, gloss=0)
         return base, body, idle, claimed, leds, track
 
+    def _add_pcs(self, solid, clear, world, t):
+        """ПК с проводами справа от каждого стола: обычный, а после покупки с RTX 5090.
+        У стола, который ещё выпрыгивает из пола, ПК появится после."""
+        rtx = world.has("rtx5090")
+        x0, y0, x1, y1, h = M.PC
+        for desk in world.desks:
+            if self._desk_born.get((desk.x, desk.y)) is not None:
+                continue
+            at = place(desk.x, desk.y)
+            if not rtx:
+                solid.append(self._keep(("office_pc", desk.x, desk.y, desk.kind), lambda: Draw(
+                    self._mesh("office_pc", desk.kind), at, gloss=0.35)))
+                continue
+            solid.append(self._keep(("wires", desk.x, desk.y), lambda: Draw(self._mesh("wires"), at, gloss=0.35)))
+            solid.append(self._keep(("pc", desk.x, desk.y), lambda: Draw(self._mesh("pc"), at, gloss=0.6)))
+            i = int(t * 14 + desk.x * 5 + desk.y * 3) % M.PC_FANS
+            solid.append(Draw(self._mesh("pc_fans", i), at, shadow=False, gloss=0))
+            clear.append(self._keep(("pcglass", desk.x, desk.y), lambda: Draw(
+                self._shape("card"), at * place(x1, y0 + 0.02, 0.05, math.pi / 2, scale=(y1 - y0 - 0.04, 1.0, h - 0.075)),
+                _tint("#bfe9ff", 0.10), shadow=False, gloss=1.0)))
+
     @staticmethod
     def _picture(w, h, bg):
         img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
@@ -450,15 +492,23 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _add_trays(self, solid, clear, world, tick, t):
         x, y = C.INBOX_POS
         for i, task in enumerate(world.inbox[:C.INBOX_CAPACITY]):
-            solid.append(self._keep(("paper", i, task.kind), lambda: Draw(self._folder(task.kind), place(
-                x + 0.37, y + 0.24 + (i % 3) * 0.26, 0.39 + (i // 3) * 0.055, turn=((i * 37) % 7 - 3) * 0.05))))
+            px, py, pz, turn = self._paper(i)
+            k = (tick - task.created) / 7
+            if 0 <= k < 1:                              # новая задача падает в лоток
+                solid.append(Draw(self._folder(task.kind), place(px, py, pz + 0.9 * (1 - k * k), turn + (1 - k) * 1.2,
+                                                                 min(1.0, 0.4 + k * 1.5))))
+            else:
+                solid.append(self._keep(("paper", i, task.kind), lambda: Draw(self._folder(task.kind),
+                                                                              place(px, py, pz, turn))))
         if len(world.inbox) >= C.INBOX_CAPACITY:
             clear.append(Draw(self._shape("border"), place(x, y, 0.004), tint(T.BAD, 0.55 + 0.4 * math.sin(t * 6)),
                               gloss=0))
         x, y = C.OUTBOX_POS
-        solid.append(Draw(self._shape("coin"), place(x + 0.63, y + 0.5, 0.80 + math.sin(t * 2) * 0.05, turn=t * 1.3),
-                          gloss=1.0))
-        recent = [f for f in world.floaters if tick - f["born"] < 16]
+        recent = [f for f in world.floaters if tick - f["born"] < 16 and (f["x"], f["y"]) == C.OUTBOX_POS]
+        hop = max(0.0, 1 - (tick - recent[-1]["born"]) / 16) if recent else 0.0      # монета радуется оплате
+        solid.append(Draw(self._shape("coin"), place(
+            x + 0.63, y + 0.5, 0.80 + math.sin(t * 2) * 0.05 + 0.35 * math.sin(math.pi * hop ** 2),
+            turn=t * 1.3 + math.tau * hop ** 2), gloss=1.0))
         if recent:                                      # волна по полу при сдаче задачи
             age = max(0.0, (tick - recent[-1]["born"]) / 16)
             for delay in (0.0, 0.25):
@@ -467,6 +517,285 @@ class Office3DRenderer(IsoOfficeRenderer):
                     r = 0.6 + a
                     clear.append(Draw(self._shape("ring"), place(x + 0.5, y + 0.5, M.RIM_Z + 0.06, scale=(r, r, 1.0)),
                                       tint(M.GOLD, 0.9 * (1 - a))))
+
+    def find_at(self, f):
+        return self.project(f["x"] + 0.5, f["y"] + 0.5, 0.36)
+
+    def _add_find(self, solid, clear, f, tick, t):
+        """Монета на полу: крутится в круге света и ждёт щелчка."""
+        k = N.find_size(f, tick)
+        if k <= 0:
+            return
+        x, y, wave = f["x"] + 0.5, f["y"] + 0.5, (t * 0.8) % 1
+        solid.append(Draw(self._shape("coin"), place(x, y, 0.36 + 0.05 * math.sin(t * 3), turn=t * 2.4,
+                                                     scale=1.25 * k), gloss=1.0))
+        clear.append(Draw(self._shape("glow"), place(x, y, 0.03, scale=(0.34 * k, 0.34 * k, 0.012)), tint(M.GOLD, 0.30),
+                          shadow=False))
+        r = (0.25 + 0.25 * wave) * k
+        clear.append(Draw(self._shape("ring"), place(x, y, 0.05, scale=(r, r, 1.0)), tint(M.GOLD, 0.8 * (1 - wave)),
+                          shadow=False))
+
+    @staticmethod
+    def _paper(i):
+        """Где в лотке лежит i-я папка: x, y, z и поворот."""
+        return (C.INBOX_POS[0] + 0.37, C.INBOX_POS[1] + 0.24 + (i % 3) * 0.26, 0.39 + (i // 3) * 0.055,
+                ((i * 37) % 7 - 3) * 0.05)
+
+    def _add_coffee(self, solid, clear, world, frac, t):
+        """Кофемашина: спит под лёгким паром, а для бота гудит, мигает и наливает чашку."""
+        x, y = C.COFFEE_POS
+        glow, q = self._shape("glow"), None
+        for b in world.bots:
+            if self._doing(b) == "drink":
+                q = self._progress(b.cmd, frac)
+        brew = q is not None and q < BREW
+        if brew:
+            solid.append(Draw(self._shape("coffee"), place(x + math.sin(t * 71) * 0.004, y, 0, scale=(
+                1, 1, 1 + math.sin(t * 53) * 0.004)), gloss=0.6))
+            solid.append(Draw(glow, place(x + 0.5, y + 0.38, 0.66, scale=(0.009, 0.009, 0.075)), _tint("#6b3f26"),
+                              shadow=False))
+            for i, c in enumerate((T.GOOD, "#ffb02e")):
+                if (int(t * 7) + i) % 2:
+                    clear.append(Draw(glow, place(x + 0.585 + i * 0.085, y + 0.52, 0.955, scale=0.06), _tint(c, 0.55)))
+        else:
+            solid.append(self._keep(("coffee",), lambda: Draw(self._shape("coffee"), place(x, y), gloss=0.6)))
+        n = 6 if brew else 3
+        for i in range(n):                              # пар
+            ph = (t * (0.9 if brew else 0.5) + i / n) % 1
+            clear.append(Draw(glow, place(x + 0.5 + math.sin(ph * 6 + i) * 0.04, y + 0.40, 0.66 + ph * 0.75,
+                                          scale=0.03 + ph * 0.07), tint("#ffffff", 0.40 * math.sin(ph * math.pi))))
+
+    # --- корабль с новым ботом и искры ---
+    def _add_ship(self, solid, clear, lights, cell, age):
+        """Космический корабль: прилетел, завис над клеткой, сбросил бота и улетел."""
+        at = N.ship(age)
+        if at is None:
+            return
+        dx, dy, z, tilt, size = at
+        x, y = cell[0] + 0.5, cell[1] + 0.5
+        m = place(x + dx, y + dy, z, scale=size, roll=tilt)
+        solid.append(Draw(self._shape("ship"), m, gloss=0.8))
+        solid.append(Draw(self._shape("ship_engine"), m, _tint(lighten("#6fc3ff", 0.25 + 0.2 * math.sin(age * 40))),
+                          shadow=False, gloss=0))
+        glow = N.beam(age)
+        if glow > 0:
+            clear.append(Draw(self._shape("beam"), place(x, y, 0.02, scale=(1.0, 1.0, z - 0.2)),
+                              tint(O.EYE, 0.22 * glow), shadow=False))
+            clear.append(Draw(self._shape("ring"), place(x, y, 0.07, scale=(0.62, 0.62, 1.0)),
+                              tint(O.EYE, 0.8 * glow), shadow=False))
+            lights.insert(0, ((x, y, 0.9), 1.6 * glow, O.EYE))
+
+    def _add_effects(self, solid, clear, places, t):
+        """Кольца перед делом, искры и пыль после него, папка на пути в «Отправку»."""
+        for m in self.moments.live:
+            x, y, age = m.x + 0.5, m.y + 0.5, t - m.t
+            if m.kind == "aim":
+                k = age / N.LIFE["aim"]
+                r = 0.95 - 0.35 * k
+                clear.append(Draw(self._shape("ring"), place(x, y, 0.07, scale=(r, r, 1.0)),
+                                  tint(m.color, 0.75 * math.sin(math.pi * min(1.0, k + 0.15)))))
+                continue
+            if m.kind == "deliver" and age < FLY_S and m.who in self._hold:
+                if m.start is None:
+                    m.start = self._hold[m.who]
+                kind = next(k for k, c in T.TASK.items() if c == m.color)
+                k = age / FLY_S
+                self._fly(solid, kind, m.start, (x + 0.13, y, 0.42, math.pi / 2), k, 1.15 * min(1.0, (1 - k) * 4 + 0.05))
+            if m.kind == "upgrade" and age < 0.7:       # волна по полу
+                r = 0.3 + (GH / 2 - 0.4) * math.sin(age / 0.7 * math.pi / 2)
+                clear.append(Draw(self._shape("ring"), place(x, y, 0.07, scale=(r, r, 1.0)),
+                                  tint(m.color, 0.8 * (1 - age / 0.7))))
+            elif m.kind in ("fast", "find"):            # золотой столб света над «Отправкой» или находкой
+                k = age / N.LIFE[m.kind]
+                clear.append(Draw(self._shape("glow"), place(x + (0.13 if m.kind == "fast" else 0.0), y, 0.9, scale=(0.34 * (1 - k), 0.34 * (1 - k), 1.5)),
+                                  tint(M.GOLD, 0.35 * (1 - k))))
+            if m.who in places and m.kind in N.ON_BOT:
+                x, y = places[m.who][:2]
+            elif m.kind in ("take", "deliver", "fast"):
+                x += -0.13 if m.kind == "take" else 0.13
+            elif m.kind == "done":
+                y -= 0.2
+            for what, dx, dy, *rest in N.particles(m, t):
+                self._add_particle(solid, clear, (what, x + dx, y + dy, *rest))
+
+    def _add_particle(self, solid, clear, q):
+        what, x, y, z, size, turn, col, k = q
+        if what == "puff":
+            clear.append(Draw(self._shape("glow"), place(x, y, z, scale=size), tint(col, 0.45 * (1 - k))))
+        elif what == "wing":                            # k: фаза взмаха
+            flap = 20 + 50 * math.sin(k * math.tau)
+            for s in (1, -1):
+                solid.append(Draw(self._shape("wing"), place(x, y, z, turn, (size, size * s, size), pitch=flap * s),
+                                  _tint(col), shadow=False, gloss=0))
+        elif size > 0.002:
+            solid.append(Draw(self._shape("glow" if what == "drop" else what),
+                              place(x, y, z, turn, size, roll=turn * 90 if what == "chip" else 0.0),
+                              G.WHITE if what == "coin" else _tint(col), shadow=False, gloss=0.2))
+
+    def _fly(self, solid, kind, a, b, k, size=1.15):
+        """Папка на пути из точки a в точку b (x, y, z, поворот) по дуге."""
+        e = k * k * (3 - 2 * k)
+        x, y, z = (a[i] + (b[i] - a[i]) * e for i in range(3))
+        solid.append(Draw(self._folder(kind), place(x, y, z + 0.14 * math.sin(math.pi * k),
+                                                    a[3] + math.remainder(b[3] - a[3], math.tau) * e, size)))
+
+    # --- где стоят боты ---
+    @staticmethod
+    def _doing(b):
+        c = b.cmd
+        return c.name if c is not None and c.result is None else None
+
+    @staticmethod
+    def _progress(c, frac):
+        return max(0.0, min(1.0, (c.total - c.left + frac) / c.total)) if c.total else 1.0
+
+    @staticmethod
+    def _spot(x, y, cells):
+        """Точка у предмета в клетке: рядом, чтобы повернуться и ничего не задеть."""
+        if (x, y) in cells:
+            return x + 0.33, y + 1.035                  # справа кресло
+        if (x, y) == C.INBOX_POS:
+            return x + 0.70 + CLEAR, y + 0.5
+        if (x, y) == C.OUTBOX_POS:
+            return x + 0.30 - CLEAR, y + 0.5
+        if (x, y) == C.COFFEE_POS:
+            return x + 0.5, y + 0.60 + CLEAR
+        return x + 0.5, y + 0.5
+
+    @staticmethod
+    def _things(cells):
+        """Мебель, сквозь которую не ходят: (x0, y0, x1, y1). За лотками и машиной края офиса — туда тоже нельзя."""
+        (ix, iy), (ox, oy), (cx, cy) = C.INBOX_POS, C.OUTBOX_POS, C.COFFEE_POS
+        out = [(ix - 2, iy + 0.05, ix + 0.70, iy + 0.95), (ox + 0.30, oy + 0.05, ox + 3, oy + 0.95),
+               (cx + 0.03, cy - 2, cx + 0.97, cy + 0.60)]
+        for x, y in cells:                              # стол и кресло
+            out += [(x + 0.02, y + 0.07, x + 0.98, y + 0.68), (x + 0.70, y + 0.60, x + 0.99, y + 0.97)]
+        return out
+
+    @staticmethod
+    def _gap(x, y, r):
+        """Расстояние до предмета и направление от него. Внутри предмета расстояние отрицательное."""
+        dx, dy = x - max(r[0], min(r[2], x)), y - max(r[1], min(r[3], y))
+        d = math.hypot(dx, dy)
+        if d > 1e-9:
+            return d, dx / d, dy / d
+        return max((r[0] - x, -1, 0), (x - r[2], 1, 0), (r[1] - y, 0, -1), (y - r[3], 0, 1))
+
+    def _route(self, b, frac, t, cells):
+        """Своя точка бота без оглядки на соседей: x, y, куда смотреть и доля шага (None: стоит)."""
+        c, what = b.cmd, self._doing(b)
+        if what == "move" and c.data:
+            fx, fy, tx, ty = c.data
+            pts = [self._spot(fx, fy, cells), self._spot(tx, ty, cells)]
+            if fx == tx and max((fx, fy), (tx, ty)) in cells:       # за стол и из-за него — вокруг, а не насквозь
+                y = max(fy, ty)
+                way = [(fx + 0.02 - CLEAR, y + 0.05), (fx + 0.02 - CLEAR, y + 0.80)]
+                pts[1:1] = way if ty > fy else way[::-1]
+            q = self._progress(c, frac)
+            (x, y), (x1, y1) = self._along(pts, min(q, 0.95)), self._along(pts, min(q, 0.95) + 0.05)
+            face = (-1, 0) if self.moments.since(b.id, "taking", t) < FLY_S else (x1 - x, y1 - y)  # папка ещё в воздухе
+            return *self._along(pts, q), face, q
+        x, y = self._spot(b.x, b.y, cells)
+        since, pos = self.moments.since, (b.x, b.y)
+        if what == "take" or pos == C.INBOX_POS and since(b.id, "take", t) < 0.4:
+            return x, y, (-1, 0), None
+        if what == "deliver" or pos == C.OUTBOX_POS and since(b.id, "deliver", t) < 0.4:
+            return x, y, (1, 0), None
+        if what == "work":
+            return x, y - 0.06, (0, -1), None          # шаг к клавиатуре
+        if what == "drink":                             # ждёт у машины, потом пьёт вполоборота
+            return x, y, (0, -1) if self._progress(c, frac) < BREW else (-0.9, 0.45), None
+        return x, y, (0, 0), None
+
+    @staticmethod
+    def _along(pts, q):
+        """Точка на ломаной: q — доля её длины."""
+        legs = [math.dist(a, b) for a, b in zip(pts, pts[1:])]
+        left = q * sum(legs)
+        for (ax, ay), (bx, by), ln in zip(pts, pts[1:], legs):
+            if left <= ln:
+                k = left / ln if ln else 0.0
+                return ax + (bx - ax) * k, ay + (by - ay) * k
+            left -= ln
+        return pts[-1]
+
+    def _places(self, world, frac, t, cells):
+        """Где боты на самом деле: обходят мебель и расступаются, если их точки совпали."""
+        own = {b.id: self._route(b, frac, t, cells) for b in world.bots}
+        if self._cells != cells:
+            self._cells, self._nearby = cells, {}
+        self._stack = len(world.inbox)
+        at = {i: [r[0], r[1]] for i, r in own.items()}
+        busy = {b.id: self._doing(b) in ("work", "drink") for b in world.bots}
+        ids = list(at)
+
+        def push(i, rects):
+            for r in rects:
+                x, y = at[i]
+                if not (r[0] - CLEAR < x < r[2] + CLEAR and r[1] - CLEAR < y < r[3] + CLEAR):
+                    continue
+                d, nx, ny = self._gap(x, y, r)
+                if d < CLEAR:
+                    at[i][0] += nx * (CLEAR - d)
+                    at[i][1] += ny * (CLEAR - d)
+        same = {}
+        for i in ids:                                   # на одной точке встают подсолнухом: дальше расталкивать легко
+            key = round(at[i][0], 1), round(at[i][1], 1)
+            n = same[key] = same.get(key, -1) + 1
+            if n and not busy[i]:
+                at[i][0] += 0.5 * math.sqrt(n) * math.cos(n * 2.4)
+                at[i][1] += 0.5 * math.sqrt(n) * math.sin(n * 2.4)
+        for _ in range(12):
+            moved = False
+            for n, i in enumerate(ids):
+                for j in ids[n + 1:]:
+                    dx, dy = at[j][0] - at[i][0], at[j][1] - at[i][1]
+                    if abs(dx) >= APART or abs(dy) >= APART or busy[i] and busy[j]:
+                        continue
+                    d = math.hypot(dx, dy)
+                    if d >= APART:
+                        continue
+                    if d < 1e-3:
+                        dx = d = 1e-3
+                    gap = APART - d
+                    ki = 0.0 if busy[i] else 1.0 if busy[j] else 0.5
+                    at[i][0] -= dx / d * gap * ki
+                    at[i][1] -= dy / d * gap * ki
+                    at[j][0] += dx / d * gap * (1 - ki)
+                    at[j][1] += dy / d * gap * (1 - ki)
+                    moved = True
+            for i in ids:
+                if not busy[i]:
+                    push(i, self._near(*at[i]))
+            if not moved:
+                break
+        out, ease = {}, 1 - math.exp(-self.dt * 12)
+        for i, (x, y, dirv, prog) in own.items():
+            want = at[i][0] - x, at[i][1] - y
+            old = self._aside.get(i, want)
+            dx, dy = (o + (w - o) * ease for o, w in zip(old, want))
+            self._aside[i] = dx, dy
+            at[i] = [max(0.2, min(GW - 0.2, x + dx)), max(0.3, min(GH + 0.12, y + dy))]
+            if not busy[i]:
+                push(i, self._near(*at[i]))             # отставание не должно завести в мебель
+            out[i] = *at[i], dirv, prog
+        for i in self._aside.keys() - own.keys():
+            del self._aside[i]
+        return out
+
+    def _near(self, x, y):
+        """Мебель рядом с точкой: список на каждую клетку собирается один раз."""
+        cell = int(x), int(y)
+        hit = self._nearby.get(cell)
+        if hit is None:
+            hit = self._nearby[cell] = [r for r in self._things(self._cells) if r[0] - 1.6 < cell[0] < r[2] + 0.6
+                                        and r[1] - 1.6 < cell[1] < r[3] + 0.6]
+        return hit
+
+    def _over(self, x, y, near=0.12):
+        """Насколько поднять ношу, чтобы не задеть мебель: 1 вплотную к ней, 0 дальше near."""
+        d = min((self._gap(x, y, r)[0] for r in self._near(x, y)), default=1.0)
+        return max(0.0, min(1.0, (near - d) / 0.12))
 
     # --- боты ---
     def _turn_to(self, b, dirv):
@@ -478,48 +807,88 @@ class Office3DRenderer(IsoOfficeRenderer):
         self._facing[b.id] = now
         return now
 
-    def _add_bot(self, solid, clear, lights, b, frac, t, cells):
+    def _add_bot(self, solid, clear, lights, b, frac, t, spot):
         """Добавляет бота в кадр и возвращает точку над его головой."""
-        bx, by, dirv, prog = self._bot_pos(b, frac)
-        x, y = self._stand(b, bx, by, prog, cells)
-        c = b.cmd
-        active = c is not None and c.result is None
-        working, drinking, tired = active and c.name == "work", active and c.name == "drink", b.energy <= 0
+        x, y, dirv, prog = spot
+        what, since = self._doing(b), self.moments.since
+        working, drinking, tired = what == "work", what == "drink", b.energy <= 0
         walking, carrying = prog is not None, b.task is not None and not working
         done = b.task is not None and b.task.done
+        paid, cheer = since(b.id, "deliver", t), min(since(b.id, "rank", t), since(b.id, "cheer", t))
+        glad = min(paid, cheer) < 1.2
         turn = self._turn_to(b, dirv)
         lift, sz, roll, lean = 0.0, 1.0, 0.0, 0.0       # всё тело
         look, nod = 0.0, 0.0                            # голова: поворот и кивок
         left = right = 0.0                              # руки: градусы вперёд от «по швам»
+        wide = [0.0, 0.0]                               # и в стороны
+        sip = 0.0
         if walking:                                     # вразвалочку, с подскоком
             ph = prog * math.tau
             sw = math.sin(ph)
-            lift, sz = abs(sw) * 0.055, 0.98 + abs(sw) * 0.04
+            lift, sz = abs(sw) * (0.13 if glad else 0.055), 0.98 + abs(sw) * 0.04
             roll, lean, nod = 4 * sw, -5 * math.sin(prog * math.pi), 3 * abs(sw)
             left, right = 42 * sw, -42 * sw
         elif working:                                   # стучит по клавишам и кивает
             beat = t * 13 + b.id
-            sz, lean, nod = 1 + math.sin(beat) * 0.008, -5.0, -5 + 2.5 * math.sin(beat * 0.5)
-            left, right = 84 + 13 * math.sin(beat), 84 - 13 * math.sin(beat)
-        elif drinking:                                  # подносит чашку и запрокидывает голову
-            sip = max(0.0, math.sin(t * 2.6 + b.id))
-            right, nod, left = 78 + 48 * sip, 12 * sip, 6.0
+            sz, lean, nod = 1 + math.sin(beat) * 0.008, -8.0, 1 + 2.5 * math.sin(beat * 0.5)
+            left, right = 117 + 5 * math.sin(beat), 117 - 5 * math.sin(beat)
+        elif drinking:                                  # тянется к машине, потом подносит чашку и запрокидывает голову
+            q = self._progress(b.cmd, frac)
+            if q < BREW:
+                k = math.sin(math.pi * min(1.0, q / BREW))
+                right, left, lean, nod = 112 * min(1.0, k * 1.6), 6.0, -5 * k, -6 * k
+            else:
+                sip = max(0.0, math.sin((q - BREW) / (1 - BREW) * math.tau * 1.5)) ** 0.7
+                right, nod, left = 78 + 48 * sip, 12 * sip, 6.0
         elif tired:
-            sz, lean, nod = 0.965 + math.sin(t * 1.3 + b.id) * 0.012, -7.0, -15 + 3 * math.sin(t * 1.3 + b.id)
+            sz, lean, nod = 0.965 + math.sin(t * 1.3 + b.id) * 0.012, -5.0, -12 + 3 * math.sin(t * 1.3 + b.id)
             left = right = 9.0 + 3 * math.sin(t * 1.3 + b.id)
+        elif glad and not b.error and not carrying:     # ура: прыгает и машет обеими руками
+            age = min(paid, cheer)
+            k = max(0.0, 1 - age / 1.2)
+            lift, sz = abs(math.sin(age * 9)) * 0.16 * k, 1 + math.sin(age * 18) * 0.02 * k
+            left = right = 142 * max(0.0, min(1.0, age * 7, (1.2 - age) * 4))
+            up = 38 * left / 142 + 7 * math.sin(age * 20) * k
+            wide = [-up, up]
         else:                                           # дышит и осматривается
             br = math.sin(t * 2.4 + b.id * 1.7)
             sz, left, right = 1 + br * 0.012, 4 * br, 4 * br
             look = max(-1.0, min(1.0, math.sin(t * 0.45 + b.id * 2.1) * 1.6)) * 0.38
             nod = 2 * br
+            k = ((t + b.id * 4.3) % 13) / 1.6           # изредка машет рукой
+            if k < 1 and what is None and not carrying and not b.error:
+                k = min(1.0, math.sin(k * math.pi) * 2.5)
+                right, wide[1] = 165 * k, (52 + 14 * math.sin(t * 13)) * k
         if b.error and not walking:                     # мотает головой: что-то не так
             look = 0.26 * math.sin(t * 9) * max(0.0, math.sin(t * 1.7 + b.id))
-        if carrying:
-            left = 66 + left * 0.08
+        taking = since(b.id, "taking", t) / FLY_S      # папка ещё летит из лотка в руки
+        got = b.cmd.data if what == "take" else b.task
+        over = 0.0
+        if carrying or got is not None and taking < 1:
+            sn, cs = math.sin(turn), math.cos(turn)
+            over = max(self._over(x - sn * 0.42, y + cs * 0.42), self._over(x, y, 0.55))
+            if taking < 1.9:                            # подхватил и приподнял
+                over = max(over, 0.6 * math.sin(math.pi * min(1.0, taking / 1.9)))
+            hold = 66 + 54 * over
+            left = hold + left * 0.08 * (1 - over)
             right = max(right, left) if drinking else left
+            wide = [0.0, 0.0]
+            if what == "take" or what == "deliver" or taking < 1:
+                lean -= 5 if what == "deliver" else 7 * math.sin(math.pi * min(1.0, taking * 1.6))     # тянется
+        fall = self.moments.arrival_age(b.id, t)
+        size = 1.0
+        if fall is not None and fall < N.STAND:         # падает с корабля туда, где он уже нужен
+            k = N.fallen(fall)
+            bx, by = self.moments.arrivals[b.id][1]
+            x, y = bx + 0.5 + (x - bx - 0.5) * k, by + 0.5 + (y - by - 0.5) * k
+            lift, sz, size = N.height(fall), N.squash(fall), min(1.0, 0.4 + (fall - N.RELEASE) * 6)
+            air = 1.0 if fall < N.LAND else 1 - (fall - N.LAND) / (N.STAND - N.LAND)    # в полёте барахтается
+            roll, lean, walking = 14 * math.sin(fall * 21) * (1 - k), 10 * math.sin(fall * 17) * (1 - k), False
+            left, right = (air * (125 + s * 40 * math.sin(fall * 30)) for s in (-1, 1))
+            wide = [-55 * air, 55 * air]
         color = bot_color(b.color)
         sxy = 1.5 - sz / 2
-        m = place(x, y, lift, turn, (sxy, sxy, sz), roll, lean)
+        m = place(x, y, lift, turn, (sxy * size, sxy * size, sz * size), roll, lean)
         hue = _tint("#ffb3ad") if b.error else G.WHITE  # у бота с ошибкой краска краснеет
         solid.append(Draw(self._mesh("torso", color, b.id, not walking), m, hue, gloss=0.7))
         if walking:                                     # ступни переступают отдельно от тела
@@ -530,15 +899,16 @@ class Office3DRenderer(IsoOfficeRenderer):
                                   place(s * 0.115, -0.12 * step, max(0.0, s * math.cos(ph)) * 0.09, pitch=-14 * step,
                                         on=ground), hue, gloss=0.7))
         px, pz = M.SHOULDER
-        if left == right:
+        if left == right and wide[0] == wide[1]:
             solid.append(Draw(self._mesh("arms", color), place(0, 0, pz, pitch=left, on=m), hue, gloss=0.7))
         else:
-            for s, a in ((-1, left), (1, right)):
-                solid.append(Draw(self._mesh("arm", s, color), place(s * px, 0, pz, pitch=a, on=m), hue, gloss=0.7))
+            for s, a, w in ((-1, left, wide[0]), (1, right, wide[1])):
+                solid.append(Draw(self._mesh("arm", s, color), place(s * px, 0, pz, roll=w, pitch=a, on=m), hue,
+                                  gloss=0.7))
         head = place(0, 0, M.HEAD_Z, look, pitch=nod, on=m)
         solid.append(Draw(self._mesh("head", color), head, hue, gloss=0.9))
         # лицо
-        mood = "error" if b.error else "tired" if tired else "happy" if done else "open"
+        mood = "error" if b.error else "tired" if tired else "happy" if done or glad or fall is not None and fall >= N.LAND else "open"
         blink = mood == "open" and (t + b.id * 0.83) % 4.3 < 0.13
         solid.append(Draw(self._mesh("eyes", mood),
                           place(0, 0, M.EYES_Z, scale=(1.0, 1.0, 0.18) if blink else None, on=head),
@@ -553,14 +923,23 @@ class Office3DRenderer(IsoOfficeRenderer):
                           tint(light, 0.15 + 0.2 * pulse)))
         if b.error:
             lights.insert(0, ((x, y, 1.5), 1.2 + 0.8 * math.sin(t * 6), T.BAD))
-        if carrying:                                    # папка в руках (за работой она на экране)
-            solid.append(Draw(self._folder(b.task.kind), place(0, 0.33, 0.345, pitch=32, on=m)))
-        if drinking:
+        if carrying or got is not None and taking < 1:  # папка в руках (за работой она на экране)
+            fwd, up = 0.345 + 0.055 * over, 0.345 + 0.22 * over
+            if what == "deliver":
+                fwd += 0.05
+            sn, cs = math.sin(turn), math.cos(turn)
+            hand = self._hold[b.id] = x - sn * fwd, y + cs * fwd, up + lift, turn
+            if taking < 1:
+                self._fly(solid, got.kind, self._paper(self._stack), hand, taking)
+            else:
+                solid.append(Draw(self._folder(b.task.kind), place(0, fwd, up, pitch=32 - 16 * over, scale=1.15,
+                                                                   on=m)))
+        if drinking and b.cmd is not None and self._progress(b.cmd, frac) >= BREW:
             a = math.radians(right)
             solid.append(Draw(self._shape("cup"), place(px - 0.02, 0.235 * math.sin(a) + 0.05 + 0.09 * sip,
                                                         pz + 0.03 - 0.235 * math.cos(a) + 0.03 * sip,
                                                         pitch=40 * sip, on=m)))
-        return x, y, 1.26 + lift
+        return x, y, 1.26 * size + lift
 
     def _status(self, p, world, b, head, t):
         """Полоска энергии над головой и значки: устал, ошибка, задача готова."""

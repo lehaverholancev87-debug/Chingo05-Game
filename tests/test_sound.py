@@ -1,11 +1,14 @@
 """Звуки: файлы на месте, события мира доходят до плеера, без звуковой карты игра молчит, а не падает."""
 
 import json
+import math
 import os
 import re
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 from office_game import config as C
 from office_game import sound
@@ -36,7 +39,8 @@ class FakePlayer:
 
 class SoundFilesTest(unittest.TestCase):
     def test_every_sound_has_a_file_and_every_file_a_sound(self):
-        self.assertEqual({f[:-4] for f in os.listdir(sound.DIR)}, set(sound.NAMES))
+        self.assertEqual({f[:-4] for f in os.listdir(sound.DIR)}, set(sound.NAMES) |
+                         {"music_" + n for n in sound.MUSIC})
 
     def test_files_are_audible_and_not_clipped(self):
         for name in sound.NAMES:
@@ -56,6 +60,149 @@ class SoundFilesTest(unittest.TestCase):
                 for args in re.findall(r"(?:sounds\.play|events\.append)\((.*)\)", f.read()):
                     for name in re.findall(r'"(\w+)"', args):
                         self.assertIn(name, sound.NAMES)
+
+
+class MusicFilesTest(unittest.TestCase):
+    def test_loop_has_no_seam_and_stays_in_the_background(self):
+        for name in sound.MUSIC:
+            rate, pcm = sound.load("music_" + name)
+            self.assertTrue(60 <= len(pcm) / rate <= 120, name)
+            self.assertLess(max(map(abs, pcm)), 0.65 * 32767, name)
+            rms = math.sqrt(sum(v * v for v in pcm) / len(pcm)) / 32767
+            self.assertTrue(0.05 < rms < 0.12, (name, rms))
+            usual = max(abs(a - b) for a, b in zip(pcm[:rate], pcm[1:rate]))
+            self.assertLessEqual(abs(pcm[0] - pcm[-1]), usual, name)        # стык не резче самой музыки
+
+
+class MixerTest(unittest.TestCase):
+    def setUp(self):
+        self.pcm = {"music_menu": sound.array.array("h", [1000] * 250), "music_game": sound.array.array("h", range(250))}
+        p = mock.patch.object(sound, "load", lambda name: (1000, self.pcm[name]))
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = sound.Mixer()
+
+    def until_silent(self, name, volume):
+        for n in range(50):
+            if self.m.next(name, volume) is None:
+                return n
+        self.fail("не затихает")
+
+    def test_fades_in_and_out_without_jumps(self):
+        got = [v for _ in range(10) for v in self.m.next("menu", 0.5)[1]]
+        self.assertEqual((got[0], got[-1]), (0, 500))
+        got += [v for _ in range(3) for v in self.m.next("menu", 0.2)[1]]       # громкость меняется на ходу
+        self.assertEqual(got[-1], 200)
+        while (part := self.m.next(None, 0.2)) is not None:
+            got += part[1]
+        self.assertLessEqual(max(abs(a - b) for a, b in zip(got, got[1:])), 3)
+        self.assertLess(got[-1], 5)
+
+    def test_loops_and_remembers_the_place(self):
+        self.m.gain, self.m.name = 1.0, "game"
+        got = [v for _ in range(4) for v in self.m.next("game", 1.0)[1]]
+        self.assertEqual(got, [i % 250 for i in range(600)])
+        self.until_silent(None, 1.0)
+        at = self.m.at["game"]
+        self.m.next("menu", 1.0)
+        self.assertEqual((self.m.name, self.m.at["game"]), ("menu", at))
+
+    def test_silence_when_volume_is_zero(self):
+        self.assertIsNone(self.m.next("menu", 0))
+
+
+class FakeMusic:
+    def __init__(self, wait=None):
+        self.wait, self.asked, self.closed, self.got = wait, [], False, threading.Event()
+
+    def update(self, name, volume):
+        self.asked.append((name, volume))
+        self.got.set()
+        return self.wait
+
+    def close(self):
+        self.closed = True
+
+
+class MusicTest(unittest.TestCase):
+    def ask(self, m, p, change):
+        p.got.clear()
+        change()
+        self.assertTrue(p.got.wait(3))
+        return p.asked[-1]
+
+    def test_follows_name_volume_and_pause(self):
+        p = FakeMusic()
+        m = sound.Music(lambda: p)
+        m.play("menu")
+        m.volume = 0.3
+        self.assertEqual(p.asked, [])                   # до open() тихо
+        self.assertEqual(self.ask(m, p, m.open), ("menu", 0.3))
+        self.assertEqual(self.ask(m, p, lambda: m.play("game")), ("game", 0.3))
+        self.assertEqual(self.ask(m, p, lambda: m.pause(True)), (None, 0.3))
+        self.assertEqual(self.ask(m, p, lambda: m.pause(False)), ("game", 0.3))
+        self.assertEqual(self.ask(m, p, lambda: setattr(m, "volume", 0)), (None, 0))
+        m.play("нет такой")
+        self.assertIsNone(m.playing)
+        m.close()
+        self.assertTrue(p.closed)
+
+    def test_is_called_again_while_playing(self):
+        p = FakeMusic(wait=0.01)
+        m = sound.Music(lambda: p)
+        m.volume = 1
+        m.play("game")
+        m.open()
+        end = time.time() + 3
+        while len(p.asked) < 5 and time.time() < end:
+            time.sleep(0.01)
+        m.close()
+        self.assertGreaterEqual(len(p.asked), 5)
+
+    def test_no_device_means_silence(self):
+        def broken():
+            raise OSError
+        m = sound.Music(broken)
+        m.volume = 1
+        m.play("menu")
+        m.open()
+        m.close()
+
+    def test_command_player_loops_and_resumes(self):
+        class Process:
+            def __init__(self, command, **_):
+                self.code = None
+                started.append(command)
+                with sound.wave.open(command[-1]) as f:
+                    lengths.append(f.getnframes())
+
+            def poll(self):
+                return self.code
+
+            def terminate(self):
+                self.code = -15
+
+            def wait(self):
+                pass
+        started, lengths = [], []
+        pcm = sound.array.array("h", [100] * 5000)
+        with mock.patch.object(sound.subprocess, "Popen", Process), \
+                mock.patch.object(sound.shutil, "which", lambda c: c == "aplay"), \
+                mock.patch.object(sound, "load", lambda name, volume=1.0: (100, pcm)):
+            m = sound.CommandMusic()
+            m.update("menu", 0.3)
+            m.update("menu", 0.3)
+            self.assertEqual(len(started), 1)
+            m.process.code = 0                          # доиграла: сначала
+            m.update("menu", 0.3)
+            self.assertEqual(lengths, [5000, 5000])
+            m.began -= 10                               # прошло 10 секунд, громкость поменяли
+            m.update("menu", 0.6)
+            self.assertAlmostEqual(lengths[-1], 4000, delta=50)
+            m.process.code = 1                          # плеер не смог: не дёргаем его каждый миг
+            self.assertEqual(m.update("menu", 0.6), sound.RETRY_S)
+            self.assertIsNone(m.update(None, 0.6))
+            m.close()
 
 
 class SoundsTest(unittest.TestCase):
@@ -91,6 +238,14 @@ class SoundsTest(unittest.TestCase):
         s.play("buy")
         s.close()
         self.assertEqual(p.played, [])
+
+    def test_unknown_name_is_ignored(self):
+        p = FakePlayer()
+        s = self.make(p)
+        s.play("такого звука нет")
+        s.play("unbox")
+        s.close()
+        self.assertEqual(p.played, [("unbox", 1.0)])
 
     def test_no_device_means_silence(self):
         p = FakePlayer(ok=False)
@@ -179,6 +334,53 @@ class AppSoundTest(unittest.TestCase):
         a.world.rank_index = len(C.RANKS) - 1
         a.tell_rank()
         self.assertEqual(self.heard, ["rank", "victory"])
+
+    def test_office_and_windows(self):
+        a = self.app
+        a.world.money = 1000
+        a.buy("desk_doc")
+        self.assertEqual(self.heard[:2], ["buy", "desk"])
+        self.heard.clear()
+        a.toggle_panel("shop")
+        a.toggle_panel("shop")
+        a.save_cmd()
+        a.start_trial("solo")
+        self.assertEqual(self.heard, ["open", "close", "save", "trial"])
+
+    def test_coffee_machine_starts_once_per_cup(self):
+        a = self.app
+        a.timer.stop()
+        b = a.world.bots[0]
+        b.x, b.y = C.COFFEE_POS
+        for _ in range(2):
+            c = a.world.submit(b, "drink", ())
+            a._play_events()
+            a._play_events()
+            while not c.event.is_set():
+                a.world.step()
+            a._play_events()
+        self.assertEqual([h for h in self.heard if h in ("brew", "coffee")], ["brew", "coffee"] * 2)
+
+    def test_music_setting_and_place(self):
+        a = self.app
+        self.assertEqual(a.music.volume, DEFAULTS["music"] / 100)
+        self.assertIsNone(a.music._thread)              # в тестах музыка не включается
+        self.assertEqual(a.music.playing, "game")
+        a.open_menu()
+        self.assertEqual(a.music.playing, "menu")
+        a.menu.settings_card.ctrls["music"].set_value(0, emit=True)
+        self.assertIsNone(a.music.playing)
+        self.assertEqual(a.sounds.volume, DEFAULTS["sound"] / 100)      # сигналы остались
+        a.reset_settings()
+        a.resume_game()
+        self.assertEqual(a.music.playing, "game")
+        a.showMinimized()
+        self.qapp.processEvents()
+        self.assertIsNone(a.music.playing)
+        a.showNormal()
+        self.qapp.processEvents()
+        self.assertEqual(a.music.playing, "game")
+        self.assertFalse(valid("music", 55))
 
     def test_buttons_click(self):
         QTest.mousePress(self.app.topbar.btn_windows, Qt.LeftButton)

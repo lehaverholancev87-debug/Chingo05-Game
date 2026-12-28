@@ -28,7 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CYRILLIC = re.compile("[А-Яа-яЁё«»]")
 # Русское и в английской игре: слова направлений, буквы раскладки, названия языков,
 # шаблон, который игрок заменяет своим кодом, и склейка фразы в русской справке.
-ALLOWED = {"вверх", "вниз", "влево", "вправо", "cс", "oщ", "mь", "qй", "kл", "tе", "hр", "fа",
+ALLOWED = {"вверх", "вниз", "влево", "вправо", "cс", "oщ", "mь", "qй", "kл", "tе", "hр", "bи", "fа",
            "Русский", "Язык / Language", "<ваш код>",
            # main.py без папки игры: переводчика ещё нет, поэтому сразу на двух языках
            "Нужны папка office_game рядом с main.py и Python 3.10 или новее.\n"
@@ -261,7 +261,7 @@ class SwitchTest(LanguageTest):
         a.resume_game()
         a.open_menu()               # надписи меню появляются, когда его открывают
         a.resume_game()
-        for name in ("shop", "quests", "career", "trials", "help"):
+        for name in ("shop", "quests", "career", "trials", "bots", "help"):
             a.panels[name].show()
         a.select_help("tasks")
         a.refresh_all()

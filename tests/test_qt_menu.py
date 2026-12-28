@@ -182,10 +182,9 @@ class QtMenuTest(unittest.TestCase):
     def saves_tab(self, a):
         if not a.in_menu:
             a.open_menu()
-        a.menu.show_settings()
-        a.menu.settings_card.show_tab("saves")
+        a.menu.main.b_saves.click()
         pump(10)
-        return a.menu.settings_card.saves
+        return a.menu.saves_card.page
 
     def test_switch_between_old_and_new_game(self):
         self.write_save(self.OLD)

@@ -214,17 +214,20 @@ SECTIONS = {
         ]),
     "energy": (
         "Energy and coffee",
-        "A tired bot works slower. bot.drink() at the coffee machine restores all energy.",
+        "A tired bot works slower. A cup of coffee, bot.drink(), gives a quarter of the energy.",
         [
             ("p", f"A step costs {C.ENERGY_MOVE} energy, doing a task costs {C.ENERGY_WORK}. "
                   f"With no energy left, a bot works {_TIRED} times slower."),
             ("p", f"The coffee machine is on cell {C.COFFEE_POS} (office.coffee): bot.drink() "
-                  "restores all energy. From the first desk (3, 2) it is two steps up and four to the right."),
+                  f"pours a cup that gives {C.DRINK_SHARE:.0%} of the full energy. Need more? Drink again. From the first desk (3, 2) it is two steps up and four to the right."),
             ("code", 'bot.move("up", 2)\n'
                      'bot.move("right", 4)\n'
-                     'bot.drink()'),
+                     'for i in range(4):\n'
+                     '    bot.drink()'),
             ("p", "With \"Bot sensors\" the bot can drink coffee only when it needs to: bot.energy is how much "
-                  "energy is left, bot.max_energy is the limit (it grows with \"Bigger batteries\")."),
+                  "energy is left, bot.max_energy is the limit (it grows with \"Bigger batteries\"). Conditions help here: "
+                  "if bot.energy < 40 decides whether to go to the coffee machine, else says what a fresh bot does, "
+                  "and while bot.energy < 90 pours cups until it is fresh."),
         ]),
     "talk": (
         "Messages: say and print",
@@ -350,6 +353,11 @@ SECTIONS = {
                 "H: the Help window",
                 "K: the Career window",
                 "T: the Trials window",
+                "B: the Robots window, bot colours",
+                "Click a bot: cheer it on, and it finishes its desk work sooner. Its card opens next to it",
+                "Click the Inbox: call a client with a new task",
+                "Click the coffee machine: treat the most tired bot",
+                "Click a coin on the floor: grab it before it disappears",
                 "Ctrl+N: new code window",
                 "Esc: close the window",
                 "Ctrl+Enter: run the code of the window you are typing in",
@@ -386,7 +394,7 @@ HINTS = [
     ]),
     ("windows", "Windows on the screen", [
         "The Tab key, or the same button at the top, opens the windows menu: shop, quests, career, help "
-        "and code windows. In the editor Tab makes an indent, so press Ctrl+Tab there. Each has its own key: C, O, M, Q, K, T, H.",
+        "and code windows. In the editor Tab makes an indent, so press Ctrl+Tab there. Each has its own key: C, O, M, Q, K, T, B, H.",
         "Drag windows by the title bar and resize them by any edge. They snap to the screen edges "
         "and to each other. Esc closes a window, but code windows stay on screen.",
     ]),
