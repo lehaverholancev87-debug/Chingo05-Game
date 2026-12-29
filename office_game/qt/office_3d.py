@@ -573,7 +573,8 @@ class Office3DRenderer(IsoOfficeRenderer):
             return
         dx, dy, z, tilt, size = at
         x, y = cell[0] + 0.5, cell[1] + 0.5
-        m = place(x + dx, y + dy, z, scale=size, roll=tilt)
+        turn = -1.1 * min(1.0, (N.GONE - age) / (N.GONE - N.LAND))      # висит лицом к игроку, улетая, отворачивается
+        m = place(x + dx, y + dy, z, turn, size, roll=tilt)
         solid.append(Draw(self._shape("ship"), m, gloss=0.8))
         solid.append(Draw(self._shape("ship_engine"), m, _tint(lighten("#6fc3ff", 0.25 + 0.2 * math.sin(age * 40))),
                           shadow=False, gloss=0))

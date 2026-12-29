@@ -395,36 +395,45 @@ class OfficeRenderer:
         dx, dy, z, tilt, size = at
 
         def draw(q):
-            hull, dark = "#a9aeb8", "#525a6b"
-            edge = pen("#3f4657", 0.9)
-            ellipse(q, -14, 2, 28, 13, vgrad(2, 15, "#59658c", "#39425f"), edge)        # люк
-            q.setPen(edge)                              # клыки смотрят влево: туда он и летит
-            q.setBrush(vgrad(-9, 0, lighten(hull, 0.2), hull))
-            q.drawPolygon(poly(-26, -9, -60, -5, -60, -1, -30, -1))
-            ellipse(q, -38, -12, 76, 24, vgrad(-12, 12, lighten(hull, 0.35), hull, darken(hull, 0.4)), edge)
-            q.setPen(edge)
-            q.setBrush(vgrad(0, 9, lighten(hull, 0.2), darken(hull, 0.2)))
-            q.drawPolygon(poly(-30, 1, -60, 2, -60, 7, -22, 9))
-            q.setPen(pen(dark, 0.7, 0.6))               # швы и заплатки
-            for a in range(0, 360, 30):
-                c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
-                q.drawLine(QPointF(15 * c, -4 + 4 * s), QPointF(34 * c, -1.5 + 9.5 * s))
-            q.setPen(Qt.NoPen)
-            for pts, col in (((-20, -6, -13, -8, -10, -6, -17, -4), "#a5533f"), ((15, 2, 23, 0, 27, 3, 18, 5), "#a5533f"),
-                             ((14, -8, 21, -7, 18, -5, 12, -6), "#c6cad2")):
-                q.setBrush(qc(col))
+            edge = pen("#3f4657", 0.9)                  # летит влево; собран из вещей офиса, как и в 3D
+
+            def pencil(y):
+                q.setPen(edge)
+                q.setBrush(qc("#f3d3a2"))
+                q.drawPolygon(poly(-38, y, -52, y + 3.5, -38, y + 7))
+                q.setBrush(qc("#39425f"))
+                q.drawPolygon(poly(-47, y + 2.3, -52, y + 3.5, -47, y + 4.7))
+                rrect(q, 26, y, 8, 7, 2, qc("#ff8fa8"), edge)
+                q.setPen(edge)
+                q.setBrush(vgrad(y, y + 7, "#ffe08a", "#ffc53d", "#e09a1c"))
+                q.drawRect(QRectF(-38, y, 60, 7))
+                q.setBrush(qc("#c3cad8"))
+                q.drawRect(QRectF(22, y, 5, 7))
+
+            def leaf(col, *pts):                        # папка: листы выглядывают из-под обложки
+                q.setPen(edge)
+                q.setBrush(qc("#ffffff"))
+                q.drawPolygon(poly(*(v + 2.5 * (i % 2 == 0) for i, v in enumerate(pts))))
+                q.setBrush(vgrad(-24, 14, lighten(col, 0.15), col))
                 q.drawPolygon(poly(*pts))
-            ellipse(q, -12, -9, 24, 9, qc(lighten(hull, 0.25)), edge)
-            q.setPen(pen(dark, 1.8))
-            q.drawLine(QPointF(0, -8), QPointF(-12, -11))
-            ellipse(q, -5, -11, 10, 6, qc(dark))
-            q.setPen(pen(dark, 1.6))                    # антенна
-            q.drawLine(QPointF(-20, -8), QPointF(-20, -13))
-            ellipse(q, -27, -18, 14, 7, vgrad(-18, -11, "#ffffff", "#aab0bd"), edge)
-            rrect(q, -25, 6, 20, 8, 3.5, vgrad(6, 14, lighten(hull, 0.3), darken(hull, 0.15)), edge)     # кабина
-            q.setPen(edge)
-            q.setBrush(vgrad(6, 14, "#d3f5ff", "#6fc3e0"))
-            q.drawPolygon(poly(-24, 6, -32, 8.5, -32, 11.5, -24, 14))
+            pencil(-13)
+            leaf(T.TASK["design"], 11, -10, 14, -24, 27, -24, 27, -4)                   # киль
+            ellipse(q, -14, 4, 28, 13, vgrad(4, 17, "#59658c", "#39425f"), edge)        # люк
+            q.setPen(pen("#39425f", 1.6))
+            q.drawLine(QPointF(-4, -15), QPointF(-4, -22))
+            ellipse(q, -6.5, -25, 5, 5, qc(T.GOOD), edge)
+            rrect(q, -34, -17, 64, 28, 14, vgrad(-17, 11, "#ffffff", "#f1f4fa", "#b9c2d3"), edge)
+            rrect(q, -33, -13, 29, 20, 9, qc("#ff7f6b"))                                # визор с лицом
+            rrect(q, -31, -11, 25, 16, 7, qc("#141b2e"))
+            for x0 in (-26, -15):
+                ellipse(q, x0, -8, 4, 6.5, qc(EYE))
+            q.setPen(pen(EYE, 1.3))
+            q.setBrush(Qt.NoBrush)
+            q.drawArc(QRectF(-21.5, -3, 5, 5), 200 * 16, 140 * 16)
+            for x0 in (1, 11):
+                ellipse(q, x0, -10, 7, 7, vgrad(-10, -3, "#d3f5ff", "#6fc3e0"), pen("#8b96ab", 1.4))
+            leaf(T.TASK["code"], -10, 1, 13, 1, 19, 12, -4, 12)                         # крыло
+            pencil(10)
         glow = N.beam(age)
         if glow > 0:
             top = y - N.HEIGHT * 38 + 8
@@ -437,14 +446,14 @@ class OfficeRenderer:
         p.translate(x + dx * 40, y + dy * 40 * self.SQUASH - z * 38)
         p.rotate(tilt)
         p.scale(size, size)
-        flame = 0.75 + 0.25 * math.sin(age * 40)        # двигатели сзади
+        flame = 0.75 + 0.25 * math.sin(age * 40)        # пламя за карандашами
         p.setPen(Qt.NoPen)
-        p.setBrush(rgrad(37, 1, 17, qc("#6fc3ff", 0.9 * flame), qc("#6fc3ff", 0)))
-        p.drawEllipse(QPointF(37, 1), 17, 9)
-        self._sprite(p, ("ship",), (-64, -22, 106, 42), draw, 0, 0)
-        p.setPen(pen("#c9efff", 2.6, flame))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(-37, -11, 74, 22), -42 * 16, 80 * 16)
+        for y0 in (-9.5, 13.5):
+            p.setBrush(rgrad(36, y0, 13, qc("#6fc3ff", 0.9 * flame), qc("#6fc3ff", 0)))
+            p.drawEllipse(QPointF(36, y0), 13, 7)
+            p.setBrush(qc("#c9efff", flame))
+            p.drawPolygon(poly(33, y0 - 2.5, 39 + 6 * flame, y0, 33, y0 + 2.5))
+        self._sprite(p, ("ship",), (-54, -27, 90, 46), draw, 0, 0)
         p.restore()
 
     def _falling(self, p, b, x, y, t, draw):
