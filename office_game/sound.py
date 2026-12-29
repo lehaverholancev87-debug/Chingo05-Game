@@ -103,7 +103,8 @@ class WinPlayer(WinOut):
     def play(self, name, volume):
         """False: звук не удался (нет устройства)."""
         key = name, volume
-        if key not in self.cache:
+        if key not in self.cache:       # прежняя громкость больше не нужна; что ещё звучит, держит сам голос
+            self.cache = {k: v for k, v in self.cache.items() if k[1] == volume}
             rate, pcm = load(name, volume)
             data = pcm.tobytes()
             self.cache[key] = rate, self.ct.create_string_buffer(data, len(data))
@@ -152,10 +153,22 @@ class CommandPlayer:
             return True
         path = os.path.join(self.tmp.name, f"{name}-{round(volume * 100)}.wav")
         if not os.path.exists(path):
+            self._forget(f"-{round(volume * 100)}.wav")
             save(path, *load(name, volume))
         self.running.append(subprocess.Popen([*self.command, path], stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         return True
+
+    def _forget(self, keep):
+        """Убрать файлы прежней громкости. Пока что-то звучит, не трогаем: плеер мог ещё не открыть свой файл."""
+        if self.running:
+            return
+        for name in os.listdir(self.tmp.name):
+            if not name.endswith(keep):
+                try:
+                    os.remove(os.path.join(self.tmp.name, name))
+                except OSError:
+                    pass
 
     def close(self):
         for p in self.running:
@@ -297,7 +310,9 @@ class WinMusic(WinOut):
 
 class CommandMusic:
     """Плеер системы: процесс играет мелодию до конца и запускается снова. Громкость поменялась —
-    перезапускаем с того же места."""
+    перезапускаем с того же места, но только когда её перестали крутить."""
+
+    SETTLE_S = 0.3
 
     def __init__(self):
         self.command = next((c for c in CommandPlayer.COMMANDS if shutil.which(c[0])), None)
@@ -305,19 +320,29 @@ class CommandMusic:
             raise OSError("no audio player")
         self.tmp = tempfile.TemporaryDirectory(prefix="botoffice-", ignore_cleanup_errors=True)
         self.process, self.now, self.began, self.at = None, (None, 0), 0.0, {}
+        self.wish = None, 0.0           # новая громкость и когда её попросили
 
     def update(self, name, volume):
         if name is None or volume <= 0:
             self._stop()
             return None
-        if self.process is not None and self.now == (name, volume):
+        if self.process is not None and self.now[0] == name:
             code = self.process.poll()
-            if code is None:
+            if code is None and self.now[1] == volume:
+                self.wish = None, 0.0
                 return 0.1
-            self.process = None
-            self.at[name] = 0.0
-            if code:
-                return RETRY_S
+            if code is None:
+                now = time.perf_counter()
+                if self.wish[0] != volume:
+                    self.wish = volume, now
+                left = self.wish[1] + self.SETTLE_S - now
+                if left > 0:
+                    return left
+            else:
+                self.process = None
+                self.at[name] = 0.0
+                if code:
+                    return RETRY_S
         self._stop()
         rate, pcm = load("music_" + name, volume)
         self.at[name] = self.at.get(name, 0.0) % (len(pcm) / rate)
@@ -325,7 +350,7 @@ class CommandMusic:
         save(path, rate, pcm[int(self.at[name] * rate):])
         self.process = subprocess.Popen([*self.command, path], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.now, self.began = (name, volume), time.perf_counter()
+        self.now, self.began, self.wish = (name, volume), time.perf_counter(), (None, 0.0)
         return 0.1
 
     def _stop(self):

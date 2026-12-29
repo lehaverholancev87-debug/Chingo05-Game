@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from .. import config as C
 from ..i18n import language, tr
 from . import style as S
-from . import glview, theme as T
+from . import glview, sky, theme as T
 from .office import ROOM_R, bot_color
 from .moments import HAZE
 from .widgets import Button, IconLabel, label
@@ -271,7 +271,7 @@ class HoverPill(Floating):
 class ZoomBar(Floating):
     """Масштаб: «−», проценты, «+», «Вписать»."""
 
-    W, H = 232, 40
+    W, H = 366, 40
 
     def __init__(self, desk):
         super().__init__(desk, self.W, self.H, radius=T.RADIUS_M)
@@ -285,14 +285,21 @@ class ZoomBar(Floating):
         self.lbl.paintEvent = self._paint_pct
         self.pct = "100%"
         self.b_fit = Button(tr("Вписать"), "fit", "ghost", tip=tr("Вписать офис в окно (F или Home)"), height=30)
+        self.b_arrange = Button(tr("Расставить"), "move", "ghost", tip=tr("Переставить столы, лотки и кофемашину (R)"),
+                                height=30)
+        lay.addWidget(self.b_arrange, 1)
+        lay.addWidget(self._line())
         lay.addWidget(self.b_out)
         lay.addWidget(self.lbl)
         lay.addWidget(self.b_in)
+        lay.addWidget(self._line())
+        lay.addWidget(self.b_fit)
+
+    def _line(self):
         sep = QWidget()
         sep.setFixedSize(9, 20)
         sep.paintEvent = lambda e, s=sep: self._paint_sep(s)
-        lay.addWidget(sep)
-        lay.addWidget(self.b_fit)
+        return sep
 
     def _paint_sep(self, w):
         p = QPainter(w)
@@ -316,6 +323,41 @@ class ZoomBar(Floating):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.paint_card(p)
+
+
+class ArrangeBar(Floating):
+    """Режим расстановки: что делать, «На склад», «Как было» и «Готово»."""
+
+    W, H = 660, 56
+
+    def __init__(self, desk):
+        super().__init__(desk, self.W, self.H, radius=T.RADIUS_M)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(self.PAD + 14, self.PAD + 7, self.PAD + 8, self.PAD + 7)
+        lay.setSpacing(T.SP2)
+        self.icon = IconLabel("move", T.ACCENT, 18)
+        self.lbl = label("", size=9.5, wrap=True)
+        self.b_store = Button(tr("На склад"), "box", "secondary", height=32, tip=tr("Убрать предмет из офиса (Delete)"))
+        self.b_reset = Button(tr("Как было"), "reset", "ghost", height=32,
+                              tip=tr("Вернуть столы, лотки и кофемашину на обычные места"))
+        self.b_done = Button(tr("Готово"), "check", "primary", height=32)
+        lay.addWidget(self.icon)
+        lay.addWidget(self.lbl, 1)
+        for b in (self.b_store, self.b_reset, self.b_done):
+            lay.addWidget(b)
+        self.hide()
+
+    def set(self, text, warn, store):
+        self.icon.set(color=T.WARN if warn else T.ACCENT)
+        self.lbl.setText(text)
+        self.b_store.setVisible(store)
+
+    def paintEvent(self, e):
+        if self.only_shadow(e):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        self.paint_card(p, border=T.ACCENT)
 
 
 def doing(b):
@@ -447,6 +489,11 @@ class OfficeView(QWidget):
         self.t0 = time.perf_counter()
         self.paint_times = []
         self._live = QRect()            # где в прошлом кадре что-то двигалось
+        self.hover_mark = None          # предмет за краем поля под мышью: "shop", "sign" или None
+        self.arranging = False          # режим расстановки
+        self.held = None                # (что, номер) предмета в руке
+        self._grab = None               # (x, y мыши, тащат ли уже): предмет взяли этим нажатием
+        self._why = ""                  # почему сюда не поставить
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -457,6 +504,11 @@ class OfficeView(QWidget):
         self.hover_pill = HoverPill(self)
         self.zoombar = ZoomBar(self)
         self.card = BotCard(self)
+        self.arrange_bar = ArrangeBar(self)
+        self.arrange_bar.b_done.clicked.connect(self.stop_arranging)
+        self.arrange_bar.b_reset.clicked.connect(self.reset_places)
+        self.arrange_bar.b_store.clicked.connect(self.store_held)
+        self.zoombar.b_arrange.clicked.connect(lambda: self.stop_arranging() if self.arranging else self.start_arranging())
         self.zoombar.b_out.clicked.connect(lambda: self.zoom_by(1 / ZOOM_STEP))
         self.zoombar.b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
         self.zoombar.b_fit.clicked.connect(self.fit_view)
@@ -546,6 +598,7 @@ class OfficeView(QWidget):
             self.scene = None
         self.renderer, self.room = make_renderer()
         self.WW, self.WH = float(self.renderer.WORLD_W), float(self.renderer.WORLD_H)
+        self._show_ghost()
         self.fit_view()
 
     def edge_insets(self, band=None):
@@ -650,6 +703,10 @@ class OfficeView(QWidget):
         bl, br = self.edge_insets(band=(wh - GAP - ZoomBar.H, wh - GAP))
         self.zoombar.place(ww - br - ZoomBar.W - GAP if ww - br - ZoomBar.W - GAP > bl + GAP else
                            ww - ZoomBar.W - GAP, wh - ZoomBar.H - GAP)
+        ab, aw = self.arrange_bar, ArrangeBar.W
+        left, right = self.edge_insets(band=(wh - 2 * GAP - ZoomBar.H - ab.H, wh - GAP - ZoomBar.H))
+        ax = left + (ww - left - right - aw) // 2 if ww - left - right > aw + 2 * GAP else (ww - aw) // 2
+        ab.place(max(0, ax), wh - 2 * GAP - ZoomBar.H - ab.H)
         hp = self.hover_pill
         free_l, free_r = bl, ww - br
         hx = free_l + (free_r - free_l - hp.cw) // 2
@@ -659,27 +716,35 @@ class OfficeView(QWidget):
         hp.place(max(GAP, hx), wh - GAP - ZoomBar.H + (ZoomBar.H - HoverPill.H) // 2)
 
     def background(self):
-        if self._bg_key != (self.size(), self.devicePixelRatioF()):
+        if self._bg_key != (self.size(), self.devicePixelRatioF(), self.sky()):
             self._build_bg()
         return self._bg
 
+    def sky(self):
+        """Какой фон выбран. Во время испытания он тот же, что и дома."""
+        home = getattr(self.app, "home", None)
+        return home.looks["sky"] if home is not None else C.PLAIN["sky"]
+
     def _build_bg(self):
-        """Фон «пустота»: спокойный переход одного синего оттенка, без цветных пятен."""
+        """Фон: купленное небо (sky.py) или «пустота», спокойный переход одного синего оттенка."""
         w, h = max(1, self.width()), max(1, self.height())
         dpr = self.devicePixelRatioF()
         pm = QPixmap(int(w * dpr), int(h * dpr))
         pm.setDevicePixelRatio(dpr)
         p = QPainter(pm)
         full = QRectF(0, 0, w, h)
-        g = QLinearGradient(0, 0, 0, h)
-        g.setColorAt(0.0, S.qc(T.VOID_TOP))
-        g.setColorAt(0.5, S.qc(T.CANVAS))
-        g.setColorAt(1.0, S.qc(T.VOID_BOTTOM))
-        p.fillRect(full, g)
+        if self.sky() != C.PLAIN["sky"]:
+            sky.paint(p, self.sky(), w, h)
+        else:
+            g = QLinearGradient(0, 0, 0, h)
+            g.setColorAt(0.0, S.qc(T.VOID_TOP))
+            g.setColorAt(0.5, S.qc(T.CANVAS))
+            g.setColorAt(1.0, S.qc(T.VOID_BOTTOM))
+            p.fillRect(full, g)
         p.fillRect(full, QBrush(grain()))
         p.end()
         self._bg = pm
-        self._bg_key = (self.size(), dpr)
+        self._bg_key = (self.size(), dpr, self.sky())
 
     def resizeEvent(self, e):
         if self.scene is not None:
@@ -693,10 +758,34 @@ class OfficeView(QWidget):
         cell = self.renderer.cell_at(x, y)
         if cell is not None:
             cell = (int(cell[0]), int(cell[1]))
-        if cell != self.hover_cell:
-            self.hover_cell = cell
+        landmark = getattr(self.renderer, "landmark_at", None)
+        mark = landmark(x, y) if landmark is not None and cell is None else None
+        if (cell, mark) != (self.hover_cell, self.hover_mark):
+            self.hover_cell, self.hover_mark = cell, mark
+            if self.held is None:
+                self._why = ""
+            self._show_ghost()
             self.update_hover()
             self.touch()
+
+    def thing_under(self, sx, sy):
+        """(что, номер) предмета под мышью. В 3D высокий предмет видно и над соседней клеткой."""
+        w, at = self.app.world, self.screen_to_world(sx, sy)
+        cell = self.renderer.cell_at(*at)
+        with w.lock:
+            hit = w.thing_at(*cell) if cell else None
+            things = w.things()
+        if hit is not None or not self.can_orbit():
+            return hit
+        near = []
+        for what, i, x, y in things:
+            x0, y0 = self.renderer.project(x + 0.5, y + 0.4, 0.2)
+            x1, y1 = self.renderer.project(x + 0.5, y + 0.4, 0.8)
+            k = max(0.0, min(1.0, ((at[0] - x0) * (x1 - x0) + (at[1] - y0) * (y1 - y0)) /
+                             ((x1 - x0) ** 2 + (y1 - y0) ** 2 or 1)))
+            near.append((self._to_picture(sx, sy, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k), what, i))
+        best = min(near, default=None)
+        return best[1:] if best and best[0] <= BOT_R else None
 
     def _to_picture(self, sx, sy, x, y):
         """Расстояние от мыши до точки картинки, в единицах картинки."""
@@ -704,7 +793,7 @@ class OfficeView(QWidget):
         return math.hypot(mx - x, my - y)
 
     def target(self, sx, sy):
-        """На что можно нажать в этой точке: (что, номер бота или None), иначе None."""
+        """На что можно нажать в этой точке: (что, номер бота или предмета либо None), иначе None."""
         w = self.app.world
         cell = self.renderer.cell_at(*self.screen_to_world(sx, sy))
         with w.lock:
@@ -723,17 +812,14 @@ class OfficeView(QWidget):
                 near.append((self._to_picture(sx, sy, x0 + dx * k, y0 + dy * k), i))
         if near and min(near)[0] <= BOT_R:
             return "bot", min(near)[1]
-        if cell == C.INBOX_POS:
-            return "inbox", None
-        if cell == C.OUTBOX_POS:
-            return "outbox", None
-        if cell == C.COFFEE_POS:
-            return "coffee", None
         if worker is not None:
             return "bot", worker
-        if desk is None and cell in C.DESK_SLOTS:
-            return "slot", None
-        return None
+        with w.lock:
+            if cell in w.free_slots():
+                return "slot", None
+        landmark = getattr(self.renderer, "landmark_at", None)
+        mark = landmark(*self.screen_to_world(sx, sy)) if landmark is not None and cell is None else None
+        return (mark, None) if mark else self.thing_under(sx, sy)
 
     def hint(self, target):
         """Что будет, если нажать."""
@@ -747,6 +833,14 @@ class OfficeView(QWidget):
             return tr("открыть магазин")
         if what == "outbox":
             return tr("открыть карьеру")
+        if what == "shop":
+            return tr("открыть магазин")
+        if what == "sign":
+            return tr("переименовать компанию")
+        if what == "desk":
+            return tr("постучать по компьютеру")
+        if what == "decor":
+            return tr("потрогать")
         if not w.HELP:
             return ""
         if what == "coffee":
@@ -759,14 +853,20 @@ class OfficeView(QWidget):
 
     def refresh_hover(self):
         """Боты ходят и без мыши: раз в несколько кадров сверяем подсказку, курсор и карточку."""
-        if self.hover_cell:
+        if self.hover_cell or self.hover_mark:
             self.update_hover()
+        if self.arranging:
+            self._show_ghost()
         self._update_cursor()
         if self.card.isVisible():
             self.card.refresh()
 
     def _update_cursor(self):
         if self._pan or self._orbit:
+            return
+        if self.arranging:
+            over = self.held or self.mouse_xy and self.thing_under(*self.mouse_xy)
+            self.setCursor(Qt.ClosedHandCursor if self.held else Qt.OpenHandCursor if over else Qt.ArrowCursor)
             return
         if self.mouse_xy and self.target(*self.mouse_xy):
             self.setCursor(Qt.PointingHandCursor)
@@ -781,47 +881,189 @@ class OfficeView(QWidget):
     def clear_hover(self):
         self.mouse_xy = None
         self.unsetCursor()
-        if self.hover_cell is not None:
-            self.hover_cell = None
+        if self.hover_cell is not None or self.hover_mark is not None:
+            self.hover_cell = self.hover_mark = None
+            self._show_ghost()
             self.touch()
         self.hover_pill.hide()
 
     def update_hover(self):
+        if self.hover_mark and not self.arranging:
+            name = tr("Магазин") if self.hover_mark == "shop" else tr("Вывеска «{name}»", name=self.app.home.company_name)
+            self._show_pill(name + tr("   ·   щелчок: {action}", action=self.hint((self.hover_mark, None))))
+            return
         if not self.hover_cell:
             self.hover_pill.hide()
             return
         x, y = self.hover_cell
         w = self.app.world
         what = tr("пол")
-        if (x, y) == C.INBOX_POS:
-            what = tr("«Входящие»: bot.take()")
-        elif (x, y) == C.OUTBOX_POS:
-            what = tr("«Отправка»: bot.deliver()")
-        elif (x, y) == C.COFFEE_POS:
-            what = tr("кофемашина: bot.drink()")
-        else:
-            with w.lock:
-                d = w.desk_at(x, y)
-            if d:
-                what = tr("стол «{kind}»: bot.work()", kind=C.TASK_TYPES[d.kind]["name"])
-            elif (x, y) in C.DESK_SLOTS:
-                what = tr("место под новый стол")
+        with w.lock:
+            thing, slot = w.thing_at(x, y), (x, y) in w.free_slots()
+        if thing:
+            kind, i = thing
+            if kind == "desk":
+                what = tr("стол «{kind}»: bot.work()", kind=C.TASK_TYPES[w.desks[i].kind]["name"])
+            elif kind == "decor":
+                what = self.thing_name(*thing)
+            else:
+                what = {"inbox": tr("«Входящие»: bot.take()"), "outbox": tr("«Отправка»: bot.deliver()"),
+                        "coffee": tr("кофемашина: bot.drink()")}[kind]
+        elif slot:
+            what = tr("место под новый стол")
         with w.lock:
             bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
         extra = tr("   ·   боты: {bots}", bots=", ".join(bots)) if bots else ""
         target = self.target(*self.mouse_xy) if self.mouse_xy else None
-        action = self.hint(target) if target else ""
+        action = self.hint(target) if target and not self.arranging else ""
         if action:
             extra += tr("   ·   щелчок: {action}", action=action)
-        self.hover_pill.set_text(tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))
+        self._show_pill(tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))
+
+    def _show_pill(self, text):
+        self.hover_pill.set_text(text)
         if not self.hover_pill.isVisible():
             self.hover_pill.show()
         self.layout_overlays()
+
+    # ------------------------------------------------------------ расстановка
+    def thing_name(self, what, i):
+        w = self.app.world
+        if what == "desk":
+            return tr("стол «{kind}»", kind=C.TASK_TYPES[w.desks[i].kind]["name"])
+        if what == "decor":
+            return C.DECOR_BY_KEY[w.decor[i]["key"]]["title"]
+        return {"inbox": tr("«Входящие»"), "outbox": tr("«Отправка»"), "coffee": tr("кофемашина")}[what]
+
+    def start_arranging(self, held=None):
+        """Включить режим расстановки, held: предмет, который сразу в руке. False: идёт испытание."""
+        if self.app.trial is not None:
+            self.app.sounds.play("deny")
+            self.app.log(tr("Во время испытания мебель не двигают"), "warn")
+            return False
+        self.arranging, self.held, self._grab, self._why = True, held, None, ""
+        self.card.hide()
+        self.arrange_bar.show()
+        self.arrange_bar.raise_()
+        self.layout_overlays()
+        self._show_ghost()
+        self.touch()
+        return True
+
+    def stop_arranging(self):
+        if self.arranging:
+            self.arranging, self.held, self._grab = False, None, None
+            self.arrange_bar.hide()
+            self._show_ghost()
+            self._update_cursor()
+            self.touch()
+
+    def arrange_escape(self):
+        """Esc: сначала выпустить предмет, потом выйти из режима."""
+        if self.held:
+            self._release()
+        else:
+            self.stop_arranging()
+
+    def _release(self):
+        self.held, self._grab = None, None
+        self._show_ghost()
+        self._update_cursor()
+        self.touch()
+
+    def _show_ghost(self):
+        """Рисовальщику: где показать предмет в руке и можно ли его туда поставить. И подпись в плашке."""
+        r, w = self.renderer, self.app.world
+        r.preview_grid, r.ghost = self.arranging, None
+        if not self.arranging:
+            return
+        why = self._why
+        if self.held:
+            what, i = self.held
+            if self.hover_cell:
+                with w.lock:
+                    why = w.can_place(what, i, *self.hover_cell) or ""
+                r.ghost = (what, i, *self.hover_cell, not why)
+            name = self.thing_name(what, i)
+            text = f"{name}: {why}" if why else tr("{name}: щёлкните по свободной клетке", name=name)
+        else:
+            text = why or tr("Возьмите предмет мышью и поставьте, куда хотите")
+        self.arrange_bar.set(text[:1].upper() + text[1:], bool(why), bool(self.held and self.held[0] == "decor"))
+
+    def _refuse(self, why):
+        self._why = why
+        self.app.sounds.play("deny")
+        self._show_ghost()
+
+    def _take_thing(self, sx, sy):
+        """Взять предмет под мышью. False: там пусто."""
+        w, hit = self.app.world, self.thing_under(sx, sy)
+        if hit is None:
+            return False
+        what, i = hit
+        with w.lock:
+            x, y = next((x, y) for k, n, x, y in w.things() if (k, n) == hit)
+            why = w.can_place(what, i, x, y)            # за столом могут работать
+        if why:
+            self._refuse(why)
+            return True
+        self.held, self._why, self._grab = hit, "", (sx, sy, False)
+        self.app.sounds.play("take")
+        self.poke(what, i)
+        self._show_ghost()
+        self._update_cursor()
+        return True
+
+    def drop(self):
+        """Поставить предмет в клетку под мышью. True, если он встал."""
+        if not self.held or not self.hover_cell:
+            return False
+        what, i = self.held
+        ok, why = self.app.world.move_thing(what, i, *self.hover_cell)
+        if not ok:
+            self._refuse(why)
+            return False
+        self._why = ""
+        self.app.sounds.play("desk")
+        self.burst("desk", *self.hover_cell)
+        self._release()
+        self.poke(what, i)
+        self.app.things_moved(what)
+        return True
+
+    def store_held(self):
+        if self.held and self.held[0] == "decor":
+            self.app.world.store_decor(self.held[1])
+            self.app.sounds.play("close")
+            self._release()
+            self.app.things_moved("decor")
+
+    def reset_places(self):
+        if self.app.world.default_places():
+            self._why = ""
+            self._release()
+            self.app.sounds.play("desk")
+            self.app.things_moved("desk")
+        else:
+            self._refuse(tr("За столом сейчас работают"))
+
+    def poke(self, what, i=0):
+        """Предмет отзывается на щелчок."""
+        fn = getattr(self.renderer, "poke", None)
+        if fn is not None:
+            fn(what, i or 0, time.perf_counter() - self.t0)
+            self.touch()
 
     # ------------------------------------------------------------ мышь
     def mousePressEvent(self, e):
         b = e.button()
         pos = e.position()
+        if self.arranging and b == Qt.LeftButton and not self.held:
+            self.mouse_xy = pos.x(), pos.y()
+            self.pick_cell(*self.mouse_xy)
+            if self._take_thing(*self.mouse_xy):
+                self.app.desk_clicked()
+                return
         if b == Qt.RightButton and self.can_orbit():
             self._orbit = (pos.x(), pos.y(), self.renderer.turn, self.renderer.pitch)
             self.setCursor(Qt.SizeAllCursor)
@@ -840,6 +1082,10 @@ class OfficeView(QWidget):
             self.cam_fit = False
             self.clamp_camera()
             return
+        if self._grab:
+            x0, y0, moved = self._grab
+            if not moved and abs(pos.x() - x0) + abs(pos.y() - y0) >= DRAG_SLOP:
+                self._grab = x0, y0, True
         if self._pan:
             b, x0, y0, cx, cy, started = self._pan
             if not started:
@@ -856,6 +1102,16 @@ class OfficeView(QWidget):
         self._update_cursor()
 
     def mouseReleaseEvent(self, e):
+        if self._grab and e.button() == Qt.LeftButton:
+            moved, self._grab = self._grab[2], None
+            self.mouse_xy = e.position().x(), e.position().y()
+            self.pick_cell(*self.mouse_xy)              # ставим туда, где отпустили, а не где мышь видели в последний раз
+            if moved and not self.drop():               # отпустили там, где нельзя: предмет остаётся на месте
+                why = self._why
+                self._release()
+                self._why = why
+                self._show_ghost()
+            return
         if self._pan or self._orbit:
             click = self._pan and self._pan[0] == Qt.LeftButton and not self._pan[-1]
             self._pan = self._orbit = None
@@ -867,6 +1123,9 @@ class OfficeView(QWidget):
         """Щёлкнули по офису: сделать то, что обещала подсказка."""
         self.mouse_xy = sx, sy
         self.pick_cell(sx, sy)
+        if self.arranging:
+            self.drop()
+            return
         target = self.target(sx, sy)
         self.card.hide()
         if target is None:
@@ -875,16 +1134,24 @@ class OfficeView(QWidget):
         app = self.app
         if what == "bot":
             app.cheer_bot(bot)
+            with app.world.lock:                        # работает за столом: дрогнет и стол
+                at = next((n for n, d in enumerate(app.world.desks) if d.user is not None and d.user.id == bot), None)
+            if at is not None:
+                self.poke("desk", at)
             x0, y0, x1, y1 = self.renderer.spots.get(bot, (*self.screen_to_world(sx, sy),) * 2)
             ox, oy = self.origin()
             self.card.open(bot, ox + x1 * self.cam_z, oy + min(y0, y1) * self.cam_z)
         else:
-            {"find": app.pick_find, "inbox": app.call_client, "coffee": app.treat_thirsty,
-             "slot": app.panels["shop"].show, "outbox": app.panels["career"].show}[what]()
+            if what not in ("find", "slot"):
+                self.poke(what, bot)
+            {"find": app.pick_find, "inbox": lambda: app.call_client(bot), "coffee": app.treat_thirsty,
+             "slot": app.panels["shop"].show, "outbox": app.show_career, "shop": app.show_shop,
+             "sign": app.ask_company, "desk": lambda: app.sounds.play("click"),
+             "decor": lambda: app.sounds.play("click")}[what]()
         self.refresh_hover()
 
     def leaveEvent(self, e):
-        if not self._pan and not self._orbit:
+        if not self._pan and not self._orbit and not self._grab:
             self.clear_hover()
 
     def wheelEvent(self, e):

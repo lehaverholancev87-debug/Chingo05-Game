@@ -2,7 +2,13 @@
 
 Окна того же оттенка, что и «пустота» вокруг офиса, но заметно светлее неё.
 Все цвета интерфейса и офиса берутся отсюда; новые добавляйте сюда же.
+Другие палитры лежат в palettes.py: выбранная в настройках подставляется в конце этого файла.
 """
+
+import os
+
+from . import palettes
+from .settings import Settings, default_path
 
 # --- Поверхности (от дальней к ближней) -------------------------------------
 CANVAS = "#121528"        # фон вокруг офиса: «космическая пустота» (средний тон градиента)
@@ -66,3 +72,22 @@ EDITOR = {
     "comment": "#8f99ba",
     "defname": "#7fe3d6",
 }
+
+
+# --- Палитра ---------------------------------------------------------------------------
+def _chosen():
+    """Палитра из настроек. Читаем её прямо при импорте: остальные модули запоминают цвета, когда загружаются.
+    BOTOFFICE_PALETTE важнее настроек: с ней тесты не зависят от того, что выбрал игрок."""
+    name = os.environ.get("BOTOFFICE_PALETTE")
+    return name if name in palettes.PALETTES else Settings(default_path(os.environ.get("BOTOFFICE_SAVE")))["palette"]
+
+
+def colors(name):
+    """Цвета палитры целиком: {имя: цвет}, в EDITOR — словарь цветов редактора."""
+    new = palettes.PALETTES[name]
+    return {**_NIGHT, **new, "EDITOR": {**_NIGHT["EDITOR"], **new.get("EDITOR", {})}}
+
+
+_NIGHT = {k: v for k, v in globals().items() if k == "EDITOR" or k.isupper() and isinstance(v, str) and v[:1] == "#"}
+PALETTE = _chosen()                 # с какой палитрой запущена игра
+globals().update(colors(PALETTE))

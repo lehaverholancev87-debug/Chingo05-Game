@@ -11,9 +11,9 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 
-from .. import config as C
+from .. import config as C, i18n
 from .. import techtree as TT
 from ..i18n import number, tr
 from . import icons
@@ -42,7 +42,7 @@ ICON = {
     "desk_doc": "doc", "desk_code": "code", "desk_design": "pen", "desk_ai": "spark",
     "loops": "loop", "coffee": "cup", "logic": "branch", "sensors": "eye", "functions": "func",
     "office": "office", "windows": "windows", "cpu": "chip", "rtx5090": "gpu",
-    "contracts": "coins", "marketing": "trend",
+    "contracts": "coins", "marketing": "trend", "tray": "tray", "inbox": "inbox",
 }
 
 STYLE = {
@@ -130,6 +130,7 @@ def effects(world, key):
                         (tr("Скорость работы"), lambda w: f"{w.work_mult * 100:.0f}%"),
                         (tr("Доход с задачи"), lambda w: f"{w.income_mult * 100:.0f}%"),
                         (tr("Задач в минуту"), lambda w: f"{60 * C.TICKS_PER_SEC / w.spawn_interval:.0f}"),
+                        (tr("Мест во «Входящих»"), lambda w: str(w.inbox_capacity)),
                         (tr("Запас энергии"), lambda w: str(w.max_energy))):
         a, b = value(now), value(then)
         if a != b:
@@ -140,6 +141,8 @@ def effects(world, key):
     elif key.startswith("desk_"):
         kind = key[5:]
         n, name = sum(d.kind == kind for d in world.desks), tr("Столы «{kind}»", kind=C.TASK_TYPES[kind]["name"])
+    elif key == "inbox":
+        n, name = len(world.inboxes), tr("Лотки «Входящих»")
     if n is not None:
         out.append((name, str(n), None if full else str(n + 1)))
     code = C.UPGRADE_BY_KEY[key].get("code")
@@ -907,33 +910,92 @@ class TreeArea(QScrollArea):
         return QSize(560, 500)
 
 
-def build_shop(panel, world, on_buy):
-    """Тело окна «Магазин». Возвращает (дерево, подпись денег)."""
-    from .widgets import label
+class ShopTabs:
+    """Вкладки магазина. pages: имя -> виджет, который берёт клавиатуру."""
+
+    HINTS = i18n.data({"upgrades": "Покупка открывает улучшения, к которым ведут её стрелки.",
+                        "looks": "Меняет только вид. Купленное остаётся у вас: переключать можно бесплатно.",
+                        "decor": "Предметы ни на что не влияют, зато отзываются на щелчок. Ставьте их куда угодно."})
+
+    def __init__(self, panel, switch, stack, hint, pages):
+        self.panel, self.switch, self.stack, self.hint, self.pages = panel, switch, stack, hint, pages
+        self.current = "upgrades"
+        switch.changed.connect(self.show)
+
+    def show(self, name):
+        self.current = name
+        self.switch.set_value(name)
+        self.stack.setCurrentIndex(list(self.pages).index(name))
+        self.panel.setFocusProxy(self.pages[name])      # открыли магазин — стрелки и Enter уже работают
+        self.retranslate()
+        if self.panel.visible:
+            self.panel.focus()
+
+    def retranslate(self):
+        self.hint.setText(tr(self.HINTS[self.current]))
+
+    def set_world(self, world):
+        for page in self.pages.values():
+            page.set_world(world)
+
+    def refresh(self):
+        self.pages[self.current].refresh()
+
+
+def build_shop(panel, world, on_buy, on_look=None, on_decor=None, on_place=None):
+    """Тело окна «Магазин». Возвращает (дерево, подпись денег); вкладки лежат в panel.tabs.
+
+    on_look(ключ): купить или выбрать вид, on_decor(ключ): купить предмет, on_place(ключ): взять его со склада."""
+    from .wares import DecorPage, LooksPage, WaresArea
+    from .widgets import Segmented, label
     lay = panel.body_layout
     head = QWidget()
     hl = QVBoxLayout(head)
     hl.setContentsMargins(T.SP5, T.SP3, T.SP5, T.SP2)
-    hl.setSpacing(2)
-    from PySide6.QtWidgets import QHBoxLayout
+    hl.setSpacing(T.SP2)
     row = QHBoxLayout()
-    row.addWidget(label(tr("Улучшения"), size=13, weight=S.QFont.DemiBold))
+    names = [("upgrades", tr("Улучшения")), ("looks", tr("Кастомизация"))]
+    if C.DECOR_ON:
+        names.append(("decor", tr("Декор")))
+    switch = Segmented(names, "upgrades")
+    row.addWidget(switch)
     row.addStretch(1)
     money = label("", tone="money", size=13, weight=S.QFont.DemiBold)
     row.addWidget(money)
     hl.addLayout(row)
-    hl.addWidget(label(tr("Покупка открывает улучшения, к которым ведут её стрелки."), tone="muted", size=9.5,
-                       wrap=True))
+    hint = label("", tone="muted", size=9.5, wrap=True)
+    hl.addWidget(hint)
     lay.addWidget(head)
+
+    def refused(_key):
+        panel.app.sounds.play("deny")
     area = TreeArea(world, on_buy)
-    area.canvas.anim_on = lambda: panel.anim_on
-    area.canvas.refused.connect(lambda _key: panel.app.sounds.play("deny"))
-    panel.setFocusProxy(area.canvas)        # открыли магазин — стрелки и Enter уже работают
-    lay.addWidget(area, 1)
-    info = InfoCard(area.canvas)
+    area.canvas.refused.connect(refused)
+    tree = QWidget()
+    tl = QVBoxLayout(tree)
+    tl.setContentsMargins(0, 0, 0, 0)
+    tl.setSpacing(0)
+    tl.addWidget(area, 1)
     wrap = QWidget()
     wl = QVBoxLayout(wrap)
     wl.setContentsMargins(T.SP3, T.SP2, T.SP3, T.SP3)
-    wl.addWidget(info)
-    lay.addWidget(wrap)
+    wl.addWidget(InfoCard(area.canvas))
+    tl.addWidget(wrap)
+    looks = WaresArea(LooksPage, world)
+    looks.canvas.acted.connect(lambda _do, key: on_look and on_look(key))
+    wares = {"looks": looks}
+    if C.DECOR_ON:
+        decor = wares["decor"] = WaresArea(DecorPage, world)
+        decor.canvas.acted.connect(lambda do, key: (on_place if do == "place" else on_decor)(key))
+    stack = QStackedWidget()
+    for w in (tree, *wares.values()):
+        stack.addWidget(w)
+    pages = {"upgrades": area.canvas, **{name: w.canvas for name, w in wares.items()}}
+    for page in pages.values():
+        page.anim_on = lambda: panel.anim_on
+        if page is not area.canvas:
+            page.refused.connect(refused)
+    lay.addWidget(stack, 1)
+    panel.tabs = ShopTabs(panel, switch, stack, hint, pages)
+    panel.tabs.show("upgrades")
     return area.canvas, money

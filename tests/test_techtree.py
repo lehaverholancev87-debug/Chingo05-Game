@@ -109,6 +109,13 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(TT.node_state(w, "scanner")["state"], "locked")
         self.assertEqual(TT.node_state(w, "gps")["state"], "maxed")
 
+    def test_trays_open_one_after_another(self):
+        w = make_world(money=10**6)
+        self.assertEqual(TT.node_state(w, "tray")["state"], "locked")
+        for key, opens in (("marketing", "tray"), ("tray", "inbox")):
+            w.levels[key] = 1
+            self.assertEqual(TT.node_state(w, opens)["state"], "affordable")
+
     def test_no_room_for_desks(self):
         w = make_world(money=10**6)
         while len(w.desks) < len(C.DESK_SLOTS):

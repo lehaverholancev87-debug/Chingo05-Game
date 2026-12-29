@@ -21,6 +21,8 @@ DESK_SLOTS = [
     (3, 6), (5, 6), (7, 6), (9, 6), (11, 6),
     (4, 8), (9, 8),
 ]
+INBOX_SPOTS = [(0, 1), (0, 7), (0, 2)]      # куда встают купленные лотки, пока игрок их не передвинул
+DECOR_SPOTS = [(2, 0), (4, 0), (10, 0), (12, 0), (1, 8), (6, 8), (12, 8), (13, 1), (13, 7)]
 BOT_START = [(1, 4), (1, 3), (1, 5), (2, 3), (2, 5), (2, 4), (1, 2), (1, 6)]
 BOT_COLORS = ["#ffcc4d", "#5bc0eb", "#9bc53d", "#fa7921",
               "#ff6b9d", "#c879ff", "#4ecdc4", "#e55934"]
@@ -28,7 +30,8 @@ BOT_COLORS = ["#ffcc4d", "#5bc0eb", "#9bc53d", "#fa7921",
 BOT_PALETTE = BOT_COLORS + ["#e9edf5", "#97a1b8", "#49536e", "#b98a5e",
                             "#3f74e0", "#2fa36b", "#c43d86", "#cdb4ff"]
 
-INBOX_CAPACITY = 15
+INBOX_CAPACITY = 15         # без улучшений; сколько сейчас, знает World.inbox_capacity
+TRAY_STEP = 5               # на столько задач больше даёт каждый уровень «Большого лотка» и каждый новый лоток
 BASE_SPAWN_INTERVAL = 100   # тиков между новыми задачами (5 секунд)
 START_MONEY = 20
 
@@ -128,6 +131,12 @@ UPGRADES = i18n.data([
     {"key": "marketing", "title": "Маркетинг",
      "desc": "Задачи приходят на 25% чаще", "base": 120, "growth": 1.8, "max": 8,
      "requires": ["contracts"]},
+    {"key": "tray", "title": "Большой лоток",
+     "desc": "Во «Входящие» помещается на 5 задач больше", "base": 200, "growth": 2.0, "max": 5,
+     "requires": ["marketing"]},
+    {"key": "inbox", "title": "Ещё «Входящие»",
+     "desc": "Второй лоток там, где удобно вам. Задачи общие, мест на 5 больше", "base": 900, "growth": 3.0, "max": 3,
+     "requires": ["tray"]},
     {"key": "battery", "title": "Аккумуляторы",
      "desc": "+50% к запасу энергии ботов", "base": 90, "growth": 2.0, "max": 4,
      "requires": ["hire"]},
@@ -139,6 +148,54 @@ UPGRADES = i18n.data([
      "requires": ["gps", "desk_code"]},
 ])
 UPGRADE_BY_KEY = {u["key"]: u for u in UPGRADES}
+
+# --- Внешний вид и декор: за деньги, но на доход и скорость не влияют --------
+COMPANY_MAX = 20            # букв в названии: столько помещается на вывеске
+# group: что меняется. Вид с ценой 0 есть у всех и стоит с самого начала
+LOOKS = i18n.data([
+    {"key": "desk_plain", "group": "desk", "title": "Обычный", "price": 0},
+    {"key": "desk_walnut", "group": "desk", "title": "Тёмный орех", "price": 400},
+    {"key": "desk_white", "group": "desk", "title": "Белый глянец", "price": 900},
+    {"key": "desk_black", "group": "desk", "title": "Чёрный", "price": 2_000},
+    {"key": "desk_neon", "group": "desk", "title": "Неон", "price": 12_000},
+    {"key": "pc_plain", "group": "pc", "title": "Обычный", "price": 0},
+    {"key": "pc_white", "group": "pc", "title": "Белый", "price": 500},
+    {"key": "pc_pink", "group": "pc", "title": "Розовый", "price": 1_200},
+    {"key": "pc_retro", "group": "pc", "title": "Ретро", "price": 3_000},
+    {"key": "pc_gold", "group": "pc", "title": "Золотой", "price": 25_000},
+    {"key": "bot_plain", "group": "bot", "title": "Без шапки", "price": 0},
+    {"key": "bot_cap", "group": "bot", "title": "Кепка", "price": 300},
+    {"key": "bot_phones", "group": "bot", "title": "Наушники", "price": 800},
+    {"key": "bot_propeller", "group": "bot", "title": "Пропеллер", "price": 2_500},
+    {"key": "bot_wizard", "group": "bot", "title": "Колпак мага", "price": 7_000},
+    {"key": "bot_crown", "group": "bot", "title": "Корона", "price": 50_000},
+    {"key": "sky_night", "group": "sky", "title": "Ночь", "price": 0},
+    {"key": "sky_day", "group": "sky", "title": "Ясный день", "price": 600},
+    {"key": "sky_sunset", "group": "sky", "title": "Закат", "price": 1_500},
+    {"key": "sky_ocean", "group": "sky", "title": "Океан", "price": 4_000},
+    {"key": "sky_aurora", "group": "sky", "title": "Северное сияние", "price": 15_000},
+    {"key": "sky_space", "group": "sky", "title": "Космос", "price": 40_000},
+])
+LOOK_BY_KEY = {v["key"]: v for v in LOOKS}
+LOOK_GROUPS = ("desk", "pc", "bot", "sky")
+PLAIN = {g: next(v["key"] for v in LOOKS if v["group"] == g and not v["price"]) for g in LOOK_GROUPS}
+
+# Предметы на полу: стоят, где поставил игрок, и отзываются на щелчок.
+# Пока выключены: вкладки в магазине нет, а предметы из сохранения лежат на складе
+DECOR_ON = False
+DECOR = i18n.data([
+    {"key": "flower", "title": "Горшок с цветком", "desc": "Щёлкните, и цветок распустится", "price": 60},
+    {"key": "cactus", "title": "Кактус", "desc": "Качается и делает вид, что не колется", "price": 90},
+    {"key": "ball", "title": "Мяч", "desc": "Подпрыгивает", "price": 150},
+    {"key": "lamp", "title": "Торшер", "desc": "Включается и выключается", "price": 250},
+    {"key": "gnome", "title": "Садовый гном", "desc": "Подмигивает и кланяется", "price": 500},
+    {"key": "gramophone", "title": "Граммофон", "desc": "Крутит пластинку, летят ноты", "price": 1_500},
+    {"key": "aquarium", "title": "Аквариум", "desc": "Рыбки плывут на стук", "price": 3_500},
+    {"key": "arcade", "title": "Игровой автомат", "desc": "Мигает огнями", "price": 9_000},
+    {"key": "statue", "title": "Золотой робот", "desc": "Просто стоит и сияет", "price": 60_000},
+])
+DECOR_BY_KEY = {v["key"]: v for v in DECOR}
+DECOR_MAX = 30              # больше предметов в офис не помещается
 
 # --- Ранги ----------------------------------------------------------------
 # (сколько всего нужно заработать, название)

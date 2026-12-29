@@ -73,13 +73,21 @@ def _money(v):
     return v if _number(v) else None
 
 
+def _dicts(v):
+    return [d for d in v if isinstance(d, dict)] if isinstance(v, list) else None
+
+
+# что именно в этих полях верно, проверяет World
+STYLE = {"places": lambda v: v if isinstance(v, dict) else None, "looks": lambda v: v if isinstance(v, dict) else None,
+         "decor": _dicts, "owned": _strings, "company": lambda v: v if isinstance(v, str) else None}
+
 # поле -> функция: исправленное значение или None, если его не спасти
 FIELDS = {
     "money": _money, "total_earned": _money, "delivered": _money, "fast_delivered": _money,
     "levels": _levels, "desk_order": _strings, "quests": _quests, "trials": _trials,
     "code": lambda v: v if isinstance(v, str) else None, "scripts": _scripts,
     "script_bots": lambda v: v if isinstance(v, dict) else None,
-    "help_seen": _strings, "camera": _camera, "layout": _layout,
+    "help_seen": _strings, "camera": _camera, "layout": _layout, **STYLE,
 }
 
 

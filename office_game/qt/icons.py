@@ -514,7 +514,43 @@ def _gpu(p, col):
     p.drawLine(QPointF(5.4, 13.4), QPointF(10.4, 13.4))
 
 
+def _move(p, col):
+    """Стрелки на четыре стороны: переставить предмет."""
+    p.drawLine(QPointF(8, 2.4), QPointF(8, 13.6))
+    p.drawLine(QPointF(2.4, 8), QPointF(13.6, 8))
+    for x, y, dx, dy in ((8, 2.4, 1, 0), (8, 13.6, 1, 0), (2.4, 8, 0, 1), (13.6, 8, 0, 1)):
+        k = 2 if x + y < 12 else -2
+        for s in (-1, 1):
+            p.drawLine(QPointF(x, y), QPointF(x + (s * 2 if dx else k), y + (s * 2 if dy else k)))
+
+
+def _tray(p, col):
+    """Лоток с листом, который в него падает."""
+    p.drawPolyline([QPointF(2.4, 9), QPointF(2.4, 13), QPointF(13.6, 13), QPointF(13.6, 9)])
+    p.drawPolyline([QPointF(2.4, 9), QPointF(5.6, 9), QPointF(6.6, 10.8), QPointF(9.4, 10.8), QPointF(10.4, 9),
+                    QPointF(13.6, 9)])
+    p.drawLine(QPointF(8, 2.4), QPointF(8, 7.4))
+    p.drawPolyline([QPointF(6, 5.6), QPointF(8, 7.6), QPointF(10, 5.6)])
+
+
+def _inbox(p, col):
+    """Лоток и плюс: ещё одни «Входящие»."""
+    p.drawPolyline([QPointF(2.4, 8.6), QPointF(2.4, 13), QPointF(13.6, 13), QPointF(13.6, 8.6)])
+    p.drawPolyline([QPointF(2.4, 8.6), QPointF(5.6, 8.6), QPointF(6.6, 10.4), QPointF(9.4, 10.4), QPointF(10.4, 8.6),
+                    QPointF(13.6, 8.6)])
+    p.drawLine(QPointF(8, 2), QPointF(8, 6.8))
+    p.drawLine(QPointF(5.6, 4.4), QPointF(10.4, 4.4))
+
+
+def _box(p, col):
+    """Коробка: на склад."""
+    p.drawRoundedRect(QRectF(2.6, 6, 10.8, 7.4), 1, 1)
+    p.drawRoundedRect(QRectF(1.8, 2.8, 12.4, 3.2), 0.8, 0.8)
+    p.drawLine(QPointF(6.4, 8.6), QPointF(9.6, 8.6))
+
+
 _ICONS = {
+    "move": _move, "tray": _tray, "inbox": _inbox, "box": _box,
     "cup": _cup, "loop": _loop, "branch": _branch, "eye": _eye, "func": _func,
     "terminal": _terminal, "bag": _bag, "target": _target, "trophy": _trophy, "bulb": _bulb,
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,

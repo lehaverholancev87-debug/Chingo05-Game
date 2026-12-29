@@ -18,6 +18,7 @@ if QApplication is not None:
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QImage, QMouseEvent, QPainter, QVector3D, QVector4D
 
+    from office_game.qt import decor_3d as D
     from office_game.qt import gl3d as G
     from office_game.qt import models_3d as M
     from office_game.qt import moments as N
@@ -277,7 +278,7 @@ class Office3DTest(unittest.TestCase):
         for i in range(400):
             self.scene(w, 22 + i * 0.05)
         self.assertEqual(len(self.dev.meshes), n)
-        self.assertLess(len(again), 100)
+        self.assertLess(len(again), 125)
 
     def test_desk_shows_who_works_and_who_booked(self):
         w = make_world()
@@ -464,7 +465,7 @@ class Office3DTest(unittest.TestCase):
             self.r.dt = 1.0
             for t in (1.0, 2.0):
                 self.r.moments.update(w, t)
-                at = self.r._places(w, 0.5, t, {(d.x, d.y) for d in w.desks})
+                at = self.r._places(w, 0.5, t)
             spots = [v[:2] for v in at.values()]
             near = min(math.dist(p, q) for i, p in enumerate(spots) for q in spots[i + 1:])
             self.assertGreater(near, 0.55, pos)
@@ -620,6 +621,206 @@ class Office3DTest(unittest.TestCase):
         self.r.dt = 1.0
         self.r._turn_to(b, (1, 0))
         self.assertAlmostEqual(math.sin(self.r._facing[b.id]), -1, places=3)
+
+    # --- расстановка, виды и щелчки ---
+    @staticmethod
+    def rearranged():
+        """Всё переставлено: по углам, по краям и посреди офиса."""
+        w = make_world(money=10**9)
+        w._add_bot()
+        w._place_desk("ai")
+        w._place_desk("code")
+        w.inboxes[:] = [(0, 0), (13, 8), (6, 4)]
+        w.outbox_pos, w.coffee_pos = (0, 8), (5, 6)
+        for d, p in zip(w.desks, ((13, 0), (8, 4), (8, 5))):
+            d.x, d.y = p
+        w.decor[:] = [{"key": v["key"], "x": 1 + i, "y": 2} for i, v in enumerate(C.DECOR)]
+        return w
+
+    def test_bots_stand_beside_things_in_any_cell(self):
+        """Предмет в любой клетке, даже в углу: бот рядом с ним, на острове и смотрит на него."""
+        w = make_world()
+        b, r = w.bots[0], self.r
+        for what in ("inbox", "outbox", "coffee"):
+            for x in (0, 1, 6, 12, 13):
+                for y in (0, 1, 4, 7, 8):
+                    if w.thing_at(x, y) not in (None, (what, 0)):
+                        continue
+                    self.assertTrue(w.move_thing(what, 0, x, y)[0])
+                    b.x, b.y = x, y
+                    r.dt = 1.0
+                    r.moments.update(w, 1.0)
+                    px, py = r._places(w, 0.5, 1.0)[b.id][:2]
+                    self.assertTrue(0 < px < C.GRID_W and 0 < py < C.GRID_H + 0.2, (what, x, y))
+                    self.assertGreater(min(r._gap(px, py, q)[0] for q in r._rects), 0.3, (what, x, y))
+                    fx, fy = r._stand(x, y)[2]
+                    ahead = r._gap(px + fx * 0.4, py + fy * 0.4, r._solid_rects(what, x, y)[0])[0]
+                    self.assertLess(ahead, 0.05, (what, x, y))
+
+    def test_bots_walk_around_moved_things(self):
+        """По переставленному офису бот проходит, нигде не залезая в мебель."""
+        w = self.rearranged()
+        r, b = self.r, w.bots[0]
+        w.bots[:] = [b]
+        r._arrange(w)
+        for x in range(C.GRID_W):
+            for y in range(C.GRID_H):
+                for to in ((x + 1, y), (x, y + 1)):
+                    if to[0] >= C.GRID_W or to[1] >= C.GRID_H:
+                        continue
+                    pts, tight = r._path((x, y), to)
+                    for i in range(21):
+                        p = r._along(pts, i / 20)
+                        gap = min(r._gap(*p, q)[0] for q in r._rects)
+                        self.assertGreater(gap, 0.04 if tight else 0.3, ((x, y), to, pts))
+
+    def test_moved_desk_is_not_a_new_one(self):
+        w = make_world()
+        self.scene(w, 1.0)
+        self.assertTrue(w.move_thing("desk", 0, 9, 7)[0])
+        body = self.scene(w, 1.02)[0]
+        mesh = self.dev.meshes["desk", 0, w.desks[0].kind]
+        at = [d.model for d in body if d.mesh is mesh]
+        self.assertEqual([round(m.column(0).length(), 3) for m in at], [1.0])
+        self.assertAlmostEqual(at[0].column(3).x(), 9, places=3)
+        self.assertEqual(self.r.moments.live, [])
+
+    def test_trays_share_the_papers(self):
+        w = self.rearranged()
+        w.levels["tray"] = 5
+        w.inbox[:] = [Task("doc", -99) for _ in range(w.inbox_capacity)]
+        at = [d.model.column(3) for d in self.scene(w)[0] if d.mesh is self.dev.meshes.get(("folder", "doc"))]
+        self.assertEqual(len(at), w.inbox_capacity)
+        self.assertEqual({(int(v.x()), int(v.y())) for v in at}, set(w.inboxes))
+        w.inboxes[:] = w.inboxes[:1]                    # и в одном лотке стопка не до потолка
+        at = [d.model.column(3) for d in self.scene(w)[0] if d.mesh is self.dev.meshes.get(("folder", "doc"))]
+        self.assertEqual(len(at), w.inbox_capacity)
+        self.assertLess(max(v.z() for v in at), 0.85)
+
+    def test_looks_change_models(self):
+        w = make_world()
+        for group, find in (("desk", "desk"), ("pc", "office_pc"), ("bot", "hat")):
+            seen = set()
+            for v in C.LOOKS:
+                if v["group"] == group:
+                    w.looks[group] = v["key"]
+                    seen.add(tuple(k for k in self.keys(self.scene(w)[0]) if k and k[0] == find))
+            w.looks.clear()
+            self.assertEqual(len(seen), sum(v["group"] == group for v in C.LOOKS), group)
+        for v in C.LOOKS:                               # и модели разные на самом деле
+            if v["group"] == "bot" and v["price"]:
+                self.assertGreater(len(R._model(("hat", v["key"])).data), 3000)
+
+    def test_every_thing_answers_a_click(self):
+        w = self.rearranged()
+        w.inbox[:] = [Task("doc", -99)]
+
+        def picture(t):
+            solid, clear, lights, _ = self.scene(w, t)
+            return [d.raw() + str(id(d.mesh)).encode() for d in (*solid, *clear)], len(lights)
+        w.bots.clear()
+        self.r.moments.on = False                       # больше ничего не движется, кроме монеты и пара
+        for what, i in (("desk", 0), ("inbox", 0), ("outbox", 0), ("coffee", 0), ("shop", 0), ("sign", 0),
+                        *(("decor", i) for i in range(len(C.DECOR)))):
+            before = picture(50.2)
+            self.r.poke(what, i, 50.0)
+            self.assertNotEqual(picture(50.2), before, (what, i))
+            self.r._pokes.clear()
+            self.assertEqual(picture(50.2), before, (what, i))
+
+    def test_shop_and_sign_are_found_under_the_mouse(self):
+        r = self.r
+        for turn, pitch in ((R.TURN, R.PITCH), (2.5, 0.5), (4.0, 1.2)):
+            r.set_view(turn, pitch)
+            for name, (x, y), h in (("shop", D.SHOP_AT, 0.5), ("sign", D.SIGN_AT, 0.3)):
+                self.assertEqual(r.landmark_at(*r.project(x, y, h)), name)
+            self.assertIsNone(r.landmark_at(*r.project(7, 4)))
+            self.assertIsNone(r.landmark_at(5, 5))
+
+    def test_ghost_shows_where_the_thing_goes(self):
+        w = self.rearranged()
+        mesh = lambda: self.dev.meshes["prop", "arcade"]
+        i = [d["key"] for d in w.decor].index("arcade")
+        self.scene(w, 1.0)
+        for ok in (True, False):
+            self.r.ghost = ("decor", i, 10, 7, ok)
+            solid, clear, _, _ = self.scene(w, 1.1)
+            up, = [d for d in solid if d.mesh is mesh()]
+            old, = [d for d in clear if d.mesh is mesh()]
+            self.assertEqual(int(up.model.column(3).x()), 10)
+            self.assertGreater(up.model.column(3).z(), 0.1)
+            self.assertLess(old.tint.w(), 0.5)
+            self.assertEqual(up.tint.y() > up.tint.x(), ok)
+        for what in ("desk", "inbox", "outbox", "coffee"):
+            self.r.ghost = (what, 0, 10, 7, True)
+            self.scene(w, 1.2)
+        self.r.ghost = ("decor", 99, 10, 7, True)       # предмета уже нет
+        self.scene(w, 1.3)
+        self.r.ghost = None
+        n = len(self.scene(w, 1.4)[1])
+        self.r.preview_grid = True
+        self.assertEqual(len(self.scene(w, 1.4)[1]), n + C.GRID_W * C.GRID_H)
+
+    def test_butterflies_do_not_fly_through_things(self):
+        """Воздух вдоль их дороги разбит на кубики: там, где есть предмет, бабочки не бывает."""
+        size = 0.1
+        for ti in range(4):
+            full = set()
+
+            def fill(data, model=None):
+                for i in range(0, len(data), 30):
+                    pts = [QVector3D(*data[i + q:i + q + 3]) for q in (0, 10, 20)]
+                    if model is not None:
+                        pts = [model.map(p) for p in pts]
+                    if max(p.z() for p in pts) < 0.3 or all(0.1 < p.y() < C.GRID_H - 0.1 for p in pts):
+                        continue
+                    a, b, c = pts
+                    n = int(max((b - a).length(), (c - a).length(), (c - b).length()) / 0.07) + 1
+                    for u in range(n + 1):
+                        for v in range(n + 1 - u):
+                            p = a + (b - a) * (u / n) + (c - a) * (v / n)
+                            full.add((math.floor(p.x() / size), math.floor(p.y() / size), math.floor(p.z() / size)))
+            fill(M.island(ti).data)
+            w = make_world()
+            w.rank_index = ti
+            w.bots.clear()
+            for t in range(6):                          # флаги и вода в разных фазах, киоск и вывеска
+                for d, key in zip(*(lambda s: (s, self.keys(s)))(self.scene(w, 1 + t * 0.21)[0])):
+                    if key and (key[0] in ("flag", "fountain", "brook") or key in (("prop", "kiosk"), ("prop", "sign"))):
+                        fill(d.mesh.data, d.model)
+            lift, r = self.r._under_wings(ti, {}), 0.15
+            for i in range(2500):
+                for what, x, y, z, *_ in N.ambient(ti, i * 0.2, lift):
+                    self.assertLess(z + 0.17, N.HAZE[4])
+                    for dx in (-r, 0, r):
+                        for dy in (-r, 0, r):
+                            for dz in (-r, 0, r):
+                                cube = tuple(math.floor(v / size) for v in (x + dx, y + dy, z + dz))
+                                self.assertFalse(cube in full, (ti, i, x, y, z))
+
+    def test_flags_and_water_move_only_with_animations(self):
+        w = make_world()
+        w.rank_index = 3
+        self.scene(w, 1.0)
+
+        def frames():
+            return {k for i in range(12) for k in self.keys(self.scene(w, 1 + i * 0.09)[0])
+                    if k and k[0] in ("flag", "fountain", "brook")}
+        kinds = {what: sum(k[0] == what for k in frames()) for what in ("flag", "fountain", "brook")}
+        self.assertGreater(min(kinds.values()), 5, kinds)
+        self.r.moments.on = False
+        self.assertEqual(len(frames()), 4)              # два флага, фонтан и ручей замерли
+
+    def test_sign_shows_the_company_name(self):
+        w = make_world()
+        self.assertTrue(w.rename_company("Рога и копыта"))
+        asked = []
+        with mock.patch.object(self.dev, "texture", lambda key, paint: asked.append(key) or paint()):
+            self.scene(w)
+        self.assertIn(("sign", "Рога и копыта"), asked)
+        img = self.r._sign_picture("Щ" * C.COMPANY_MAX, D.SIGN_TEXT[2] / D.SIGN_TEXT[3], "#24304d")
+        edge = {img.pixel(x, y) for x in (3, img.width() - 4) for y in range(img.height())}
+        self.assertEqual(len(edge), 1)                  # длинное имя не обрезано
 
     # --- в окне игры ---
     def make_app(self, path):

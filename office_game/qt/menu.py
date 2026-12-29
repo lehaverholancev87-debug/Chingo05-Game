@@ -20,9 +20,10 @@ from .. import updates
 from ..engine import World
 from ..i18n import tr
 from . import icons
+from . import palettes
 from . import style as S
 from . import theme as T
-from .widgets import Button, Divider, ScrollPage, Segmented, Stepper, Switch, label, remember, set_tone
+from .widgets import Button, Divider, ScrollPage, Segmented, Slider, Stepper, Switch, label, remember, set_tone
 
 FADE_MS = 200
 PAGE_MS = 170
@@ -553,8 +554,98 @@ def setting_row(title, desc, ctrl):
     d = label(desc, tone="muted", size=9)
     col.addWidget(d)
     hl.addLayout(col, 1)
-    hl.addWidget(ctrl, 0, Qt.AlignVCenter)
+    if ctrl is not None:
+        hl.addWidget(ctrl, 0, Qt.AlignVCenter)
     return w, d
+
+
+class PalettePicker(QWidget):
+    """Палитры в ряд: кусочек окна в их цветах и название. Выбирают мышью или стрелками ←/→."""
+
+    changed = Signal(str)
+    H, GAP = 78, 8
+
+    def __init__(self, value):
+        super().__init__()
+        self.names = list(palettes.PALETTES)
+        self.value = value
+        self._hover = None
+        self._font = S.semi(9)
+        self.setFixedHeight(self.H)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_value(self, value, emit=False):
+        if value != self.value:
+            self.value = value
+            self.update()
+            if emit:
+                self.changed.emit(value)
+
+    def box(self, name):
+        w = (self.width() + self.GAP) / len(self.names)
+        return QRectF(self.names.index(name) * w, 0, w - self.GAP, self.H)
+
+    def _at(self, pos):
+        return next((n for n in self.names if self.box(n).contains(pos)), None)
+
+    def _set_hover(self, name):
+        if name != self._hover:
+            self._hover = name
+            self.update()
+
+    def mouseMoveEvent(self, e):
+        self._set_hover(self._at(e.position()))
+
+    def leaveEvent(self, _e):
+        self._set_hover(None)
+
+    def mouseReleaseEvent(self, e):
+        name = self._at(e.position())
+        if e.button() == Qt.LeftButton and name:
+            self.set_value(name, emit=True)
+
+    def keyPressEvent(self, e):
+        d = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(e.key())
+        if d is None:
+            super().keyPressEvent(e)
+        else:
+            i = max(0, min(len(self.names) - 1, self.names.index(self.value) + d))
+            self.set_value(self.names[i], emit=True)
+
+    def focusInEvent(self, e):
+        self.update()
+        super().focusInEvent(e)
+
+    def focusOutEvent(self, e):
+        self.update()
+        super().focusOutEvent(e)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        for name in self.names:
+            c, r, on = T.colors(name), self.box(name).adjusted(1.5, 1.5, -1.5, -1.5), name == self.value
+            p.setPen(QPen(S.qc(T.TEXT if on and self.hasFocus() else T.ACCENT if on else T.MUTED if name == self._hover
+                               else T.BORDER_SOFT), 2 if on else 1))
+            p.setBrush(S.qc(c["CANVAS"]))
+            p.drawRoundedRect(r, T.RADIUS_S, T.RADIUS_S)
+            win = QRectF(r.x() + 9, r.y() + 9, r.width() - 18, 34)
+            p.setPen(QPen(S.qc(c["BORDER"]), 1))
+            p.setBrush(S.qc(c["SURFACE"]))
+            p.drawRoundedRect(win, 5, 5)
+            p.setPen(Qt.NoPen)
+            for col, x, y, w, h in ((c["TEXT"], 7, 7, 26, 4), (c["MUTED"], 7, 14, 18, 3), (c["SURFACE_3"], 7, 22, 20, 7),
+                                    (c["ACCENT"], 31, 22, 24, 7)):
+                p.setBrush(S.qc(col))
+                p.drawRoundedRect(QRectF(win.x() + x, win.y() + y, w, h), h / 2, h / 2)
+            if on:
+                icons.draw(p, "check", QRectF(win.right() - 17, win.y() + 4, 13, 13), c["ACCENT"], stroke=2)
+            p.setFont(self._font)
+            p.setPen(S.qc(c["TEXT"]))
+            p.drawText(QRectF(r.x(), win.bottom() + 4, r.width(), r.bottom() - win.bottom() - 6), Qt.AlignCenter,
+                       palettes.NAMES[name])
 
 
 class SettingsCard(Card):
@@ -594,7 +685,14 @@ class SettingsCard(Card):
         row(tr("Режим экрана"), tr("Окно во весь экран или полноэкранный режим"), mode, "fullscreen")
         scale = Segmented([(v, f"{v}%") for v in (90, 100, 110, 125)], st["ui_scale"], min_seg=60)
         scale.changed.connect(self._scale_changed)
-        self.scale_desc = row(tr("Масштаб интерфейса"), "", scale, "ui_scale", last=True)
+        self.scale_desc = row(tr("Масштаб интерфейса"), "", scale, "ui_scale")
+        picker = PalettePicker(st["palette"])
+        w, self.palette_desc = setting_row(tr("Палитра"), "", None)
+        body.addWidget(w)
+        body.addWidget(picker)
+        body.addSpacing(10)
+        self.ctrls["palette"] = picker
+        picker.changed.connect(self._palette_changed)
 
         section(tr("Редактор кода"))
         font = Stepper(10, 18, st["editor_font"], " pt")
@@ -613,13 +711,13 @@ class SettingsCard(Card):
         auto = Segmented([(10, tr("10 с")), (20, tr("20 с")), (60, tr("60 с"))], st["autosave"])
         auto.changed.connect(lambda v: app.change_setting("autosave", v))
         row(tr("Автосохранение"), tr("Как часто игра сохраняется сама"), auto, "autosave")
-        sound = Segmented([(0, tr("Выкл.")), (30, tr("Тихо")), (60, tr("Средне")), (100, tr("Громко"))], st["sound"],
-                          min_seg=60)
-        sound.changed.connect(self._sound_changed)
+        sound = Slider(st["sound"])
+        sound.changed.connect(lambda v: app.change_setting("sound", v, write=False))
+        sound.settled.connect(self._sound_settled)
         row(tr("Звук"), tr("Сигналы о деньгах, заданиях и ошибках"), sound, "sound")
-        music = Segmented([(0, tr("Выкл.")), (30, tr("Тихо")), (60, tr("Средне")), (100, tr("Громко"))], st["music"],
-                          min_seg=60)
-        music.changed.connect(lambda v: app.change_setting("music", v))
+        music = Slider(st["music"])
+        music.changed.connect(lambda v: app.change_setting("music", v, write=False))
+        music.settled.connect(lambda _v: app.settings.flush())
         row(tr("Музыка"), tr("Спокойная мелодия в меню и в игре"), music, "music")
         anim = Switch("")
         anim.setFixedWidth(36)
@@ -642,7 +740,7 @@ class SettingsCard(Card):
         foot.addWidget(self.b_intro)
         foot.addStretch(1)
         self.b_restart = Button(tr("Перезапустить"), "reset", "secondary", height=34,
-                                tip=tr("Сохранить игру и перезапустить, чтобы применить масштаб"))
+                                tip=tr("Сохранить игру и перезапустить, чтобы применить изменения"))
         self.b_restart.clicked.connect(app.restart_app)
         foot.addWidget(self.b_restart)
         self.b_done = Button(tr("Готово"), None, "primary", height=34)
@@ -650,27 +748,29 @@ class SettingsCard(Card):
         self.b_done.clicked.connect(screen.show_main)
         foot.addWidget(self.b_done)
         outer.addLayout(foot)
-        self._sync_scale_note()
+        self._sync_restart()
 
-    def _sound_changed(self, v):
-        self.app.change_setting("sound", v)
+    def _sound_settled(self, _v):
+        self.app.settings.flush()
         self.app.sounds.play("deliver")         # сразу слышно, какая теперь громкость
 
     def _scale_changed(self, v):
         self.app.change_setting("ui_scale", v)
-        self._sync_scale_note()
+        self._sync_restart()
 
-    def _sync_scale_note(self):
-        pending = self.app.settings["ui_scale"] != self.app.ui_scale_applied
-        if pending:
-            self.scale_desc.setText(tr("Применится после перезапуска"))
-            self.scale_desc.setProperty("tone", "warn")
-        else:
-            self.scale_desc.setText(tr("Размер текста, кнопок и окон"))
-            self.scale_desc.setProperty("tone", "muted")
-        self.scale_desc.style().unpolish(self.scale_desc)
-        self.scale_desc.style().polish(self.scale_desc)
-        self.b_restart.setVisible(pending)
+    def _palette_changed(self, v):
+        self.app.change_setting("palette", v)
+        self._sync_restart()
+
+    def _sync_restart(self):
+        """Масштаб и палитра ждут перезапуска: сказать об этом и показать кнопку."""
+        st = self.app.settings
+        scale, palette = st["ui_scale"] != self.app.ui_scale_applied, st["palette"] != T.PALETTE
+        for desc, pending, text in ((self.scale_desc, scale, tr("Размер текста, кнопок и окон")),
+                                    (self.palette_desc, palette, tr("Цвета окон, меню и кнопок"))):
+            desc.setText(tr("Применится после перезапуска") if pending else text)
+            set_tone(desc, "warn" if pending else "muted")
+        self.b_restart.setVisible(scale or palette)
 
     def _reset(self):
         self.app.reset_settings()
@@ -687,7 +787,7 @@ class SettingsCard(Card):
                 c.update()
             else:
                 c.set_value(i18n.language() if key == "language" else st[key])
-        self._sync_scale_note()
+        self._sync_restart()
 
     def first_focus(self):
         self.ctrls["fullscreen"].setFocus()
@@ -725,6 +825,9 @@ class MenuScreen(QWidget):
         self.update_found.connect(self.show_update)
         self.footer = label(f"v{updates.VERSION} · Python 3 · PySide6", tone="faint", size=9, parent=self)
         self.keys_hint = label("", tone="faint", size=9, parent=self)
+        self.shield = QWidget(self)     # меню тает: второй щелчок не должен попасть в его кнопки
+        self.shield.setAttribute(Qt.WA_NoMousePropagation)
+        self.shield.hide()
 
         self.bg_timer = QTimer(self)
         self.bg_timer.timeout.connect(self.refresh_bg)
@@ -764,6 +867,7 @@ class MenuScreen(QWidget):
     def open(self, from_game=False):
         self.from_game = from_game
         self.is_open = True
+        self.shield.hide()
         self.page = "main"
         for c in self.cards.values():
             c.hide()
@@ -797,6 +901,9 @@ class MenuScreen(QWidget):
         if not self.is_open:
             return
         self.is_open = False
+        self.shield.setGeometry(self.rect())
+        self.shield.show()
+        self.shield.raise_()
         self._fade(0.0)
 
     def _fade(self, target):
@@ -836,6 +943,8 @@ class MenuScreen(QWidget):
             self._effect = None
         self._slide = 0.0
         if target <= 0:
+            if self.isAncestorOf(QApplication.focusWidget() or self.app):
+                self.app.setFocus()     # иначе Qt отдаст фокус скрытой кнопке, и клавиши замолчат
             QWidget.hide(self)
             self.bg_timer.stop()
             self.pan_timer.stop()

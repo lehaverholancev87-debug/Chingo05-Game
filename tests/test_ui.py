@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 
+from office_game import config as C
 from office_game import lessons
 from office_game.docs import LESSON_SECTIONS
 
@@ -281,6 +282,24 @@ class UiTest(unittest.TestCase):
         self.assertEqual(a.hover_cell, (3, 2))
         a._pick_cell(-500, -500)
         self.assertIsNone(a.hover_cell)
+
+    def test_moved_things_and_bigger_trays_in_the_interface(self):
+        a = self.app
+        w = a.world
+        w.money = 10**6
+        w.levels["marketing"] = 1
+        for k in ("tray", "inbox"):
+            a.buy(k)
+        w.buy_decor("gnome")
+        a._refresh_top()
+        self.assertEqual(a.desk.itemcget(a.hud_inbox, "text"), f"{len(w.inbox)} / {w.inbox_capacity}")
+        w.move_thing("coffee", 0, 5, 5)
+        for cell, text in (((5, 5), "bot.drink()"), (C.COFFEE_POS, "пол"), (w.inboxes[1], "bot.take()"),
+                           (w.outbox_pos, "bot.deliver()"), ((w.decor[0]["x"], w.decor[0]["y"]), "гном"),
+                           (w.free_slots()[0], "место под новый стол")):
+            a.hover_cell = cell
+            a._update_hover()
+            self.assertIn(text, a.desk.itemcget(a.hud_hover, "text"))
 
     def test_camera_saved_and_fit_key(self):
         a = self.app

@@ -96,15 +96,17 @@ SECTIONS = {
         "bot.take(), bot.work(), bot.deliver() and the task types.",
         [
             ("list", [
-                f"bot.take() takes the first task. The bot must stand on the Inbox {C.INBOX_POS}.",
+                f"bot.take() takes the first task. The bot must stand on the Inbox, at first it is cell {C.INBOX_POS}.",
                 'bot.take("code") takes the first task of the given type.',
                 "bot.work() does the task. The bot must stand at a desk of the same type. "
                 f"The first desk is on cell {C.DESK_SLOTS[0]}.",
-                f"bot.deliver() hands in a finished task. The bot must stand on the Outbox {C.OUTBOX_POS}. "
+                f"bot.deliver() hands in a finished task. The bot must stand on the Outbox, at first it is cell {C.OUTBOX_POS}. "
                 "It returns the money you earned.",
             ]),
             ("p", "If the command can't be done (no tasks, the desk is busy or of the wrong type), "
                   "it returns False."),
+            ("p", "You can move desks, trays and the coffee machine (key R). The hint under the cursor shows where "
+                  "each thing is now. If your program has steps written as numbers, change them after that."),
             ("p", "Task types and rewards:"),
             ("list", [f'"{kind}": {name}, ${C.TASK_TYPES[kind]["reward"]}' for kind, name in _NAMES.items()]),
             ("p", "Only tasks that you have desks for arrive. You can buy new desks in the Shop."),
@@ -180,7 +182,8 @@ SECTIONS = {
         "The office object: where trays and desks are, which tasks are waiting, how much money you have.",
         [
             ("list", [
-                "office.inbox, office.outbox, office.coffee are coordinates (x, y);",
+                "office.inbox, office.outbox, office.coffee are coordinates (x, y), even after you move things;",
+                "office.inboxes lists all Inbox trays if you bought more; they share the same tasks;",
                 "office.width, office.height are the size of the office;",
                 'office.tasks() lists the types of tasks in the Inbox, for example ["doc", "code"];',
                 'office.desks() lists the coordinates of all desks, office.desks("code") only of "code" desks;',
@@ -218,7 +221,7 @@ SECTIONS = {
         [
             ("p", f"A step costs {C.ENERGY_MOVE} energy, doing a task costs {C.ENERGY_WORK}. "
                   f"With no energy left, a bot works {_TIRED} times slower."),
-            ("p", f"The coffee machine is on cell {C.COFFEE_POS} (office.coffee): bot.drink() "
+            ("p", f"The coffee machine is on cell {C.COFFEE_POS} at first, and office.coffee knows where it is now: bot.drink() "
                   f"pours a cup that gives {C.DRINK_SHARE:.0%} of the full energy. Need more? Drink again. From the first desk (3, 2) it is two steps up and four to the right."),
             ("code", 'bot.move("up", 2)\n'
                      'bot.move("right", 4)\n'
@@ -367,6 +370,7 @@ SECTIONS = {
                 "F6: pause / continue the program",
                 "F10: step, the selected bot runs one line",
                 "F or Home: fit the office to the window",
+                "R: arrange furniture. Pick a thing up with the mouse, Esc lets it go",
                 "+ / −: zoom the office in / out",
                 "Mouse wheel over the office: zoom to the pointer",
                 "Left button on the floor, or middle button: move the office",
@@ -407,6 +411,7 @@ HINTS = [
         "Quests (key Q) are goals that pay money. You get the reward right away.",
         "The Shop (key M) has the upgrade tree: branches grow from your office, and each purchase "
         "unlocks the next ones. New commands for your code are there too, starting with \"Loops\".",
+        "The Looks tab next to it changes desks, computers, robots and the sky.",
     ]),
     ("debug", "Pause and step-by-step debugging", [
         "F6 pauses the program and continues it. F10 is a step: the selected bot runs "

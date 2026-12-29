@@ -84,6 +84,14 @@ class IsoOfficeTest(unittest.TestCase):
         self.paint(r, w, t=2.0 + I.SPRING_S * 1.1)
         self.assertIsNone(r._desk_born[(d.x, d.y)])
 
+    def test_bots_stand_beside_moved_furniture(self):
+        w = make_world()
+        w.move_thing("coffee", 0, 8, 4)
+        cells = {(x, y): what for what, _, x, y in w.things()}
+        self.assertEqual(I.IsoOfficeRenderer._stand(w.bots[0], 8, 4, None, cells), (8.5, 4.92))
+        self.assertEqual(I.IsoOfficeRenderer._stand(w.bots[0], *C.COFFEE_POS, None, cells),
+                         (C.COFFEE_POS[0] + 0.5, C.COFFEE_POS[1] + 0.5))
+
     def test_new_bot_falls_from_a_ship(self):
         """И в изометрии, и в плоском офисе: прилетел корабль, потом падает сам бот, потом снова всё как обычно."""
         for r in (I.IsoOfficeRenderer(), O.OfficeRenderer()):

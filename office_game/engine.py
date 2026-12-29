@@ -83,6 +83,13 @@ class World:
         self.desk_order = ["doc"]
         self.inbox = []
         self.desks = []
+        self.inboxes = [C.INBOX_POS]        # лотки «Входящих»: задачи в них общие, первый есть всегда
+        self.outbox_pos = C.OUTBOX_POS
+        self.coffee_pos = C.COFFEE_POS
+        self.decor = []                     # предметы игрока: {"key", "x", "y"}; x = y = None: убран на склад
+        self.owned = set()                  # купленные виды (config.LOOKS)
+        self.looks = dict(C.PLAIN)          # группа -> вид, который сейчас стоит
+        self.company = ""                   # имя от игрока; пусто: обычное, см. company_name
         self.bots = []
         self.floaters = []
         self.events = deque(maxlen=64)      # что случилось: имена звуков, их забирает интерфейс
@@ -118,6 +125,11 @@ class World:
             lessons.unlock_all(self)        # в нём всё было открыто, так и оставляем
         for kind in self.desk_order:
             self._place_desk(kind)
+        for _ in range(self.levels["inbox"]):
+            self.inboxes.append(self._free_cell(C.INBOX_SPOTS))
+        if save:
+            self._load_places(save.get("places"))
+            self._load_style(save)
         for _ in range(1 + self.levels["hire"]):
             self._add_bot()
         self.rank_index = self._rank_for(self.total_earned)
@@ -138,6 +150,12 @@ class World:
                 "quests": self.quests.to_save(),
                 "trials": dict(self.trials),
                 "bot_colors": {str(i): c for i, c in self.bot_colors.items()},
+                "places": {"desks": [[d.x, d.y] for d in self.desks], "inboxes": [list(p) for p in self.inboxes],
+                           "outbox": list(self.outbox_pos), "coffee": list(self.coffee_pos)},
+                "decor": [dict(d) for d in self.decor],
+                "owned": sorted(self.owned),
+                "looks": dict(self.looks),
+                "company": self.company,
             }
 
     # ----------------------------------------------------------- множители
@@ -164,6 +182,15 @@ class World:
     def max_energy(self):
         return int(C.ENERGY_MAX * (1 + 0.5 * self.levels["battery"]))
 
+    @property
+    def inbox_capacity(self):
+        return C.INBOX_CAPACITY + C.TRAY_STEP * (self.levels["tray"] + self.levels["inbox"])
+
+    @property
+    def inbox_pos(self):
+        """Главный лоток «Входящих»: его видит программа игрока как office.inbox."""
+        return self.inboxes[0]
+
     def income_per_minute(self):
         return sum(a for _, a in self.earn_history)
 
@@ -171,8 +198,7 @@ class World:
     def _place_desk(self, kind):
         if len(self.desks) >= len(C.DESK_SLOTS):
             return None
-        x, y = C.DESK_SLOTS[len(self.desks)]
-        d = Desk(x, y, kind)
+        d = Desk(*self._free_cell(C.DESK_SLOTS), kind)
         self.desks.append(d)
         return d
 
@@ -182,6 +208,155 @@ class World:
         b = Bot(i + 1, x, y, self.bot_color(i + 1), self.max_energy)
         self.bots.append(b)
         return b
+
+    # ------------------------------------------------------------ расстановка
+    def things(self):
+        """Всё, что занимает клетки: [(что, номер, x, y)], что: inbox, outbox, coffee, desk или decor."""
+        return [*(("inbox", i, *p) for i, p in enumerate(self.inboxes)), ("outbox", 0, *self.outbox_pos),
+                ("coffee", 0, *self.coffee_pos), *(("desk", i, d.x, d.y) for i, d in enumerate(self.desks)),
+                *(("decor", i, d["x"], d["y"]) for i, d in enumerate(self.decor) if d["x"] is not None)]
+
+    def thing_at(self, x, y):
+        """(что, номер) предмета в клетке или None."""
+        return next(((what, i) for what, i, tx, ty in self.things() if (tx, ty) == (x, y)), None)
+
+    def free_slots(self):
+        """Места, куда сами встанут следующие столы: на полу они отмечены уголками."""
+        busy = {(x, y) for _, _, x, y in self.things()}
+        return [p for p in C.DESK_SLOTS if p not in busy][:len(C.DESK_SLOTS) - len(self.desks)]
+
+    def _free_cell(self, first=()):
+        """Свободная клетка: сначала из списка first, потом любая от дальнего края. Столько вещей, чтобы
+        занять весь пол, в игре нет."""
+        busy = {(x, y) for _, _, x, y in self.things()}
+        cells = [*first, *((x, y) for y in range(C.GRID_H) for x in range(C.GRID_W))]
+        return next(p for p in cells if p not in busy)
+
+    def can_place(self, what, i, x, y):
+        """Почему предмет сюда не поставить (текст) или None, если можно."""
+        if not (0 <= x < C.GRID_W and 0 <= y < C.GRID_H):
+            return tr("Там стена!")
+        if self.thing_at(x, y) not in (None, (what, i)):
+            return tr("Эта клетка занята")
+        if what == "desk" and self.desks[i].user is not None:
+            return tr("За столом сейчас работают")
+        return None
+
+    def move_thing(self, what, i, x, y):
+        """Переставить предмет. Возвращает (успех, почему нельзя)."""
+        with self.lock:
+            why = self.can_place(what, i, x, y)
+            if why:
+                return False, why
+            if what == "desk":
+                self.desks[i].x, self.desks[i].y = x, y
+            elif what == "inbox":
+                self.inboxes[i] = (x, y)
+            elif what == "outbox":
+                self.outbox_pos = (x, y)
+            elif what == "coffee":
+                self.coffee_pos = (x, y)
+            else:
+                self.decor[i]["x"], self.decor[i]["y"] = x, y
+            return True, ""
+
+    def default_places(self):
+        """Мебель на обычные места; декор, который там стоял, уходит на склад. False: за столом работают."""
+        with self.lock:
+            if any(d.user is not None for d in self.desks):
+                return False
+            self.inboxes[0], self.outbox_pos, self.coffee_pos = C.INBOX_POS, C.OUTBOX_POS, C.COFFEE_POS
+            for d, p in zip(self.desks, C.DESK_SLOTS):
+                d.x, d.y = p
+            self.inboxes[1:] = C.INBOX_SPOTS[:len(self.inboxes) - 1]
+            busy = {(x, y) for what, _, x, y in self.things() if what != "decor"}
+            for d in self.decor:
+                if (d["x"], d["y"]) in busy:
+                    d["x"] = d["y"] = None
+            return True
+
+    def _load_places(self, places):
+        """Места из сохранения. Если хоть одно неверное или занято дважды, всё остаётся на обычных местах."""
+        if not isinstance(places, dict):
+            return
+        try:
+            cells = [[(x, y) for x, y in places[k]] for k in ("desks", "inboxes")]
+            cells += [[tuple(places[k])] for k in ("outbox", "coffee")]
+        except (KeyError, TypeError, ValueError):
+            return
+        flat = [p for group in cells for p in group]
+        if [len(g) for g in cells] != [len(self.desks), len(self.inboxes), 1, 1] or len(set(flat)) != len(flat) or \
+                not all(self._is_cell(p) for p in flat):
+            return
+        for d, p in zip(self.desks, cells[0]):
+            d.x, d.y = p
+        self.inboxes, self.outbox_pos, self.coffee_pos = cells[1], cells[2][0], cells[3][0]
+
+    @staticmethod
+    def _is_cell(p):
+        return len(p) == 2 and all(type(v) is int for v in p) and 0 <= p[0] < C.GRID_W and 0 <= p[1] < C.GRID_H
+
+    # --------------------------------------------------------- вид и декор
+    def _load_style(self, save):
+        """Виды, декор и название из сохранения; всё непонятное пропускаем."""
+        owned, looks, decor = save.get("owned"), save.get("looks"), save.get("decor")
+        self.owned = {k for k in owned if isinstance(k, str) and k in C.LOOK_BY_KEY} if isinstance(owned, list) else set()
+        for g, k in (looks.items() if isinstance(looks, dict) else ()):
+            if g in C.PLAIN and isinstance(k, str) and self.has_look(k) and C.LOOK_BY_KEY[k]["group"] == g:
+                self.looks[g] = k
+        for d in (decor if isinstance(decor, list) else [])[:C.DECOR_MAX]:
+            if isinstance(d, dict) and isinstance(d.get("key"), str) and d["key"] in C.DECOR_BY_KEY:
+                p = d.get("x"), d.get("y")
+                if not C.DECOR_ON or not self._is_cell(p) or self.thing_at(*p):
+                    p = None, None
+                self.decor.append({"key": d["key"], "x": p[0], "y": p[1]})
+        self.rename_company(save.get("company"))
+
+    def rename_company(self, name):
+        """Назвать компанию. Пустое имя возвращает обычное. Возвращает, как она теперь называется."""
+        with self.lock:
+            name = "".join(c for c in name if c.isprintable()) if isinstance(name, str) else ""
+            self.company = " ".join(name.split())[:C.COMPANY_MAX].strip()
+            return self.company_name
+
+    @property
+    def company_name(self):
+        """Как компания называется на вывеске и в окнах."""
+        return self.company or tr("Бот-Офис")
+
+    def has_look(self, key):
+        return key in self.owned or key in C.LOOK_BY_KEY and not C.LOOK_BY_KEY[key]["price"]
+
+    def buy_look(self, key):
+        """Купить вид, если его ещё нет, и сразу поставить. Возвращает (успех, сообщение)."""
+        with self.lock:
+            v = C.LOOK_BY_KEY[key]
+            new = not self.has_look(key)
+            if new:
+                if self.money < v["price"]:
+                    return False, tr("Не хватает денег: нужно ${cost}", cost=v["price"])
+                self.money -= v["price"]
+                self.owned.add(key)
+            self.looks[v["group"]] = key
+            return True, tr("Куплено: {title}", title=v["title"]) if new else tr("Выбрано: {title}", title=v["title"])
+
+    def buy_decor(self, key):
+        """Купить предмет: он встаёт на свободную клетку. Возвращает (успех, сообщение, номер или None)."""
+        with self.lock:
+            v = C.DECOR_BY_KEY[key]
+            if len(self.decor) >= C.DECOR_MAX:
+                return False, tr("Больше {n} предметов в офис не поместится", n=C.DECOR_MAX), None
+            if self.money < v["price"]:
+                return False, tr("Не хватает денег: нужно ${cost}", cost=v["price"]), None
+            x, y = self._free_cell(C.DECOR_SPOTS)
+            self.money -= v["price"]
+            self.decor.append({"key": key, "x": x, "y": y})
+            return True, tr("Куплено: {title}", title=v["title"]), len(self.decor) - 1
+
+    def store_decor(self, i):
+        """Убрать предмет на склад. Обратно его ставит move_thing("decor", i, x, y)."""
+        with self.lock:
+            self.decor[i]["x"] = self.decor[i]["y"] = None
 
     # ---------------------------------------------------------- цвета ботов
     @staticmethod
@@ -222,7 +397,7 @@ class World:
             return
         weights = [sum(1 for d in self.desks if d.kind == k) for k in kinds]
         kind = self.rng.choices(kinds, weights)[0]
-        if len(self.inbox) < C.INBOX_CAPACITY:      # после выбора: порядок задач не зависит от того, было ли место
+        if len(self.inbox) < self.inbox_capacity:   # после выбора: порядок задач не зависит от того, было ли место
             self.inbox.append(Task(kind, self.tick))
 
     # ------------------------------------------------------------------ тик
@@ -310,8 +485,9 @@ class World:
             return C.MOVE_TICKS / self.move_mult
 
         if name == "take":
-            if pos != C.INBOX_POS:
-                return self._fail(bot, c, tr("Я не у «Входящих» {pos}", pos=C.INBOX_POS), detail=tr("Я на {pos}", pos=pos))
+            if pos not in self.inboxes:
+                near = min(self.inboxes, key=lambda p: abs(p[0] - pos[0]) + abs(p[1] - pos[1]))
+                return self._fail(bot, c, tr("Я не у «Входящих» {pos}", pos=near), detail=tr("Я на {pos}", pos=pos))
             if bot.task is not None:
                 return self._fail(bot, c, tr("У меня уже есть задача"))
             kind = c.args[0]
@@ -339,8 +515,8 @@ class World:
             return C.TASK_TYPES[bot.task.kind]["work"] / self.work_mult
 
         if name == "deliver":
-            if pos != C.OUTBOX_POS:
-                return self._fail(bot, c, tr("Я не у «Отправки» {pos}", pos=C.OUTBOX_POS), detail=tr("Я на {pos}", pos=pos))
+            if pos != self.outbox_pos:
+                return self._fail(bot, c, tr("Я не у «Отправки» {pos}", pos=self.outbox_pos), detail=tr("Я на {pos}", pos=pos))
             if bot.task is None:
                 return self._fail(bot, c, tr("Нечего сдавать"))
             if not bot.task.done:
@@ -348,8 +524,8 @@ class World:
             return C.DELIVER_TICKS
 
         if name == "drink":
-            if pos != C.COFFEE_POS:
-                return self._fail(bot, c, tr("Кофемашина в {pos}", pos=C.COFFEE_POS), detail=tr("Я на {pos}", pos=pos))
+            if pos != self.coffee_pos:
+                return self._fail(bot, c, tr("Кофемашина в {pos}", pos=self.coffee_pos), detail=tr("Я на {pos}", pos=pos))
             return C.DRINK_TICKS
 
         if name == "wait":
@@ -416,7 +592,7 @@ class World:
         self.delivered += 1
         self.events.append("fast" if fast else "deliver")
         self.earn_history.append((self.tick, amount))
-        self.floaters.append({"x": C.OUTBOX_POS[0], "y": C.OUTBOX_POS[1],
+        self.floaters.append({"x": self.outbox_pos[0], "y": self.outbox_pos[1],
                               "text": tr(text, amount=amount), "color": color, "born": self.tick})
         self._check_rank()
         self.quests.on_deliver(task.kind, fast, late)
@@ -500,7 +676,7 @@ class World:
     def call_wait(self):
         """Через сколько секунд можно позвать клиента; 0: уже можно, None: нельзя или лоток полон."""
         with self.lock:
-            if not self.HELP or len(self.inbox) >= C.INBOX_CAPACITY:
+            if not self.HELP or len(self.inbox) >= self.inbox_capacity:
                 return None
             return max(0, math.ceil((self.call_at - self.tick) / C.TICKS_PER_SEC))
 
@@ -528,7 +704,7 @@ class World:
         if self._find_in > 0:
             return
         self._find_in = self._find_delay()
-        busy = {C.INBOX_POS, C.OUTBOX_POS, C.COFFEE_POS, *C.DESK_SLOTS, *((b.x, b.y) for b in self.bots)}
+        busy = {*((x, y) for _, _, x, y in self.things()), *C.DESK_SLOTS, *((b.x, b.y) for b in self.bots)}
         x, y = self.luck.choice([(x, y) for x in range(C.GRID_W) for y in range(C.GRID_H) if (x, y) not in busy])
         best = max((C.TASK_TYPES[d.kind]["reward"] for d in self.desks), default=0)
         self.find = {"x": x, "y": y, "born": self.tick, "until": self.tick + C.FIND_LIFE_S * C.TICKS_PER_SEC,
@@ -637,6 +813,8 @@ class World:
                 kind = key[5:]
                 self.desk_order.append(kind)
                 self._place_desk(kind)
+            elif key == "inbox":
+                self.inboxes.append(self._free_cell(C.INBOX_SPOTS))
             elif key == "battery":
                 for b in self.bots:
                     b.energy = self.max_energy

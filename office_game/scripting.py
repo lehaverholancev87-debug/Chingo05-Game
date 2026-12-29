@@ -187,14 +187,28 @@ class BotAPI:
 class OfficeAPI:
     """Объект `office` в коде игрока."""
 
-    inbox = C.INBOX_POS
-    outbox = C.OUTBOX_POS
-    coffee = C.COFFEE_POS
     width = C.GRID_W
     height = C.GRID_H
 
     def __init__(self, ctx):
         self._ctx = ctx
+
+    @property
+    def inbox(self):
+        return self._ctx.world.inbox_pos
+
+    @property
+    def inboxes(self):
+        """Координаты всех лотков «Входящих»: задачи в них общие."""
+        return list(self._ctx.world.inboxes)
+
+    @property
+    def outbox(self):
+        return self._ctx.world.outbox_pos
+
+    @property
+    def coffee(self):
+        return self._ctx.world.coffee_pos
 
     def tasks(self):
         """Список типов задач во «Входящих», по порядку."""

@@ -1,7 +1,7 @@
 """Мелкие виджеты Qt-интерфейса: кнопки с нарисованными иконками, кнопка-меню, подсказки
 клавиш, переключатель, полоса прогресса, карточки и страницы с прокруткой."""
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
@@ -598,6 +598,151 @@ class Segmented(QWidget):
                     p.drawRoundedRect(seg, T.RADIUS_S, T.RADIUS_S)
                 p.setPen(S.qc(T.TEXT if i == self._hover else T.MUTED))
             p.drawText(seg, Qt.AlignCenter, text)
+
+
+class Slider(QWidget):
+    """Ползунок от 0 до 100 с процентами справа; 0 — «Выкл.». Мышь, а в фокусе ещё колесо и клавиши.
+
+    changed приходит на каждое движение, settled — когда ползунок отпустили или перестали крутить."""
+
+    changed = Signal(int)
+    settled = Signal(int)
+
+    H, LABEL_W, KNOB = 32, 52, 8
+    STEP = 5
+    SETTLE_MS = 300
+
+    def __init__(self, value=0, parent=None, width=246):
+        super().__init__(parent)
+        self.value = max(0, min(100, int(value)))
+        self.dragging = False
+        self._hover = False
+        self._turn = 0                      # недокрученная часть щелчка колеса
+        self._font = S.semi(9.5)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.SETTLE_MS)
+        self._timer.timeout.connect(lambda: self.settled.emit(self.value))
+        self.setFixedSize(width, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def track(self):
+        """Дорожка от нуля до ста: по ней ходит середина ручки."""
+        pad = self.KNOB + 3
+        return QRectF(pad, self.H / 2 - 3, self.width() - self.LABEL_W - 2 * pad, 6)
+
+    def set_value(self, value, emit=False):
+        """emit=True: как будто выбрал игрок, сразу окончательно."""
+        if self._put(value, emit) and emit:
+            self.settled.emit(self.value)
+
+    def _put(self, value, emit=True):
+        value = max(0, min(100, round(value)))
+        if value == self.value:
+            return False
+        self.value = value
+        self.update()
+        if emit:
+            self.changed.emit(value)
+        return True
+
+    def _nudge(self, d):
+        if self._put(self.value + d):
+            self._timer.start()
+
+    def _settle(self):
+        """Не ждать таймера: ползунок прячут."""
+        if self._timer.isActive() or self.dragging:
+            self._timer.stop()
+            self.dragging = False
+            self.settled.emit(self.value)
+
+    def _to(self, x):
+        r = self.track()
+        self._put((x - r.x()) / r.width() * 100)
+
+    # ------------------------------------------------------------ мышь и клавиши
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and e.position().x() <= self.width() - self.LABEL_W:
+            self._timer.stop()
+            self.dragging = True
+            self._to(e.position().x())
+            self.update()
+
+    def mouseMoveEvent(self, e):
+        if self.dragging:
+            self._to(e.position().x())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.dragging:
+            self.dragging = False
+            self.update()
+            self.settled.emit(self.value)
+
+    def wheelEvent(self, e):
+        if not self.hasFocus():
+            e.ignore()                      # листают страницу, а ползунок просто попался под мышь
+            return
+        self._turn += e.angleDelta().y()
+        n = int(self._turn / 120)
+        self._turn -= n * 120
+        if n:
+            self._nudge(n * self.STEP)
+        e.accept()
+
+    def keyPressEvent(self, e):
+        d = {Qt.Key_Left: -self.STEP, Qt.Key_Minus: -self.STEP, Qt.Key_Right: self.STEP, Qt.Key_Plus: self.STEP,
+             Qt.Key_Equal: self.STEP, Qt.Key_PageDown: -20, Qt.Key_PageUp: 20, Qt.Key_Home: -100,
+             Qt.Key_End: 100}.get(e.key())
+        if d is None:
+            super().keyPressEvent(e)
+        else:
+            self._nudge(d)
+
+    def hideEvent(self, e):
+        self._settle()
+        super().hideEvent(e)
+
+    def enterEvent(self, _e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, _e):
+        self._hover = False
+        self.update()
+
+    def focusInEvent(self, e):
+        self.update()
+        super().focusInEvent(e)
+
+    def focusOutEvent(self, e):
+        self.update()
+        super().focusOutEvent(e)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.track()
+        x, y = r.x() + r.width() * self.value / 100, r.center().y()
+        p.setPen(QPen(S.qc(T.BORDER_SOFT), 1))
+        p.setBrush(S.qc(T.SURFACE_3))
+        p.drawRoundedRect(r, 3, 3)
+        p.setPen(Qt.NoPen)
+        if self.value:
+            p.setBrush(S.qc(T.ACCENT))
+            p.drawRoundedRect(QRectF(r.x(), r.y(), x - r.x(), r.height()), 3, 3)
+        if self.hasFocus():
+            p.setPen(QPen(S.qc(T.ACCENT_HOVER), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(x, y), self.KNOB + 2, self.KNOB + 2)
+        p.setPen(QPen(S.qc(T.SURFACE), 2))
+        p.setBrush(S.qc(T.ACCENT_HOVER if self.dragging or self._hover else T.ACCENT if self.value else T.MUTED))
+        p.drawEllipse(QPointF(x, y), self.KNOB, self.KNOB)
+        p.setFont(self._font)
+        p.setPen(S.qc(T.TEXT if self.value else T.MUTED))
+        p.drawText(QRectF(self.width() - self.LABEL_W, 0, self.LABEL_W, self.H), Qt.AlignVCenter | Qt.AlignRight,
+                   f"{self.value}%" if self.value else tr("Выкл."))
 
 
 class Stepper(QWidget):

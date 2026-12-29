@@ -12,7 +12,7 @@ import time
 
 from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QEvent, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLineEdit, QMenu, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget)
 
 from .. import config as C
 from .. import docs as D
@@ -61,6 +61,7 @@ PANELS = i18n.data({
     "help":   ("Справка", "H", 72, "hр"),
 })
 FIT_KEY = (70, "fа")
+ARRANGE_KEY = (82, "rк")
 
 MAIN_SCRIPT = "main"
 NEW_SCRIPT_CODE = '''# Окно «{name}». Кнопка «Запустить» в заголовке запускает этот код на всех ботах.
@@ -391,6 +392,39 @@ class ConfirmDialog(QDialog):
             self.move(c - QPoint(self.width() // 2, self.height() // 2))
 
 
+class NameDialog(ConfirmDialog):
+    """Вопрос с полем для ответа: как назвать компанию."""
+
+    def __init__(self, parent, title, text, value, limit):
+        super().__init__(parent, title, text, tr("Сохранить"), False)
+        self.edit = QLineEdit(value)
+        self.edit.setMaxLength(limit)
+        self.edit.setFont(S.font(11))
+        self.edit.setFixedHeight(36)
+        self.edit.selectAll()
+        self.edit.returnPressed.connect(self.accept)
+        self.layout().insertWidget(2, self.edit)
+        self.edit.setFocus()
+
+
+class CompanyLabel(QLabel):
+    """Название компании на верхней панели. Щелчок: переименовать."""
+
+    def __init__(self, on_click):
+        super().__init__()
+        self.on_click = on_click
+        self.setFont(S.semi(12.5))
+        self.setTextFormat(Qt.PlainText)            # имя придумал игрок: это не разметка
+        self.setCursor(Qt.PointingHandCursor)
+        tip = tr("Назвать компанию")
+        remember(self, None, tip)
+        self.setToolTip(tip)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.on_click()
+
+
 # ------------------------------------------------------------------ верхняя панель
 class TopBar(QWidget):
     def __init__(self, app):
@@ -411,7 +445,8 @@ class TopBar(QWidget):
         mark.paintEvent = lambda e, m=mark: self._paint_mark(m)
         lay.addWidget(mark)
         lay.addSpacing(T.SP2)
-        lay.addWidget(label(tr("Бот-Офис"), size=12.5, weight=QFont.DemiBold))
+        self.lbl_company = CompanyLabel(app.ask_company)
+        lay.addWidget(self.lbl_company)
         lay.addSpacing(T.SP4)
         lay.addWidget(Divider(vertical=True, length=24))
         lay.addSpacing(T.SP3)
@@ -535,11 +570,13 @@ class App(QWidget):
         self.panels["hint"].body_layout.addWidget(self.hint_page)
         self.hint_page.show_hint(D.HINTS[0])
         self._build_output()
-        self.tree, self.lbl_shop_money = build_shop(self.panels["shop"], self.world, self.buy)
+        self.tree, self.lbl_shop_money = build_shop(self.panels["shop"], self.world, self.buy, self.buy_look,
+                                                    self.buy_decor, self.place_decor)
+        self._told_moved = False         # про координаты в программе после перестановки уже сказали
         self.quests_page = QuestsPage()
         self.panels["quests"].body_layout.addWidget(self.quests_page)
         self.panels["quests"].body_layout.setContentsMargins(0, 0, 0, 10)
-        self.career = CareerPage(self.reset_progress)
+        self.career = CareerPage(self.reset_progress, self.ask_company)
         self.panels["career"].body_layout.addWidget(self.career)
         self.panels["career"].body_layout.setContentsMargins(0, 0, 0, 10)
         self.panels["trials"] = Panel(self, "trials", tr("Испытания"), 500, 700, key="T")
@@ -724,12 +761,14 @@ class App(QWidget):
         self._set_shortcuts(True)
         self.menu.close_menu()
         self.setFocus()
-        self.refresh_all()
-        if self._first_visit and self.animations:
-            self.desk.renderer.moments.welcome = True
-            self.sounds.play("ship")
-        self._first_visit = False
-        self._start_loop()
+        try:
+            self.refresh_all()
+        finally:                        # без цикла игра замрёт насовсем, что бы ни случилось с окнами
+            if self._first_visit and self.animations:
+                self.desk.renderer.moments.welcome = True
+                self.sounds.play("ship")
+            self._first_visit = False
+            self._start_loop()
 
     def save_info(self):
         """Подпись под «Продолжить»: ранг · баланс · когда сохранено. None — продолжать нечего."""
@@ -850,8 +889,9 @@ class App(QWidget):
         QApplication.instance().quit()
 
     # ------------------------------------------------------------ настройки
-    def change_setting(self, key, value):
-        if self.settings.set(key, value):
+    def change_setting(self, key, value, write=True):
+        """write=False: ползунок ещё ведут, файл запишет settings.flush()."""
+        if self.settings.set(key, value, write):
             self.apply_settings(key)
 
     def reset_settings(self):
@@ -860,7 +900,7 @@ class App(QWidget):
 
     def apply_settings(self, key=None):
         """Применить настройку key (или все). Экран переключается только по ключу (при запуске
-        режим окна выбирает run()), масштаб интерфейса — после перезапуска."""
+        режим окна выбирает run()), масштаб интерфейса и палитра — после перезапуска."""
         st = self.settings
         keys = [key] if key else ["fps", "show_fps", "autosave", "editor_font", "animations", "sound",
                                  "music"]
@@ -902,6 +942,7 @@ class App(QWidget):
         self.hint_page.show_hint(D.HINT_BY_ID[self.hint_page.hint_id])
         self.quests_page.retranslate()
         self.trials_page.retranslate()
+        self.panels["shop"].tabs.retranslate()
         self.bots_page.retranslate()
         self.help.retranslate()
         self.debug_bar.retranslate()
@@ -990,6 +1031,7 @@ class App(QWidget):
         if self._closing:
             return
         self._closing = True
+        self.settings.flush()
         self.timer.stop()
         self.autosave_timer.stop()
         QApplication.instance().removeEventFilter(self)
@@ -1028,7 +1070,7 @@ class App(QWidget):
         self._home = None
         self._use_world(World(save, log=self.log))
         self._first_visit = not save
-        self.tree.set_world(self.world)
+        self.panels["shop"].tabs.set_world(self.world)
         self.scripts[MAIN_SCRIPT].update_hint()
         self.toast.clear()
         self._rank_told = self.world.rank_index
@@ -1039,6 +1081,7 @@ class App(QWidget):
         self.runner.stop(quiet=True)
         self.world = world
         self.desk.card.hide()
+        self.desk.stop_arranging()
         self.runner = ScriptRunner(world, self.log)
         self.debugger.runner, self.debugger.world = self.runner, world
         self.debugger.selected_bot = None
@@ -1068,6 +1111,7 @@ class App(QWidget):
         self._home = self.home
         self._use_world(trials.TrialWorld(trials.TRIAL_BY_ID[tid], log=self.log))
         self.world.paint_bots(self.home.bot_colors)
+        self._dress_trial()
         self.log(tr("Испытание «{title}»: {goal}", title=self.trial["title"], goal=self.trial["goal"]), "rank")
         self.log(tr("Проверьте код и нажмите «Запустить»: пойдут часы"), "info")
         self.panels["trials"].hide()
@@ -1309,7 +1353,9 @@ class App(QWidget):
             return False
         if key == Qt.Key_Escape:
             p = self.panel_of(QApplication.focusWidget())
-            if isinstance(p, CodeWindow):
+            if self.desk.arranging:
+                self.desk.arrange_escape()
+            elif isinstance(p, CodeWindow):
                 self.setFocus()             # из редактора — к офису и горячим клавишам, код остаётся
             elif p is not None and p.visible:
                 p.hide()
@@ -1332,6 +1378,12 @@ class App(QWidget):
         ch = (text or "").lower()
         if (vk and vk == FIT_KEY[0]) or (ch and ch in FIT_KEY[1]) or key == Qt.Key_Home:
             self.desk.fit_view()
+            return True
+        if (vk and vk == ARRANGE_KEY[0]) or (ch and ch in ARRANGE_KEY[1]):
+            self.desk.zoombar.b_arrange.click()
+            return True
+        if key == Qt.Key_Delete and self.desk.arranging:
+            self.desk.store_held()
             return True
         if key in (Qt.Key_Plus, Qt.Key_Equal):
             self.desk.zoom_by(1.15)
@@ -1489,11 +1541,12 @@ class App(QWidget):
         else:
             self.treat_bot(bot_id)
 
-    def call_client(self):
+    def call_client(self, inbox=0):
+        """Щёлкнули по лотку номер inbox: задача общая, а искры летят из него."""
         ok = self.world.call_client()
         self.sounds.play("take" if ok else "deny")
         if ok:
-            self.desk.burst("take", *C.INBOX_POS, None, T.ACCENT)
+            self.desk.burst("take", *self.world.inboxes[inbox or 0], None, T.ACCENT)
 
     def pick_find(self):
         find = self.world.find
@@ -1502,6 +1555,47 @@ class App(QWidget):
             self.sounds.play("fast")
             self.desk.burst("find", find["x"], find["y"])
             self.log(tr("Вы подобрали монету: +{money}", money=S.money_str(amount)), "buy")
+
+    def show_shop(self):
+        self.sounds.play("open")
+        self.panels["shop"].show()
+
+    def show_career(self):
+        self.sounds.play("open")
+        self.panels["career"].show()
+
+    def things_moved(self, what):
+        """Игрок переставил предмет. Шаги, записанные в программе числами, теперь ведут не туда: предупредим."""
+        self.desk.update_hover()
+        self.desk.touch()
+        if what != "decor" and not self._told_moved:
+            self._told_moved = True
+            self.log(tr("Мебель переставлена. Если шаги в программе записаны числами, поправьте их. office.inbox, "
+                        "office.outbox, office.coffee и office.desks() всегда знают новые места"), "info")
+
+    # ------------------------------------------------------------ название компании
+    def ask_name(self, title, text, value, limit):
+        """Спросить строку. None: игрок передумал."""
+        d = NameDialog(self, title, text, value, limit)
+        return d.edit.text() if d.exec() == QDialog.Accepted else None
+
+    def ask_company(self):
+        w = self.home
+        name = self.ask_name(tr("Название компании"), tr("Его увидят на вывеске у офиса. Пустое имя вернёт обычное."),
+                             w.company, C.COMPANY_MAX)
+        if name is None:
+            return
+        self.log(tr("Компания называется «{name}»", name=w.rename_company(name)), "rank")
+        self.sounds.play("save")
+        self._dress_trial()
+        self.refresh_top()
+        self.career.refresh(w)
+        self.desk.touch()
+
+    def _dress_trial(self):
+        """Испытание идёт в том же офисе: вид и вывеска как дома, на результат они не влияют."""
+        if self._home is not None:
+            self.world.looks, self.world.company = dict(self.home.looks), self.home.company
 
     def show_bot_code(self, bot_id):
         """Окно с программой, которую выполняет этот бот."""
@@ -1599,6 +1693,36 @@ class App(QWidget):
         if ok:
             self.toast.push(key, UPGRADE_ICONS.get(key, "gear"), T.ACCENT_HOVER, *news.bought(self.home, key))
 
+    def buy_look(self, key):
+        """Карточка «Кастомизации»: купить вид, а купленный просто поставить."""
+        new = not self.home.has_look(key)
+        ok, msg = self.home.buy_look(key)
+        self.log(msg, "warn" if not ok else "buy" if new else "info")
+        self.sounds.play("deny" if not ok else "buy" if new else "click")
+        self._dress_trial()
+        self.refresh_shop()
+        self.desk.update()                  # фон вокруг острова меняется целиком
+
+    def buy_decor(self, key):
+        """Купить предмет и сразу взять его в руку: игрок выберет место."""
+        ok, msg, i = self.home.buy_decor(key)
+        self.log(msg, "buy" if ok else "warn")
+        self.sounds.play("buy" if ok else "deny")
+        self.refresh_shop()
+        if ok and self.trial is None:       # из испытания предмет не виден: он ждёт дома
+            self._arrange_from_shop(i)
+
+    def place_decor(self, key):
+        """Взять такой предмет со склада."""
+        i = next((i for i, d in enumerate(self.home.decor) if d["key"] == key and d["x"] is None), None)
+        if i is not None:
+            self._arrange_from_shop(i)
+
+    def _arrange_from_shop(self, i):
+        if self.desk.start_arranging(("decor", i)):
+            self.panels["shop"].hide()      # окно закрывает пол
+            self.setFocus()
+
     def tell_rank(self):
         """Ранг вырос: уведомление вместо надписи в офисе. О победе офис сообщает сам."""
         w = self.home
@@ -1614,7 +1738,7 @@ class App(QWidget):
     def refresh_shop(self):
         w = self.home
         self.lbl_shop_money.setText(S.money_str(w.money))
-        self.tree.refresh()
+        self.panels["shop"].tabs.refresh()
 
     # ------------------------------------------------------------ справка
     def _help_on_show(self):
@@ -1673,8 +1797,8 @@ class App(QWidget):
         got = trials.medal(t, score)
         self.desk.stats.set_values(
             trial=True, money=S.money_str(score) if t["score"] == "earned" else str(score),
-            income=f"{left // 60}:{left % 60:02d}", inbox=f"{n_in} / {C.INBOX_CAPACITY}",
-            inbox_warn=n_in >= C.INBOX_CAPACITY, rank=t["title"], bonus=trials.MEDALS[got - 1] if got else "",
+            income=f"{left // 60}:{left % 60:02d}", inbox=f"{n_in} / {w.inbox_capacity}",
+            inbox_warn=n_in >= w.inbox_capacity, rank=t["title"], bonus=trials.MEDALS[got - 1] if got else "",
             next=tr("{medal}: от {score}", medal=trials.MEDALS[got], score=trials.show(t, t["medals"][got]))
             if got < len(trials.MEDALS) else "", frac=frac)
 
@@ -1695,7 +1819,7 @@ class App(QWidget):
             frac, nxt_text = 1.0, tr("Вершина карьеры")
         self.desk.stats.set_values(
             trial=False, money=S.money_str(money), income=S.money_str(income),
-            inbox=f"{n_in} / {C.INBOX_CAPACITY}", inbox_warn=n_in >= C.INBOX_CAPACITY,
+            inbox=f"{n_in} / {w.inbox_capacity}", inbox_warn=n_in >= w.inbox_capacity,
             rank=C.RANKS[ri][1], bonus=tr("+{bonus}% к доходу", bonus=bonus) if bonus else "", next=nxt_text, frac=frac)
 
     def refresh_top(self):
@@ -1705,6 +1829,9 @@ class App(QWidget):
             self._show_trial()
         running = self.runner.running
         tb = self.topbar
+        if tb.lbl_company.text() != self.home.company_name:
+            tb.lbl_company.setText(self.home.company_name)
+        self.desk.zoombar.b_arrange.setEnabled(self._home is None)
         if self.debugger.paused:
             tb.state.set(tr("Пауза  ·  F6 продолжить") if running else tr("Пауза при запуске"), "paused")
         elif running:
@@ -1767,6 +1894,7 @@ class App(QWidget):
         if self._home is not None:          # каждый запуск испытания: новая попытка с чистого офиса
             paused = self.runner.paused     # «Пауза при запуске» остаётся в силе
             self._use_world(trials.TrialWorld(self.trial, log=self.log))
+            self._dress_trial()
             if paused:
                 self.runner.pause()
         bots = self.debugger.bot_ids()

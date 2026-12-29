@@ -1876,8 +1876,8 @@ class App:
         self._set_item(self.hud_money, text=money_str(w.money))
         self._set_item(self.hud_income, text=money_str(w.income_per_minute()))
         n_in = len(w.inbox)
-        self._set_item(self.hud_inbox, text=f"{n_in} / {C.INBOX_CAPACITY}",
-                       fill=T.WARN if n_in >= C.INBOX_CAPACITY else T.TEXT)
+        self._set_item(self.hud_inbox, text=f"{n_in} / {w.inbox_capacity}",
+                       fill=T.WARN if n_in >= w.inbox_capacity else T.TEXT)
         ri = w.rank_index
         bonus = int(round((w.income_mult - 1) * 100))
         self._set_item(self.hud_rank, text=C.RANKS[ri][1])
@@ -2026,18 +2026,20 @@ class App:
         x, y = self.hover_cell
         w = self.world
         what = tr("пол")
-        if (x, y) == C.INBOX_POS:
-            what = tr("«Входящие»: bot.take()")
-        elif (x, y) == C.OUTBOX_POS:
-            what = tr("«Отправка»: bot.deliver()")
-        elif (x, y) == C.COFFEE_POS:
-            what = tr("кофемашина: bot.drink()")
-        else:
-            d = w.desk_at(x, y)
-            if d:
-                what = tr("стол «{kind}»: bot.work()", kind=d.kind)
-            elif (x, y) in C.DESK_SLOTS:
+        thing = w.thing_at(x, y)
+        if thing is None:
+            if (x, y) in w.free_slots():
                 what = tr("место под новый стол")
+        elif thing[0] == "inbox":
+            what = tr("«Входящие»: bot.take()")
+        elif thing[0] == "outbox":
+            what = tr("«Отправка»: bot.deliver()")
+        elif thing[0] == "coffee":
+            what = tr("кофемашина: bot.drink()")
+        elif thing[0] == "desk":
+            what = tr("стол «{kind}»: bot.work()", kind=w.desks[thing[1]].kind)
+        else:
+            what = C.DECOR_BY_KEY[w.decor[thing[1]]["key"]]["title"]
         bots = [str(b.id) for b in w.bots if (b.x, b.y) == (x, y)]
         extra = tr("   ·   боты: {bots}", bots=', '.join(bots)) if bots else ""
         self._set_item(self.hud_hover, text=tr("Клетка ({x}, {y}) — {what}{extra}", x=x, y=y, what=what, extra=extra))

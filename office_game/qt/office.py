@@ -14,13 +14,15 @@ import functools
 import math
 import random
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
 
 from .. import config as C
 from ..i18n import data, language, tr
+from . import icons
 from . import moments as N
+from . import props
 from . import theme as T
 
 # ------------------------------------------------------------------ геометрия
@@ -39,6 +41,8 @@ WORLD_H = OY + FLOOR_H + RIM + 12
 ROOM_R = 16
 WORK_DY = 7                 # бот за столом сидит ниже, чтобы монитор был виден
 
+# что нарисовано на экране свободного компьютера
+SCREEN_ICONS = {"doc": "doc", "code": "code", "design": "pen", "ai": "spark"}
 SHORT = data({"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"})
 
 # ------------------------------------------------------------------ цвета офиса
@@ -77,33 +81,33 @@ THEMES = [
     {"name": "garage", "floor": "concrete", "fa": "#b9b4aa", "fb": "#aea99e",
      "wall": ("#b5806b", "#a4705c"), "wall_kind": "brick", "strip": "#cbbfb0", "rim": "#6b5850",
      "accent": "#d08b4e", "desk": "#d4b88f", "windows": 2, "win_w": 92, "sky": SKY, "city": 0,
-     "rug": None, "decor": ["boxes", "clock", "lamp"]},
+     "rug": None, "decor": ["boxes", "clock"]},
     {"name": "startup", "floor": "tiles", "fa": "#cdd4dc", "fb": "#c2cad4",
      "wall": ("#d5dce5", "#c7cfda"), "wall_kind": "paint", "strip": "#e0e5ec", "rim": "#5b687b",
      "accent": T.ACCENT, "desk": "#e2e6eb", "windows": 2, "win_w": 118, "sky": SKY, "city": 0,
-     "rug": None, "decor": ["plant", "board", "clock"]},
+     "rug": None, "decor": ["board", "clock"]},
     {"name": "small", "floor": "wood", "fa": "#d3b48d", "fb": "#c6a47c",
      "wall": ("#e4dacb", "#d6c9b5"), "wall_kind": "paint", "strip": "#ece4d6", "rim": "#76624e",
      "accent": "#b9875a", "desk": "#e6dccb", "windows": 3, "win_w": 108, "sky": SKY, "city": 1,
-     "rug": "#9cb597", "decor": ["plant", "clock", "board", "plant"]},
+     "rug": "#9cb597", "decor": ["plant", "clock", "board"]},
     {"name": "company", "floor": "parquet", "fa": "#c9a37b", "fb": "#bb936a",
      "wall": ("#d3dbe5", "#c3cdda"), "wall_kind": "wainscot", "strip": "#e0e6ee", "rim": "#536176",
      "accent": "#5b84c4", "desk": "#e8e4dc", "windows": 3, "win_w": 116, "sky": SKY, "city": 2,
-     "rug": "#7f9bc6", "decor": ["plant", "logo", "clock", "plant"]},
+     "rug": "#7f9bc6", "decor": ["plant", "logo", "clock"]},
     {"name": "corp", "floor": "carpet", "fa": "#a9b2c0", "fb": "#a0a9b8",
      "wall": ("#d2dae4", "#bfc9d6"), "wall_kind": "glass", "strip": "#dde3eb", "rim": "#48556a",
      "accent": "#4f6fa3", "desk": "#ebedf0", "windows": 4, "win_w": 110, "sky": SKY, "city": 3,
-     "rug": "#998cc0", "decor": ["plant", "logo", "clock", "tv", "plant"]},
+     "rug": "#998cc0", "decor": ["plant", "logo", "clock", "tv"]},
     {"name": "tech", "floor": "tech", "fa": "#d0dadd", "fb": "#c7d2d6",
      "wall": ("#d6e3e6", "#c3d5d9"), "wall_kind": "glass", "strip": "#e2ecee", "rim": "#3c5860",
      "accent": "#2fb5a8", "desk": "#edf1f2", "windows": 4, "win_w": 112,
      "sky": ("#6fc9e4", "#dcf5f2"), "city": 4, "rug": None,
-     "decor": ["plant", "logo", "clock", "tv", "plant"]},
+     "decor": ["plant", "logo", "clock", "tv"]},
     {"name": "top", "floor": "marble", "fa": "#e2ddd4", "fb": "#d7d1c6",
      "wall": ("#e9e1d3", "#d9cdb9"), "wall_kind": "luxe", "strip": "#efe8db", "rim": "#5e4f38",
      "accent": "#d4a937", "desk": "#efe9de", "windows": 4, "win_w": 112,
      "sky": ("#8fc2ea", "#fbd9a8"), "city": 4, "rug": "#c9ad6a",
-     "decor": ["trophy", "logo", "clock", "tv", "trophy"]},
+     "decor": ["trophy", "logo", "clock", "tv"]},
 ]
 
 
@@ -287,7 +291,7 @@ def poly(*pts):
 
 
 def wall_layout(th):
-    """Окна и простенки стены: [(x, w)], [(item, center_x, gap)]."""
+    """Окна и простенки стены: [(x, w)], [(item, center_x, gap)]. Последний простенок занят магазином."""
     n, ww = th["windows"], th["win_w"]
     gap = (FLOOR_W - n * ww) / (n + 1)
     windows = [(OX + gap + i * (ww + gap), ww) for i in range(n)]
@@ -298,6 +302,14 @@ def wall_layout(th):
 WALL_Y0 = TOP + RIM                 # верх внутренней стены
 WALL_Y1 = TOP + WALL                # низ стены, начало плинтуса
 CLOCK_R = 13
+POKE_S = 0.9                        # сколько секунд качается предмет, по которому щёлкнули
+
+
+def split_tasks(world):
+    """Какие задачи в каком лотке: сначала полон главный, потом остальные. [(номер, задачи, сколько влезает)]."""
+    n = len(world.inboxes)
+    room = math.ceil(world.inbox_capacity / n)
+    return [(i, world.inbox[i * room:(i + 1) * room], room) for i in range(n)]
 
 
 # ================================================================== РЕНДЕР
@@ -315,6 +327,10 @@ class OfficeRenderer:
         self._banner_seen = None    # (баннер, тик появления)
         self.spots = {}             # id бота -> (x, y) ног и (x, y) макушки на картинке: по ним его ловит мышь
         self.moments = N.Moments()  # что только что случилось: жесты, искры и прилёт нового бота
+        self.ghost = None           # что сейчас переносят: (что, номер, x, y, можно ли сюда поставить)
+        self.preview_grid = False   # показать сетку клеток: игрок расставляет мебель
+        self._pokes = {}            # (что, номер) -> (когда щёлкнули в последний раз, сколько раз щёлкали)
+        self._look = dict(C.PLAIN)  # как выглядят столы, компьютеры и боты
 
     # --- публичное -------------------------------------------------------
     @staticmethod
@@ -325,6 +341,20 @@ class OfficeRenderer:
     def cell_center(x, y):
         return cx(x) + CELL / 2, cy(y) + CELL / 2
 
+    def poke(self, what, i, t):
+        """Щёлкнули по предмету: он качнётся, а декор ещё и отзовётся по-своему."""
+        self._pokes[what, i] = t, self._pokes.get((what, i), (0, 0))[1] + 1
+
+    def _poked(self, what, i, t, life=POKE_S):
+        """Сколько секунд назад щёлкнули или None, если уже успокоилось."""
+        born = self._pokes.get((what, i))
+        return t - born[0] if born and 0 <= t - born[0] < life else None
+
+    def landmark_at(self, x, y):
+        """Что на стене под точкой картинки: "shop", "sign" или None."""
+        pt = QPointF(x, y)
+        return "shop" if self._shop_rect().contains(pt) else "sign" if self._sign_rect().contains(pt) else None
+
     def paint(self, p, world, frac, t, hover=None):
         p.save()
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
@@ -333,20 +363,22 @@ class OfficeRenderer:
         th = THEMES[ti]
         tick = world.tick + frac
 
-        self._draw_static(p, ti, tuple(C.DESK_SLOTS[len(world.desks):]))
+        self._look = {**C.PLAIN, **world.looks}
+
+        self._draw_static(p, ti, tuple(world.free_slots()))
         self._clock(p, th, world, frac)
+        self._on_wall(p, th, world, t)
+        if self.preview_grid:
+            self._grid(p)
         if hover:
             self._hover(p, th, hover)
 
-        items = [(C.INBOX_POS[1] + 0.5, 0, lambda: self._inbox(p, world, t)),
-                 (C.OUTBOX_POS[1] + 0.5, 0, lambda: self._outbox(p, world, tick, t)),
-                 (C.COFFEE_POS[1] + 0.5, 0, lambda: self._coffee(p, world, t))]
+        def thing(what, i, x, y):
+            self._thing(p, world, what, i, x, y, ti, tick, t)
+        items = [(y + 0.5, 0, lambda v=(what, i, x, y): self._shown(p, *v, t, thing))
+                 for what, i, x, y in world.things()]
         if world.find:
             items.append((world.find["y"] + 0.5, 0, lambda: self._find(p, world.find, tick, t)))
-        for desk in world.desks:
-            items.append((desk.y + 0.5, 0, lambda d=desk: self._desk(p, ti, d, t)))
-            pc = self._pc if world.has("rtx5090") else self._office_pc
-            items.append((desk.y + 0.5, 0, lambda d=desk, pc=pc: pc(p, d, t)))
         positions = {}
         self.spots = {}
         self.moments.update(world, t)
@@ -363,6 +395,7 @@ class OfficeRenderer:
         items.sort(key=lambda it: (it[0], it[1]))
         for _, _, fn in items:
             fn()
+        self._draw_ghost(p, world, thing)
         self._ships(p, t)
 
         self._sparks(p, t, positions)
@@ -374,6 +407,106 @@ class OfficeRenderer:
         self._floaters(p, world, tick)
         self._banner(p, world, tick)
         p.restore()
+
+    # --- предметы: где стоят, как качаются и как их переносят ---
+    @staticmethod
+    def _base(x, y):
+        """Точка на полу, вокруг которой качается предмет в клетке (x, y)."""
+        return cx(x) + CELL / 2, cy(y) + CELL - 8
+
+    def _thing(self, p, world, what, i, x, y, ti, tick, t):
+        """Нарисовать предмет офиса в клетке (x, y)."""
+        if what == "inbox":
+            self._inbox(p, world, i, x, y, t)
+        elif what == "outbox":
+            self._outbox(p, world, x, y, tick, t)
+        elif what == "coffee":
+            self._coffee(p, world, x, y, t)
+        elif what == "decor":
+            self._prop(p, world.decor[i]["key"], i, *self._base(x, y), t)
+        else:
+            d = world.desks[i]
+            (x0, y0), (x1, y1) = self._base(d.x, d.y), self._base(x, y)
+            p.save()
+            p.translate(x1 - x0, y1 - y0)
+            self._desk(p, ti, d, t)
+            (self._pc if world.has("rtx5090") else self._office_pc)(p, d, t)
+            p.restore()
+
+    def _prop(self, p, key, i, x, y, t):
+        def body(q):
+            soft_shadow(q, QRectF(-13, -4, 28, 9), 0, 5, 0.42, ellipse_=True)
+            props.BODY[key](q)
+        self._sprite(p, ("prop", key), props.BOX, body, x, y)
+        p.save()
+        p.translate(x, y)
+        props.LIVE[key](p, t, self._poked("decor", i, t, props.REACT), self._pokes.get(("decor", i), (0, 0))[1] % 2)
+        p.restore()
+
+    @staticmethod
+    def _swing(p, x, y, age):
+        """Сжать и растянуть рисунок вокруг точки (x, y): так предмет отвечает на щелчок."""
+        k = 1 - 0.16 * math.sin(age * 16) * math.exp(-age * 4.5)
+        p.translate(x, y)
+        p.scale(2 - k, k)
+        p.translate(-x, -y)
+
+    def _shown(self, p, what, i, x, y, t, thing):
+        """Предмет на своём месте: после щелчка качается, а пока его переносят, стоит бледный."""
+        age = self._poked(what, i, t)
+        moving = self.ghost is not None and self.ghost[:2] == (what, i)
+        p.save()
+        if moving:
+            p.setOpacity(0.3)
+        if age is not None:
+            self._swing(p, *self._base(x, y), age)
+        thing(what, i, x, y)
+        p.restore()
+
+    def _draw_ghost(self, p, world, thing):
+        """Предмет, который игрок несёт мышью, над клеткой, куда он встанет."""
+        if self.ghost is None:
+            return
+        what, i, x, y, ok = self.ghost
+        many = {"inbox": world.inboxes, "desk": world.desks, "decor": world.decor}.get(what, (0,))
+        if x is None or y is None or not 0 <= i < len(many):
+            return
+        self._cell_mark(p, x, y, T.GOOD if ok else T.BAD)
+        p.save()
+        p.setOpacity(0.8 if ok else 0.5)
+        thing(what, i, x, y)
+        p.restore()
+
+    @staticmethod
+    def _cell_mark(p, x, y, col):
+        rrect(p, cx(x) + 2, cy(y) + 2, CELL - 4, CELL - 4, 9, qc(col, 0.4), pen(col, 2.4))
+
+    @staticmethod
+    def _grid(p):
+        p.setPen(pen("#ffffff", 1, 0.5, Qt.FlatCap))
+        p.drawLines([QLineF(cx(i), OY, cx(i), OY + FLOOR_H) for i in range(1, C.GRID_W)]
+                    + [QLineF(OX, cy(j), OX + FLOOR_W, cy(j)) for j in range(1, C.GRID_H)])
+
+    # --- магазин и вывеска ---
+    @staticmethod
+    def _shop_rect():
+        return QRectF(OX + FLOOR_W - props.KIOSK_W - 5, WALL_Y1 + 12 - props.KIOSK_H, props.KIOSK_W, props.KIOSK_H)
+
+    @staticmethod
+    def _sign_rect():
+        return QRectF(OX + 1.1 * CELL, WALL_Y1 + 1, props.SIGN_W, props.SIGN_H)
+
+    def _on_wall(self, p, th, world, t):
+        name = world.company_name
+        for what, r, key, draw in (
+                ("shop", self._shop_rect(), ("kiosk", language()), props.kiosk),
+                ("sign", self._sign_rect(), ("sign", name, th["accent"]), lambda q: props.sign(q, name, th["accent"]))):
+            age = self._poked(what, 0, t)
+            p.save()
+            if age is not None:
+                self._swing(p, r.center().x(), r.bottom(), age)
+            self._sprite(p, key, (-4, -2, r.width() + 10, r.height() + 6), draw, r.x(), r.y())
+            p.restore()
 
     # --- корабль с новым ботом и искры ---
     SQUASH = 0.9                    # во сколько раз круг на полу ниже своей ширины
@@ -992,10 +1125,7 @@ class OfficeRenderer:
                 p.restore()
             p.fillRect(QRectF(r.left() + 4, r.bottom() + 1.5, w - 8, 2), qc(STEEL))
         elif item == "logo":
-            w = min(gap - 8, 74)
-            compact = w < 56
-            if compact:
-                w = 30
+            w = 30                      # значок-робот; название компании на вывеске под ним
             r = QRectF(x - w / 2, y0 + 10, w, 28)
             soft_shadow(p, r.translated(0, 2), 7, 3, 0.30)
             if th["name"] == "tech":
@@ -1004,21 +1134,13 @@ class OfficeRenderer:
                 p.drawEllipse(r.center(), w * 0.8, 24)
             rrect(p, r.x(), r.y(), r.width(), r.height(), 7, vgrad(r.top(), r.bottom(), "#f4f6f9", "#dfe4eb"),
                   pen(lighten(acc, 0.3), 1))
-            ix = x - 6.5 if compact else r.left() + 6
+            ix = x - 6.5
             rrect(p, ix, r.top() + 6, 13, 15, 4, vgrad(r.top() + 6, r.top() + 21, lighten(acc, 0.2), acc))
             p.setBrush(qc("#ffffff"))
             p.drawEllipse(QPointF(ix + 4.3, r.top() + 13), 1.6, 1.9)
             p.drawEllipse(QPointF(ix + 8.7, r.top() + 13), 1.6, 1.9)
             p.setPen(pen(acc, 1))
             p.drawLine(QPointF(ix + 6.5, r.top() + 6), QPointF(ix + 6.5, r.top() + 3))
-            if not compact:
-                tx = QRectF(ix + 14, r.top() + 4, r.right() - ix - 16, 12)
-                p.setFont(font(9, QFont.Bold))
-                p.setPen(qc(LABEL_INK))
-                p.drawText(tx, Qt.AlignCenter, tr("Бот"))
-                p.setFont(font(7, QFont.DemiBold))
-                p.setPen(qc(darken(acc, 0.15)))
-                p.drawText(tx.translated(0, 10), Qt.AlignCenter, tr("офис"))
         elif item == "tv":
             w = min(gap - 8, 48)
             r = QRectF(x - w / 2, y0 + 9, w, 30)
@@ -1177,19 +1299,16 @@ class OfficeRenderer:
         return w
 
     def _labels(self, p, world):
-        ix, iy = C.INBOX_POS
-        self._pill(p, max(OX + 4, cx(ix) + 4), cy(iy) - 7, tr("Входящие"), darken(T.ACCENT, 0.42), dot=T.ACCENT,
-                   align="l")
-        ox_, oy_ = C.OUTBOX_POS
-        self._pill(p, min(OX + FLOOR_W - 4, cx(ox_) + CELL - 4), cy(oy_) - 7, tr("Отправка"),
-                   darken(T.GOOD, 0.45), dot=T.GOOD, align="r")
-        full = len(world.inbox) >= C.INBOX_CAPACITY
-        txt = f"{len(world.inbox)}/{C.INBOX_CAPACITY}"
-        if full:
-            self._pill(p, cx(ix) + CELL / 2, cy(iy) + CELL + 4, txt, "#ffffff", bg=T.BAD,
-                       border=darken(T.BAD, 0.2), px=9)
-        else:
-            self._pill(p, cx(ix) + CELL / 2, cy(iy) + CELL + 4, txt, LABEL_INK, px=9)
+        def label(x, y, text, col, dark):       # подпись растёт к середине комнаты, чтобы не вылезти за стену
+            left = x < C.GRID_W / 2
+            self._pill(p, max(OX + 4, cx(x) + 4) if left else min(OX + FLOOR_W, cx(x) + CELL) - 4, cy(y) - 7, text,
+                       darken(col, dark), dot=col, align="l" if left else "r")
+        ix, iy = world.inbox_pos
+        label(ix, iy, tr("Входящие"), T.ACCENT, 0.42)
+        label(*world.outbox_pos, tr("Отправка"), T.GOOD, 0.45)
+        n, most = len(world.inbox), world.inbox_capacity
+        self._pill(p, cx(ix) + CELL / 2, cy(iy) + CELL + 4, f"{n}/{most}", *(
+            ("#ffffff", T.BAD, darken(T.BAD, 0.2)) if n >= most else (LABEL_INK,)), px=9)
 
     # --- лотки ---
     def _tray_sprite(self, kind):
@@ -1239,21 +1358,20 @@ class OfficeRenderer:
             rrect(q, 0, 1.8, w, h - 1.8, 1.4, vgrad(1.8, h, lighten(col, 0.22), col), pen(darken(col, 0.3), 0.5))
         self._sprite(p, ("folder", kind, big), (-1, -1, w + 3, h + 3), draw, x, y)
 
-    def _inbox(self, p, world, t):
-        x, y = C.INBOX_POS
+    def _inbox(self, p, world, i, x, y, t):
         X, Y = cx(x), cy(y)
         self._sprite(p, ("tray", "in"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("in"), X, Y)
-        for i, task in enumerate(world.inbox[:16]):
-            col, row = i % 4, i // 4
-            self._folder(p, task.kind, X + 9.5 + col * 8.5, Y + 32 - row * 6.5)
-        if len(world.inbox) >= C.INBOX_CAPACITY:
+        _, tasks, room = split_tasks(world)[i]
+        step = min(6.5, 26 / math.ceil(room / 4))       # большая стопка плотнее
+        for k, task in enumerate(tasks):
+            self._folder(p, task.kind, X + 9.5 + k % 4 * 8.5, Y + 32 - k // 4 * step)
+        if len(world.inbox) >= world.inbox_capacity:
             a = 0.45 + 0.45 * math.sin(t * 6)
             p.setBrush(Qt.NoBrush)
             p.setPen(pen(T.BAD, 2.2, a))
             p.drawRoundedRect(QRectF(X + 1.5, Y + 0.5, CELL - 3, CELL - 4), 12, 12)
 
-    def _outbox(self, p, world, tick, t):
-        x, y = C.OUTBOX_POS
+    def _outbox(self, p, world, x, y, tick, t):
         X, Y = cx(x), cy(y)
         c = QPointF(X + 26, Y + 23)
         recent = [f for f in world.floaters if tick - f["born"] < 16]
@@ -1318,8 +1436,7 @@ class OfficeRenderer:
         # блик
         q.fillRect(QRectF(11.5, -10, 2.2, 52), qc("#ffffff", 0.45))
 
-    def _coffee(self, p, world, t):
-        x, y = C.COFFEE_POS
+    def _coffee(self, p, world, x, y, t):
         X, Y = cx(x), cy(y)
         self._sprite(p, ("coffee", language()), (2, -18, 48, 72), self._coffee_sprite, X, Y)
         drinking = any(b.cmd is not None and b.cmd.name == "drink" and b.cmd.result is None for b in world.bots)
@@ -1334,10 +1451,21 @@ class OfficeRenderer:
             p.drawEllipse(QPointF(sx, sy), r, r)
 
     # --- столы ---
+    def _desk_key(self, ti, kind):
+        """От чего зависит рисунок стола: им подписан спрайт."""
+        return ti, kind, self._look["desk"], self._look["pc"]
+
+    def _wood(self, th):
+        return props.DESK_WOOD.get(self._look["desk"], th["desk"])
+
+    def _case(self, plain):
+        """Цвет корпуса компьютера и рамки монитора."""
+        return props.PC_CASE.get(self._look["pc"], plain)
+
     def _desk_sprite(self, ti, kind):
         th = THEMES[ti]
         col = T.TASK[kind]
-        desk = th["desk"]
+        desk, neon, bezel = self._wood(th), self._look["desk"] == "desk_neon", self._case(INK_2)
 
         def draw(q):
             soft_shadow(q, QRectF(3, 7, 46, 27), 6, 7, 0.42)
@@ -1350,6 +1478,11 @@ class OfficeRenderer:
             rrect(q, 3, 5, 46, 27, 5, vgrad(5, 32, darken(desk, 0.22), darken(desk, 0.32)))
             rrect(q, 3, 1, 46, 26, 5, vgrad(1, 27, lighten(desk, 0.14), desk))
             q.fillRect(QRectF(7, 28.6, 38, 1.8), qc(col))
+            if neon:
+                q.setBrush(Qt.NoBrush)
+                for w, a in ((4, 0.3), (1.4, 1)):
+                    q.setPen(pen(props.NEON, w, a))
+                    q.drawRoundedRect(QRectF(3, 1, 46, 31), 5, 5)
             q.setPen(pen("#ffffff", 0.8, 0.55))
             q.drawLine(QPointF(7, 1.8), QPointF(45, 1.8))
             if th["name"] == "tech":
@@ -1359,7 +1492,8 @@ class OfficeRenderer:
             rrect(q, 24, -1, 4, 6, 1, vgrad(-1, 5, STEEL_LIGHT, STEEL))
             rrect(q, 19, 3.5, 14, 3.6, 1.6, vgrad(3.5, 7, STEEL_LIGHT, STEEL))
             # монитор (экран рисуется каждый кадр поверх)
-            rrect(q, 10.5, -10, 31, 17, 3, vgrad(-10, 7, INK_2, INK))
+            rrect(q, 10.5, -10, 31, 17, 3, vgrad(-10, 7, bezel, INK if bezel == INK_2 else darken(bezel, 0.12)),
+                  None if bezel == INK_2 else pen(darken(bezel, 0.35), 0.6))
             # клавиатура и мышь
             rrect(q, 15, 12, 20, 7, 1.6, vgrad(12, 19, "#f6f7f9", PAPER_SHADE), pen(OUTLINE, 0.5))
             q.setPen(Qt.NoPen)
@@ -1418,7 +1552,7 @@ class OfficeRenderer:
 
     def _desk(self, p, ti, desk, t):
         X, Y = cx(desk.x), cy(desk.y)
-        self._sprite(p, ("desk", ti, desk.kind), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
+        self._sprite(p, ("desk", *self._desk_key(ti, desk.kind)), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
                      X, Y)
         col = T.TASK[desk.kind]
         scr = QRectF(X + 12.5, Y - 8, 27, 13)
@@ -1452,9 +1586,7 @@ class OfficeRenderer:
         else:
             p.setBrush(vgrad(scr.top(), scr.bottom(), mix(col, INK, 0.62), mix(col, INK, 0.78)))
             p.drawRoundedRect(scr, 1.6, 1.6)
-            p.setFont(font(7, QFont.Bold))
-            p.setPen(qc(lighten(col, 0.25)))
-            p.drawText(scr, Qt.AlignCenter, SHORT[desk.kind])
+            icons.draw(p, SCREEN_ICONS[desk.kind], scr.adjusted(0, 0.8, 0, -0.8), lighten(col, 0.35))
             if desk.claimed_by is not None:
                 p.setPen(Qt.NoPen)
                 p.setBrush(qc(T.WARN))
@@ -1480,22 +1612,20 @@ class OfficeRenderer:
         p.setPen(pen(INK, 1.3))
         p.drawPath(path)
 
-    @staticmethod
-    def _office_pc(p, desk, _t):
+    def _office_pc(self, p, desk, _t):
         """Обычный ПК справа от стола."""
         X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
         OfficeRenderer._wire(p, X, Y)
-        rrect(p, X, Y, 9, 24, 1.8, qc("#dfe4ec"), pen(INK, 0.6))
+        rrect(p, X, Y, 9, 24, 1.8, qc(self._case("#dfe4ec")), pen(INK, 0.6))
         rrect(p, X + 1.8, Y + 3, 5.4, 1.8, 0.6, qc(INK_2))
         rrect(p, X + 1.8, Y + 6.5, 5.4, 1.4, 0.6, qc(T.TASK[desk.kind]))
         ellipse(p, X + 3.4, Y + 11, 2.2, 2.2, qc("#39c77f"))
 
-    @staticmethod
-    def _pc(p, desk, t):
+    def _pc(self, p, desk, t):
         """ПК с RTX 5090 справа от стола: три цветных вентилятора."""
         X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
         OfficeRenderer._wire(p, X, Y)
-        rrect(p, X, Y, 9, 24, 1.8, qc(INK_2), pen(INK, 0.6))
+        rrect(p, X, Y, 9, 24, 1.8, qc(self._case(INK_2)), pen(INK, 0.6))
         rrect(p, X + 1.2, Y + 1.2, 6.6, 21.6, 1.2, qc("#141927"))
         for i in range(3):
             c = QColor.fromHsvF((t * 0.25 + i * 0.13 + desk.x * 0.1) % 1, 0.75, 1.0)
@@ -1571,6 +1701,18 @@ class OfficeRenderer:
                 q.drawText(QRectF(-6.5, -20.5, 13, 9), Qt.AlignCenter, str(num))
         return draw
 
+    def _hat(self, p, top, face, back, t):
+        """Шапка на боте; top — высота макушки."""
+        look = self._look["bot"]
+        if look == C.PLAIN["bot"]:
+            return
+        self._sprite(p, ("hat", look, face, back), props.HAT_BOX, props.hat(look, face, back), 0, top)
+        if look == "bot_propeller":
+            p.save()
+            p.translate(0, top)
+            props.propeller(p, t)
+            p.restore()
+
     def _bot_shadow(self, q):
         soft_shadow(q, QRectF(-14, -5, 28, 8), 0, 4, 0.45, ellipse_=True)
 
@@ -1608,6 +1750,7 @@ class OfficeRenderer:
             p.rotate(tilt * math.sin(prog * math.pi))
         self._sprite(p, ("bot", color, bool(b.error), back, b.id), (-24, -48, 48, 52),
                      self._bot_body(color, b.error, back, b.id), 0, 0)
+        self._hat(p, -43, 0, back, t)
         # лампочка на антенне
         if b.error:
             light = T.BAD

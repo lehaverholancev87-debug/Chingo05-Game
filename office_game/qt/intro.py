@@ -19,7 +19,7 @@ from . import style as S
 from . import theme as T
 from .menu import Card, setting_row
 from .shop import ICON as UPGRADE_ICONS
-from .widgets import Button, Divider, ScrollPage, Segmented, Switch, label, set_tone
+from .widgets import Button, Divider, ScrollPage, Segmented, Slider, Switch, label, set_tone
 
 W, H = 620.0, 250.0         # размер сцены; на экран она вписывается целиком
 FRAME_MS = 33
@@ -425,7 +425,7 @@ class IntroCard(Card):
         foot.addWidget(self.dots)
         foot.addStretch(1)
         self.b_restart = Button(tr("Перезапустить"), "reset", "secondary", height=36,
-                                tip=tr("Сохранить игру и перезапустить, чтобы применить масштаб"))
+                                tip=tr("Сохранить игру и перезапустить, чтобы применить изменения"))
         self.b_restart.clicked.connect(app.restart_app)
         foot.addWidget(self.b_restart)
         self.b_next = Button("", None, "primary", height=36)
@@ -452,9 +452,9 @@ class IntroCard(Card):
         lang = self._language()
         scale = Segmented([(v, f"{v}%") for v in (90, 100, 110, 125)], st["ui_scale"], min_seg=60)
         scale.changed.connect(lambda v: (app.change_setting("ui_scale", v), self.sync()))
-        sound = Segmented([(0, tr("Выкл.")), (30, tr("Тихо")), (60, tr("Средне")), (100, tr("Громко"))], st["sound"],
-                          min_seg=60)
-        sound.changed.connect(lambda v: (app.change_setting("sound", v), app.sounds.play("deliver")))
+        sound = Slider(st["sound"])
+        sound.changed.connect(lambda v: app.change_setting("sound", v, write=False))
+        sound.settled.connect(lambda _v: (app.settings.flush(), app.sounds.play("deliver")))
         mode = Segmented([(False, tr("Окно")), (True, tr("Полный экран"))], st["fullscreen"])
         mode.changed.connect(lambda v: app.change_setting("fullscreen", v))
         anim = Switch("")

@@ -11,13 +11,15 @@
 import math
 import random
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
 
 from .. import config as C
 from ..i18n import language, tr
+from . import icons
 from . import moments as N
 from . import office as O
+from . import props
 from . import theme as T
 from .office import (INK, INK_2, LABEL_INK, PAPER, PAPER_SHADE, STEEL, THEMES, bot_color, darken, ellipse,
                      font, lgrad, lighten, mix, pen, poly, qc, rgrad, rrect, shade, soft_shadow, vgrad)
@@ -110,6 +112,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
     def __init__(self):
         super().__init__()
         self._desk_born = None          # (x, y) стола -> когда появился (None: стоял с начала)
+        self._desk_ids = set()          # какие столы были в прошлом кадре
 
     # --- публичное -------------------------------------------------------
     @staticmethod
@@ -136,31 +139,31 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         tick = world.tick + frac
         self._track_desks(world, t)
 
-        self._draw_static(p, ti, tuple(C.DESK_SLOTS[len(world.desks):]))
+        self._look = {**C.PLAIN, **world.looks}
+
+        self._draw_static(p, ti, tuple(world.free_slots()))
         self._iso_clock(p, tick)
+        self._on_wall(p, th, world, t)
+        if self.preview_grid:
+            self._grid(p)
         if hover:
             self._hover(p, th, hover)
 
         # дальние предметы раньше ближних: глубина = gx + gy середины предмета
-        def depth(pos, dx, dy):
-            return pos[0] + pos[1] + dx + dy
-        items = [(depth(C.INBOX_POS, 0.25, 0.5), lambda: self._iso_tray(p, world, "in", tick, t)),
-                 (depth(C.OUTBOX_POS, 0.75, 0.5), lambda: self._iso_tray(p, world, "out", tick, t)),
-                 (depth(C.COFFEE_POS, 0.5, 0.25), lambda: self._iso_coffee(p, world, t))]
+        def thing(what, i, x, y):
+            self._thing(p, world, what, i, x, y, ti, tick, t)
+        items = [(x + y + self.DEPTH[what], lambda v=(what, i, x, y): self._shown(p, *v, t, thing))
+                 for what, i, x, y in world.things()]
+        cells = {(x, y): what for what, _, x, y in world.things()}
         if world.find:
-            items.append((depth((world.find["x"], world.find["y"]), 0.5, 0.5), lambda: self._find(p, world.find, tick, t)))
-        desk_cells = {(d.x, d.y) for d in world.desks}
-        for desk in world.desks:
-            items.append((desk.x + desk.y + 0.83, lambda d=desk: self._iso_desk(p, ti, d, t)))
-            pc = self._iso_pc if world.has("rtx5090") else self._iso_office_pc
-            items.append((desk.x + desk.y + 0.84, lambda d=desk, pc=pc: pc(p, d, t)))
+            items.append((world.find["x"] + world.find["y"] + 1, lambda: self._find(p, world.find, tick, t)))
         heads, stands = {}, {}
         self.spots = {}
         for bot in world.bots:
             bx, by, dirv, prog = self._bot_pos(bot, frac)
             if bot.cmd is not None and bot.cmd.name == "drink" and bot.cmd.result is None:
                 dirv = (0, -1)
-            gx, gy = self._stand(bot, bx, by, prog, desk_cells)
+            gx, gy = self._stand(bot, bx, by, prog, cells)
             age = self.moments.arrival_age(bot.id, t)
             if age is not None and age < N.RELEASE:     # ещё на корабле
                 continue
@@ -172,6 +175,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         items.sort(key=lambda it: it[0])
         for _, fn in items:
             fn()
+        self._draw_ghost(p, world, thing)
         self._ships(p, t)
 
         self._sparks(p, t, stands)
@@ -187,6 +191,74 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         p.restore()
 
     SQUASH = 0.5
+    # на сколько середина предмета ближе к нам, чем задний угол его клетки
+    DEPTH = {"inbox": 0.75, "outbox": 1.25, "coffee": 0.75, "desk": 0.83, "decor": 0.8}
+
+    @staticmethod
+    def _base(x, y):
+        return iso(x + 0.45, y + 0.35)
+
+    def _thing(self, p, world, what, i, x, y, ti, tick, t):
+        if what in ("inbox", "outbox"):
+            self._iso_tray(p, world, what, i, (x, y), tick, t)
+        elif what == "coffee":
+            self._iso_coffee(p, x, y, t)
+        elif what == "decor":
+            self._prop(p, world.decor[i]["key"], i, *self._base(x, y), t)
+        else:
+            d = world.desks[i]
+            (x0, y0), (x1, y1) = iso(d.x, d.y), iso(x, y)
+            p.save()
+            p.translate(x1 - x0, y1 - y0)
+            self._iso_desk(p, ti, d, t)
+            (self._iso_pc if world.has("rtx5090") else self._iso_office_pc)(p, d, t)
+            p.restore()
+
+    @staticmethod
+    def _cell_mark(p, x, y, col):
+        p.save()
+        p.setTransform(floor_tr(), True)
+        rrect(p, x + 0.04, y + 0.04, 0.92, 0.92, 0.12, qc(col, 0.4), QPen(qc(col), 0.07))
+        p.restore()
+
+    @staticmethod
+    def _grid(p):
+        p.save()
+        p.setTransform(floor_tr(), True)
+        p.setPen(QPen(qc("#ffffff", 0.55), 0.035))
+        p.drawLines([QLineF(i, 0, i, GH) for i in range(1, GW)] + [QLineF(0, j, GW, j) for j in range(1, GH)])
+        p.restore()
+
+    # магазин и вывеска висят на левой стене; их прямоугольники в плоскости этой стены
+    @staticmethod
+    def _shop_rect():
+        return QRectF(6, WALL_H - 2 - props.KIOSK_H, props.KIOSK_W, props.KIOSK_H)
+
+    @staticmethod
+    def _sign_rect():
+        return QRectF(154, 4, 160, 22)
+
+    @staticmethod
+    def _left_wall():
+        return wall_y_tr(*iso(0, GH, WALL_H))
+
+    def landmark_at(self, x, y):
+        back, _ = self._left_wall().inverted()
+        pt = back.map(QPointF(x, y))
+        return super().landmark_at(pt.x(), pt.y())
+
+    def _on_wall(self, p, th, world, t):
+        for what, r, draw in (("shop", self._shop_rect(), props.kiosk),
+                              ("sign", self._sign_rect(), lambda q: props.sign(q, world.company_name, th["accent"],
+                                                                               r.width(), r.height()))):
+            age = self._poked(what, 0, t)
+            p.save()
+            p.setTransform(self._left_wall(), True)
+            if age is not None:
+                self._swing(p, r.center().x(), r.bottom(), age)
+            p.translate(r.topLeft())
+            draw(p)
+            p.restore()
 
     @staticmethod
     def _floor_at(x, y):
@@ -198,25 +270,24 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             self._desk_born = None
         if self._desk_born is None:
             self._desk_born = dict.fromkeys(cells)
+            self._desk_ids = {id(d) for d in world.desks}
             return
-        for c in cells - self._desk_born.keys():
-            self._desk_born[c] = t
+        for d in world.desks:
+            if (d.x, d.y) not in self._desk_born:       # переставленный стол не новый: он не выпрыгивает
+                self._desk_born[d.x, d.y] = None if id(d) in self._desk_ids else t
         for c in self._desk_born.keys() - cells:
             del self._desk_born[c]
+        self._desk_ids = {id(d) for d in world.desks}
 
     @staticmethod
-    def _stand(bot, bx, by, prog, desk_cells):
-        """Где именно в клетке стоит бот: рядом с предметом, а не внутри него."""
+    def _stand(bot, bx, by, prog, cells):
+        """Где именно в клетке стоит бот: рядом с предметом, а не внутри него. cells: клетка -> что в ней."""
+        beside = {"desk": (0.36, 0.98), "inbox": (0.88, 0.5), "outbox": (0.15, 0.5), "coffee": (0.5, 0.92),
+                  "decor": (0.6, 0.92)}
+
         def spot(x, y):
-            if (x, y) in desk_cells:
-                return x + 0.36, y + 0.98
-            if (x, y) == C.INBOX_POS:
-                return x + 0.88, y + 0.5
-            if (x, y) == C.OUTBOX_POS:
-                return x + 0.15, y + 0.5
-            if (x, y) == C.COFFEE_POS:
-                return x + 0.5, y + 0.92
-            return x + 0.5, y + 0.5
+            dx, dy = beside.get(cells.get((x, y)), (0.5, 0.5))
+            return x + dx, y + dy
         if prog is None:
             return spot(int(bx), int(by))
         fx, fy, tx, ty = bot.cmd.data
@@ -358,7 +429,6 @@ class IsoOfficeRenderer(O.OfficeRenderer):
                 self._wall_decor(q, th)
             else:
                 q.fillRect(QRectF(ln - 40, 0, 40, WALL_H), lgrad(ln - 40, 0, ln, 0, shade(0), shade(0.28)))
-                self._poster(q, th, ln * 0.70, 13)
                 self._stickers(q, ln * 0.18, 14)
             q.restore()
 
@@ -423,19 +493,6 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         p.restore()
 
     @staticmethod
-    def _poster(q, th, x, y):
-        acc = th["accent"]
-        q.fillRect(QRectF(x + 2, y + 2, 62, 36), shade(0.25))
-        rrect(q, x, y, 62, 36, 2, vgrad(y, y + 36, mix(acc, INK, 0.45), mix(acc, INK, 0.7)), pen(acc, 1.4))
-        q.setPen(qc("#ffffff"))
-        q.setFont(font(11, QFont.Bold))
-        q.drawText(QRectF(x, y + 4, 62, 16), Qt.AlignCenter, tr("Бот-Офис"))
-        q.setPen(pen(lighten(acc, 0.4), 1.6))
-        pts = [(8, 31), (20, 27), (31, 28.5), (43, 24), (54, 21)]
-        q.setBrush(Qt.NoBrush)
-        q.drawPolyline(poly(*[v for a, b in pts for v in (x + a, y + b)]))
-
-    @staticmethod
     def _stickers(q, x, y):
         q.fillRect(QRectF(x + 2, y + 2, 58, 34), shade(0.22))
         rrect(q, x, y, 58, 34, 1.5, qc("#eef2f6"), pen(STEEL, 1.4))
@@ -459,8 +516,8 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         q.restore()
 
     def _iso_plants(self, q, th):
-        """Растения (в гараже — коробки) в дальних углах, где боты не работают."""
-        for x, y in ((0.08, 0.08), (GW - 0.75, 0.08), (0.08, GH - 0.75)):
+        """Растения (в гараже — коробки) в дальних углах; в ближнем висит магазин."""
+        for x, y in ((0.08, 0.08), (GW - 0.75, 0.08)):
             ox, oy = iso(x, y)
             q.save()
             q.translate(ox, oy)
@@ -497,9 +554,9 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         p.restore()
 
     # --- столы ---
-    @staticmethod
-    def _iso_desk_sprite(ti, kind):
-        wood, col = THEMES[ti]["desk"], T.TASK[kind]
+    def _iso_desk_sprite(self, ti, kind):
+        wood, col, bezel = self._wood(THEMES[ti]), T.TASK[kind], self._case(INK_2)
+        neon = self._look["desk"] == "desk_neon"
 
         def draw(q):
             floor_shadow(q, 0.08, 0.10, 1.02, 0.74)
@@ -513,10 +570,16 @@ class IsoOfficeRenderer(O.OfficeRenderer):
                 q.fillRect(QRectF(3.6, 4 + i * 6, 2.8, 0.9), qc("#ffffff", 0.75))
             q.restore()
             box(q, 0.05, 0.06, 15, 0.95, 0.64, 18, wood)
+            if neon:
+                rim = poly(*_loc(0.05, 0.64, 16), *_loc(0.95, 0.64, 16), *_loc(0.95, 0.06, 16))
+                q.setBrush(Qt.NoBrush)
+                for w, a in ((5, 0.3), (1.6, 1)):
+                    q.setPen(pen(props.NEON, w, a))
+                    q.drawPolyline(rim)
             # монитор
             box(q, 0.44, 0.20, 18, 0.62, 0.34, 19, STEEL, edge=0)
             box(q, 0.51, 0.23, 19, 0.56, 0.27, 24, STEEL, edge=0)
-            box(q, 0.18, 0.20, 22, 0.90, 0.27, 43, INK_2, edge=0.3)
+            box(q, 0.18, 0.20, 22, 0.90, 0.27, 43, bezel, edge=0.3)
             # клавиатура и мышь
             box(q, 0.34, 0.44, 18, 0.68, 0.56, 19, PAPER, edge=0.6)
             box(q, 0.75, 0.47, 18, 0.80, 0.54, 19.2, col, edge=0.4)
@@ -552,7 +615,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             p.translate(0, HH)
             p.scale(k, k)
             p.translate(0, -HH)
-        self._sprite(p, ("isodesk", ti, desk.kind), (-HW - 4, -46, 2 * HW + 12, 2 * HH + 56),
+        self._sprite(p, ("isodesk", *self._desk_key(ti, desk.kind)), (-HW - 4, -46, 2 * HW + 12, 2 * HH + 56),
                      self._iso_desk_sprite(ti, desk.kind), 0, 0)
         self._iso_screen(p, desk, t)
         p.restore()
@@ -571,10 +634,10 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     def _iso_office_pc(self, p, desk, _t):
         """Обычный ПК справа от стола."""
-        col = T.TASK[desk.kind]
+        col, case = T.TASK[desk.kind], self._case("#dfe4ec")
 
         def draw(q):
-            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, "#dfe4ec")
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, case)
             q.save()
             q.setTransform(wall_x_tr(*_loc(0.99, 0.34, 25)), True)
             w = 0.16 * UNIT
@@ -585,19 +648,21 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             q.restore()
             self._iso_wires(q)
         X, Y = iso(desk.x, desk.y)
-        self._sprite(p, ("isoofficepc", desk.kind), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+        self._sprite(p, ("isoofficepc", desk.kind, case), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
 
     def _iso_pc(self, p, desk, t):
         """ПК с RTX 5090 справа от стола: стеклянный бок и три цветных вентилятора."""
+        case = self._case(INK_2)
+
         def draw(q):
-            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, INK_2)
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, case)
             self._iso_wires(q)
             q.setTransform(wall_y_tr(*_loc(1.15, 0.34, 25)), True)
             rrect(q, 1.2, 1.5, 0.44 * UNIT - 2.4, 22, 1, qc("#141927"))
             rrect(q, 2, 13.5, 0.44 * UNIT - 4, 5, 0.8, qc(STEEL))
             rrect(q, 2, 12.5, 0.44 * UNIT - 4, 0.9, 0.4, qc("#76e04a"))
         X, Y = iso(desk.x, desk.y)
-        self._sprite(p, ("isopc",), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+        self._sprite(p, ("isopc", case), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
         p.setPen(Qt.NoPen)
         for i in range(3):
             gx, gy = _loc(1.07, 0.34, 20 - i * 7)
@@ -642,9 +707,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         else:
             p.setBrush(vgrad(scr.top(), scr.bottom(), mix(col, INK, 0.50), mix(col, INK, 0.72)))
             p.drawRoundedRect(scr, 1, 1)
-            p.setFont(font(9, QFont.Bold))
-            p.setPen(qc(lighten(col, 0.4)))
-            p.drawText(scr, Qt.AlignCenter, O.SHORT[desk.kind])
+            icons.draw(p, O.SCREEN_ICONS[desk.kind], scr.adjusted(0, 1.5, 0, -1.5), lighten(col, 0.45))
             if desk.claimed_by is not None:
                 p.setPen(Qt.NoPen)
                 p.setBrush(qc(T.WARN))
@@ -677,8 +740,8 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             quad(q, top, qc(mix(acc, INK, 0.45)))
         return draw
 
-    def _iso_tray(self, p, world, kind, tick, t):
-        pos = C.INBOX_POS if kind == "in" else C.OUTBOX_POS
+    def _iso_tray(self, p, world, what, i, pos, tick, t):
+        kind = "in" if what == "inbox" else "out"
         X, Y = iso(*pos)
         if kind == "out":
             recent = [f for f in world.floaters if tick - f["born"] < 16]
@@ -693,10 +756,12 @@ class IsoOfficeRenderer(O.OfficeRenderer):
                         p.drawEllipse(QPointF(x, y), 24 + a * 36, 12 + a * 18)
         self._sprite(p, ("isotray", kind), (-HW - 4, -22, 2 * HW + 12, 2 * HH + 34), self._iso_tray_sprite(kind), X, Y)
         if kind == "in":
-            for i, task in enumerate(world.inbox[:C.INBOX_CAPACITY]):
-                x, y = iso(pos[0] + 0.33, pos[1] + 0.26 + (i % 3) * 0.24, 17 + (i // 3) * 3.2)
+            _, tasks, room = O.split_tasks(world)[i]
+            step = min(3.2, 24 / math.ceil(room / 3))       # большая стопка плотнее
+            for k, task in enumerate(tasks):
+                x, y = iso(pos[0] + 0.33, pos[1] + 0.26 + (k % 3) * 0.24, 17 + (k // 3) * step)
                 self._iso_folder(p, task.kind, x, y)
-            if len(world.inbox) >= C.INBOX_CAPACITY:
+            if len(world.inbox) >= world.inbox_capacity:
                 p.save()
                 p.setTransform(floor_tr(), True)
                 p.setBrush(Qt.NoBrush)
@@ -723,8 +788,8 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         self._sprite(p, ("isofolder", kind), (-11, -9, 22, 18), draw, x, y)
 
     # --- кофемашина ---
-    def _iso_coffee(self, p, world, t):
-        X, Y = iso(*C.COFFEE_POS)
+    def _iso_coffee(self, p, cx, cy, t):
+        X, Y = iso(cx, cy)
 
         def draw(q):
             floor_shadow(q, 0.12, 0.06, 0.96, 0.64)
@@ -742,7 +807,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             box(q, 0.45, 0.34, 32, 0.54, 0.42, 35, STEEL, edge=0)
             box(q, 0.44, 0.33, 22, 0.55, 0.43, 27, PAPER)
         self._sprite(p, ("isocoffee",), (-HW, -50, 2 * HW + 6, 90), draw, X, Y)
-        x, y = iso(C.COFFEE_POS[0] + 0.5, C.COFFEE_POS[1] + 0.38, 28)
+        x, y = iso(cx + 0.5, cy + 0.38, 28)
         p.setPen(Qt.NoPen)
         for i in range(3):
             ph = (t * 0.5 + i / 3) % 1
@@ -843,6 +908,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
         p.scale(2 - sy, sy)
         self._sprite(p, ("isobot", color, bool(b.error), face, back, b.id), (-20, -47, 40, 51),
                      self._iso_bot_sprite(color, b.error, face, back, b.id), 0, 0)
+        self._hat(p, -38.5, face, back, t)
         light = (T.BAD if b.error else O.LIGHT_WORK if working else O.LIGHT_DRINK if drinking
                  else O.EYE_TIRED if tired else O.LIGHT_IDLE)
         pulse = 0.1 if tired else 0.5 + 0.5 * math.sin(t * (5 if working else 2.4) + b.id)
@@ -902,15 +968,17 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     # --- подписи, облачка, монеты ---
     def _iso_labels(self, p, world):
-        x, y = self.at(C.INBOX_POS[0] + 0.3, C.INBOX_POS[1] + 0.5, 58)
+        ix, iy = world.inbox_pos
+        x, y = self.at(ix + 0.3, iy + 0.5, 58)
         n = len(world.inbox)
-        full = n >= C.INBOX_CAPACITY
-        text = tr("Входящие {n}/{max}", n=n, max=C.INBOX_CAPACITY)
+        full = n >= world.inbox_capacity
+        text = tr("Входящие {n}/{max}", n=n, max=world.inbox_capacity)
         if full:
             self._pill(p, x, y, text, "#ffffff", bg=T.BAD, border=darken(T.BAD, 0.2))
         else:
             self._pill(p, x, y, text, darken(T.ACCENT, 0.42), dot=T.ACCENT)
-        x, y = self.at(C.OUTBOX_POS[0] + 0.67, C.OUTBOX_POS[1] + 0.5, 56)
+        ox, oy = world.outbox_pos
+        x, y = self.at(ox + 0.67, oy + 0.5, 56)
         self._pill(p, x, y, tr("Отправка"), darken(T.GOOD, 0.45), dot=T.GOOD)
 
     def _iso_bubble(self, p, bot, x, y):

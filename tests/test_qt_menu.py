@@ -301,6 +301,43 @@ class QtMenuTest(unittest.TestCase):
         self.assertIs(a.world, old)
         self.assertIn("нет места", a.menu.new_card.page.note.text())
 
+    def test_double_click_on_open_does_not_reach_the_fading_menu(self):
+        """Второй щелчок по «Открыть» попадал в тающее меню: открывался ещё один сейв, а клавиши
+        оставались у скрытой кнопки, и игра казалась зависшей."""
+        from PySide6.QtTest import QTest
+        self.write_save({"money": 1})
+        a = self.make(menu=False)
+        for _ in range(2):
+            a.saves.add()
+        type(a.menu).animate = True
+        try:
+            a.open_menu()
+            a.menu.show_saves()
+            pump(400)
+            b = next(iter(a.menu.saves_card.page.rows.values()))[0]
+            at = b.mapTo(a, b.rect().center())
+            QTest.mouseClick(b, Qt.LeftButton)
+            world = a.world
+            self.assertTrue(a.menu.isVisible())         # меню ещё тает
+            w = a.childAt(at)
+            QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, w.mapFrom(a, at))
+            self.assertIs(a.world, world)
+            self.assertTrue(pump_until(lambda: not a.menu.isVisible()))
+        finally:
+            type(a.menu).animate = False
+        self.assertFalse(a.menu.isAncestorOf(QApplication.focusWidget()))
+        self.assertTrue(a.timer.isActive())
+        a.open_menu()                                   # в новый раз меню снова отвечает мыши
+        self.assertTrue(a.menu.shield.isHidden())
+
+    def test_game_runs_even_if_a_window_fails_to_refresh(self):
+        from unittest import mock
+        a = self.make(menu=False)
+        a.open_menu()
+        with mock.patch.object(a, "refresh_all", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            a.resume_game()
+        self.assertTrue(a.timer.isActive())
+
     def test_new_game_window_opens_old_saves(self):
         self.write_save(self.OLD)
         a = self.make()
@@ -370,6 +407,18 @@ class QtMenuTest(unittest.TestCase):
         self.assertEqual(a.settings["fps"], 0)
         self.assertEqual(a.menu.settings_card.ctrls["autosave"].value, 20)
         self.assertTrue(a.animations)
+
+    def test_palette_waits_for_restart(self):
+        a = self.make()
+        a.menu.show_settings()
+        card = a.menu.settings_card
+        self.assertFalse(card.b_restart.isVisibleTo(card))
+        card.ctrls["palette"].set_value("rose", emit=True)
+        self.assertTrue(card.b_restart.isVisibleTo(card))
+        with open(self.spath, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["palette"], "rose")
+        card.ctrls["palette"].set_value("night", emit=True)
+        self.assertFalse(card.b_restart.isVisibleTo(card))
 
     def test_bad_settings_file_falls_back_to_defaults(self):
         with open(self.spath, "w", encoding="utf-8") as f:

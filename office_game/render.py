@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from . import config as C
 from . import theme as T
-from .i18n import data, tr
+from .i18n import data, language, tr
 
 SS = 3                      # суперсэмплинг спрайтов
 BS = 2                      # суперсэмплинг фона
@@ -493,7 +493,10 @@ def banner_sprite(text):
 
 # ================================================================== ФОН
 class Background:
-    def __init__(self, theme_index, empty_slots):
+    """Всё неподвижное. inbox и outbox — клетки, над которыми висят подписи, name — название компании."""
+
+    def __init__(self, theme_index, empty_slots, inbox=C.INBOX_POS, outbox=C.OUTBOX_POS, name=""):
+        self.name = name
         self.theme = THEMES[theme_index]
         self.seed = 1234 + theme_index
         self.decor_pos = {}
@@ -516,7 +519,7 @@ class Background:
         self._labels(canvas)
         self.image = down(canvas, WIDTH, HEIGHT).convert("RGB")
         # подписи-«пилюли» рисуем без суперсэмплинга, они уже сглажены
-        self._pills(self.image)
+        self._pills(self.image, inbox, outbox)
 
     # --- пол ---
     def _floor(self, img):
@@ -844,8 +847,12 @@ class Background:
             if compact:
                 return
             tx = (ix + 12 + x + w / 2) / 2
-            d.text(b(tx, TOP + 18), tr("БОТ"), font=font(8 * BS), fill=rgb(T.TEXT), anchor="mm")
-            d.text(b(tx, TOP + 27), tr("ОФИС"), font=font(6 * BS), fill=rgb(darken(acc, 0.1)), anchor="mm")
+            text, size = self.name, 9 * BS
+            while size > 6 * BS and font(size).getlength(text) > (w - 24) * BS:
+                size -= 1
+            while len(text) > 1 and font(size).getlength(text) > (w - 24) * BS:    # совсем длинное обрываем
+                text = text.rstrip("…")[:-1] + "…"
+            d.text(b(tx, TOP + 22), text, font=font(size), fill=rgb(T.TEXT), anchor="mm")
         elif item == "trophy":
             gold = t["accent"]
             overlay(img, lambda dd: dd.ellipse(b(x - 10, TOP + 37, x + 10, TOP + 42), fill=shade(45)), blur=BS)
@@ -892,15 +899,75 @@ class Background:
         for j in range(C.GRID_H):
             d.text(b(LEFT / 2, cy(j) + CELL / 2), str(j), font=f, fill=col, anchor="mm")
 
-    def _pills(self, img):
-        ix, iy = C.INBOX_POS
-        p = pill_sprite(tr("Входящие"), darken(T.ACCENT, 0.1), "#ffffff", T.BORDER, dot=T.ACCENT)
-        x = int(max(2, cx(ix) + CELL / 2 + 6 - p.width / 2))
-        img.paste(p, (x, cy(iy) - 7 - p.height // 2 - 1), p)
-        ox_, oy_ = C.OUTBOX_POS
-        p = pill_sprite(tr("Отправка"), darken(T.GOOD, 0.1), "#ffffff", T.BORDER, dot=T.GOOD)
-        x = int(min(WIDTH - 2 - p.width, cx(ox_) + CELL / 2 - 6 - p.width / 2))
-        img.paste(p, (x, cy(oy_) - 7 - p.height // 2 - 1), p)
+    def _pills(self, img, inbox, outbox):
+        for (x, y), text, col, dx in ((inbox, tr("Входящие"), T.ACCENT, 6), (outbox, tr("Отправка"), T.GOOD, -6)):
+            p = pill_sprite(text, darken(col, 0.1), "#ffffff", T.BORDER, dot=col)
+            px_ = int(max(2, min(WIDTH - 2 - p.width, cx(x) + CELL / 2 + dx - p.width / 2)))
+            img.paste(p, (px_, cy(y) - 7 - p.height // 2 - 1), p)
+
+
+# ------------------------------------------------------------------ предметы на полу
+def _prop_ops(key):
+    """Предмет простыми фигурами: [(фигура, координаты, цвет)]; (0, 0) — пол под серединой предмета."""
+    pot = [("poly", (-8, -13, 8, -13, 5, 0, -5, 0), "#c8693f"), ("rect", (-9, -15, 9, -11), "#d98a5f")]
+    leaf, gold, dark = "#4fa862", "#e9b93c", "#2a3140"
+    if key == "flower":
+        petals = [("oval", (dx - 4, dy - 36, dx + 4, dy - 28), "#ff86bd")
+                  for dx, dy in ((-5, 0), (5, 0), (0, -5), (0, 5))]
+        return pot + [("rect", (-1, -30, 1, -14), leaf), ("oval", (-9, -24, 0, -18), leaf),
+                      ("oval", (0, -22, 9, -16), leaf), *petals, ("oval", (-3.5, -35.5, 3.5, -28.5), "#ffd84d")]
+    if key == "cactus":
+        return pot + [("rect", (-13, -30, -8, -19), leaf), ("rect", (-12, -23, 0, -19), leaf),
+                      ("rect", (8, -34, 13, -23), leaf), ("rect", (0, -27, 12, -23), leaf),
+                      ("rect", (-6, -43, 6, -14), leaf), ("oval", (-3, -47, 3, -41), "#ff86bd")]
+    if key == "ball":
+        return [("oval", (-10, -20, 10, 0), "#e8504a"), ("oval", (-4, -20, 4, 0), "#ffffff")]
+    if key == "lamp":
+        return [("oval", (-9, -4, 9, 2), dark), ("rect", (-1, -42, 1, -1), STEEL),
+                ("poly", (-7, -56, 7, -56, 12, -40, -12, -40), "#ffd479")]
+    if key == "gnome":
+        return [("rect", (-8, -5, -1, 0), dark), ("rect", (1, -5, 8, 0), dark), ("rect", (-9, -21, 9, -3), "#4a7ad0"),
+                ("oval", (-7, -32, 7, -18), "#f3c6a0"), ("poly", (-7, -25, 7, -25, 0, -11), "#ffffff"),
+                ("poly", (-9, -28, 9, -28, 1, -49), "#e8504a")]
+    if key == "gramophone":
+        return [("rect", (-14, -13, 14, 0), "#8a5a3c"), ("oval", (-11, -18, 11, -11), dark),
+                ("rect", (8, -26, 10, -14), "#a8741a"), ("poly", (11, -23, -13, -29, -2, -51), gold)]
+    if key == "aquarium":
+        return [("rect", (-19, -9, 19, 0), "#7a5a44"), ("rect", (-18, -36, 18, -9), "#6cc4e4"),
+                ("rect", (-17, -13, 17, -9), "#e8cf95"), ("oval", (-9, -30, 0, -25), "#ff9f43"),
+                ("oval", (3, -22, 11, -17), "#ff6b8b"), ("rect", (-19, -39, 19, -35), dark)]
+    if key == "arcade":
+        return [("rect", (-14, -50, 14, 0), "#6a42cc"), ("rect", (-12, -48, 12, -42), "#ffd84d"),
+                ("rect", (-11, -40, 11, -24), dark), ("poly", (-13, -22, 13, -22, 15, -14, -15, -14), "#39425f"),
+                ("oval", (-9, -22, -4, -17), "#ff6b6b"), ("oval", (3, -20, 7, -16), "#7dff9b"),
+                ("rect", (-7, -37, -3, -34), "#7dff9b"), ("rect", (2, -37, 6, -34), "#7dff9b")]
+    return [("rect", (-14, -7, 14, 0), "#c3cad4"), ("rect", (-11, -12, 11, -6), "#e6eaf0"),        # statue
+            ("rect", (-8, -17, -2, -12), gold), ("rect", (2, -17, 8, -12), gold), ("rect", (-15, -31, -11, -20), gold),
+            ("rect", (11, -40, 15, -27), gold), ("rect", (-11, -44, 11, -15), "#f2cb58"),
+            ("rect", (-8, -39, 8, -30), "#8a5d12"), ("oval", (-5, -37, -2, -32), "#fff3c0"),
+            ("oval", (2, -37, 5, -32), "#fff3c0"), ("rect", (-1, -49, 1, -44), gold)]
+
+
+PROP_OFF = 14           # спрайт предмета выступает над клеткой
+
+
+@lru_cache(maxsize=None)
+def prop_sprite(key):
+    img = Image.new("RGBA", (CELL * SS, (CELL + PROP_OFF) * SS), (0, 0, 0, 0))
+    s = scaler(SS)
+    fx, fy = CELL / 2, CELL + PROP_OFF - 7
+    soft_shadow(img, s, (fx - 14, fy - 4, fx + 15, fy + 5), 4, alpha=70, blur=2, ellipse=True)
+    d = ImageDraw.Draw(img)
+    for shape, pts, col in _prop_ops(key):
+        xy = s(*(v + (fy if i % 2 else fx) for i, v in enumerate(pts)))
+        style = {"fill": rgb(col), "outline": rgb(darken(col, 0.3))}
+        if shape == "poly":
+            d.polygon(xy, **style)
+        elif shape == "oval":
+            d.ellipse(xy, **style)
+        else:
+            d.rounded_rectangle(xy, radius=SS, **style)
+    return down(img, CELL, CELL + PROP_OFF)
 
 
 # ================================================================== РЕНДЕР
@@ -910,11 +977,11 @@ class Renderer:
         self._bg = None
 
     def _background(self, world):
-        empty = tuple(C.DESK_SLOTS[len(world.desks):])
-        key = (world.rank_index, empty)
-        if key != self._bg_key:
-            self._bg = Background(min(world.rank_index, len(THEMES) - 1), empty)
-            self._bg_key = key
+        key = (min(world.rank_index, len(THEMES) - 1), tuple(world.free_slots()), world.inbox_pos, world.outbox_pos,
+               world.company_name)
+        if (key, language()) != self._bg_key:
+            self._bg = Background(*key)
+            self._bg_key = key, language()
         return self._bg
 
     def render(self, world, frac, hover=None):
@@ -935,11 +1002,8 @@ class Renderer:
 
         # объекты и боты сортируем по глубине
         items = []
-        items.append((C.INBOX_POS[1] + 0.5, 0, lambda: self._inbox(frame, d, world, t)))
-        items.append((C.OUTBOX_POS[1] + 0.5, 0, lambda: self._outbox(frame, d, world, t)))
-        items.append((C.COFFEE_POS[1] + 0.5, 0, lambda: self._coffee(frame, d, world, t)))
-        for desk in world.desks:
-            items.append((desk.y + 0.5, 0, lambda desk=desk: self._desk(frame, d, desk, t)))
+        for what, i, x, y in world.things():
+            items.append((y + 0.5, 0, lambda v=(what, i, x, y): self._thing(frame, d, world, *v, t)))
         for bot in world.bots:
             bx, by, dirv, prog = self._bot_pos(bot, frac)
             items.append((by + 0.6, 1, lambda b=bot, bx=bx, by=by, dv=dirv, pr=prog:
@@ -964,6 +1028,19 @@ class Renderer:
         return frame
 
     # --- части ---
+    def _thing(self, frame, d, world, what, i, x, y, t):
+        if what == "inbox":
+            self._inbox(frame, d, world, i, x, y, t)
+        elif what == "outbox":
+            self._outbox(frame, d, world, x, y, t)
+        elif what == "coffee":
+            self._coffee(frame, d, world, x, y, t)
+        elif what == "desk":
+            self._desk(frame, d, world.desks[i], t)
+        else:
+            spr = prop_sprite(world.decor[i]["key"])
+            frame.paste(spr, (cx(x), cy(y) - PROP_OFF), spr)
+
     def _clock(self, frame, d, bg, theme, world):
         pos = bg.decor_pos.get("clock")
         if not pos:
@@ -986,18 +1063,20 @@ class Renderer:
         d.rounded_rectangle((x - w / 2, y - 7, x + w / 2, y + 7), radius=7, fill=bg, outline=border, width=1)
         d.text((x, y), text, font=f, fill=fg, anchor="mm")
 
-    def _inbox(self, frame, d, world, t):
-        x, y = C.INBOX_POS
+    def _inbox(self, frame, d, world, n, x, y, t):
         spr = tray_sprite("in")
         X, Y = cx(x), cy(y) - TRAY_OFF
         frame.paste(spr, (X, Y), spr)
-        for i, task in enumerate(world.inbox[:16]):
-            col, row = i % 4, i // 4
+        room = math.ceil(world.inbox_capacity / len(world.inboxes))     # сначала полон главный лоток, потом остальные
+        step = min(7, 28 / math.ceil(room / 4))                         # большая стопка плотнее
+        for i, task in enumerate(world.inbox[n * room:(n + 1) * room]):
             f = folder_sprite(task.kind)
-            frame.paste(f, (X + 9 + col * 9, Y + TRAY_OFF + 31 - row * 7), f)
-        full = len(world.inbox) >= C.INBOX_CAPACITY
-        txt = f"{len(world.inbox)}/{C.INBOX_CAPACITY}"
-        if full:
+            frame.paste(f, (X + 9 + i % 4 * 9, Y + TRAY_OFF + 31 - int(i // 4 * step)), f)
+        full = len(world.inbox) >= world.inbox_capacity
+        txt = f"{len(world.inbox)}/{world.inbox_capacity}"
+        if n:
+            pass                                                        # счёт общий, он под главным лотком
+        elif full:
             self._chip(d, X + CELL / 2, cy(y) + CELL + 6, txt, rgb(T.BAD), rgb(T.BAD_SOFT), rgb(lighten(T.BAD, 0.5)))
         else:
             self._chip(d, X + CELL / 2, cy(y) + CELL + 6, txt, rgb(T.MUTED), rgb("#ffffff"), rgb(T.BORDER))
@@ -1005,8 +1084,7 @@ class Renderer:
             d.rounded_rectangle((X + 1, Y + TRAY_OFF + 0, X + CELL - 1, Y + TRAY_OFF + 47), radius=11,
                                 outline=rgba(T.BAD, 220), width=2)
 
-    def _outbox(self, frame, d, world, t):
-        x, y = C.OUTBOX_POS
+    def _outbox(self, frame, d, world, x, y, t):
         spr = tray_sprite("out")
         X, Y = cx(x), cy(y) - TRAY_OFF
         recent = [f for f in world.floaters if world.tick - f["born"] < 14]
@@ -1018,8 +1096,7 @@ class Renderer:
             d.ellipse((c[0] - r, c[1] - r, c[0] + r, c[1] + r), outline=rgba(T.GOLD, max(0, a)), width=3)
         frame.paste(spr, (X, Y), spr)
 
-    def _coffee(self, frame, d, world, t):
-        x, y = C.COFFEE_POS
+    def _coffee(self, frame, d, world, x, y, t):
         spr = coffee_sprite()
         X, Y = cx(x), cy(y) - COFFEE_OFF
         frame.paste(spr, (X, Y), spr)

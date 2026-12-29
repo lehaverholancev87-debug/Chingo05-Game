@@ -89,7 +89,7 @@ class Moments:
         self._last = {}                 # (id бота, что) -> когда было
         self._world = None
         self._t = None
-        self._bots, self._desks, self._rank = {}, set(), 0
+        self._bots, self._desks, self._rank = {}, [], 0
         self._paint, self._levels, self._fast = {}, {}, 0
         self._n = 0
 
@@ -125,7 +125,7 @@ class Moments:
         self.arrivals.clear()
         self._last.clear()
         self._bots = {b.id: self._look(b) for b in world.bots}
-        self._desks = {(d.x, d.y) for d in world.desks}
+        self._desks = list(world.desks)
         self._rank = world.rank_index
         self._note(world)
 
@@ -152,19 +152,19 @@ class Moments:
                 if self.on:
                     self.arrivals[b.id] = (t, (b.x, b.y))
             elif old != now:
-                self._changed(b, old, now, t)
+                self._changed(world, b, old, now, t)
             self._bots[b.id] = now
-        desks = {(d.x, d.y) for d in world.desks}
-        for x, y in desks - self._desks:
-            self.add("desk", x, y, t)
-        self._desks = desks
+        for d in world.desks:                           # переставленный стол не новый
+            if not any(d is old for old in self._desks):
+                self.add("desk", d.x, d.y, t)
+        self._desks = list(world.desks)
         if world.rank_index > self._rank:
             for b in world.bots:
                 self.add("rank", b.x, b.y, t, b.id)
             for i in range(6):                          # салют за дальним краем офиса, залп за залпом
                 self.add("firework", 1.0 + i * 5 % 13, -1.4, t + i * 0.28, None, CONFETTI[i % len(CONFETTI)])
         if world.fast_delivered > self._fast:
-            self.add("fast", *C.OUTBOX_POS, t)
+            self.add("fast", *world.outbox_pos, t)
         if any(n > self._levels.get(k, 0) for k, n in world.levels.items() if k != "hire" and k[:5] != "desk_"):
             self.add("upgrade", (C.GRID_W - 1) / 2, (C.GRID_H - 1) / 2, t, None, T.ACCENT)
         for b in world.bots:
@@ -174,16 +174,17 @@ class Moments:
         self._rank = world.rank_index
         return False
 
-    def _changed(self, b, old, now, t):
+    def _changed(self, world, b, old, now, t):
         (cmd0, task0, done0, err0), (cmd, task, done, err) = old, now
         if task0 is not None and task is not task0:
-            self.add("deliver", *C.OUTBOX_POS, t, b.id, T.TASK[task0.kind])
+            self.add("deliver", *world.outbox_pos, t, b.id, T.TASK[task0.kind])
         if task is not None and task is not task0:
-            self.add("take", *C.INBOX_POS, t, b.id, T.TASK[task.kind])
+            at = b.x, b.y                               # лотков может быть несколько
+            self.add("take", *(at if at in world.inboxes else world.inbox_pos), t, b.id, T.TASK[task.kind])
         if done and task is task0 and not done0:
             self.add("done", b.x, b.y, t, b.id, T.TASK[task.kind])
         if cmd0 is not None and cmd0 is not cmd and cmd0.name == "drink" and cmd0.result:
-            self.add("coffee", *C.COFFEE_POS, t, b.id, T.WARN)
+            self.add("coffee", *world.coffee_pos, t, b.id, T.WARN)
         if err and not err0:
             self.add("error", b.x, b.y, t, b.id, T.BAD)
         if cmd is not None and cmd is not cmd0 and cmd.result is None and cmd.name in ("take", "work", "deliver",
@@ -319,19 +320,22 @@ def around(world, places, t):
 
 
 # где это всё летает: x0, y0, x1, y1 и высота (по ним считается, что перерисовывать)
-HAZE = (-1.2, -1.3, C.GRID_W + 0.9, C.GRID_H + 1.0, 2.0)
+HAZE = (-1.2, -1.3, C.GRID_W + 0.9, C.GRID_H + 1.0, 2.6)
 
 
-def ambient(rank, t):
-    """Жизнь вокруг офиса: бабочки над газоном, в больших офисах огоньки, у самых крутых золотые блёстки."""
+def ambient(rank, t, lift=None):
+    """Жизнь вокруг офиса: бабочки над газоном, в больших офисах огоньки, у самых крутых золотые блёстки.
+    lift(дальний ли край, x) -> высота предметов там: бабочки летят над ними."""
     if rank < 4:
         for i in range(4):
             a = t * (0.30 + i * 0.05) + i * 1.9         # петляют над дальним и ближним краем
             back = i % 2 == 0
             x = C.GRID_W * (0.5 + 0.46 * math.sin(a)) + 0.3 * math.sin(a * 5)
-            y = (-0.75 if back else C.GRID_H + 0.45) + 0.22 * math.sin(a * 3.7 + i)
-            way = math.atan2(3.7 * 0.22 * math.cos(a * 3.7 + i), C.GRID_W * 0.46 * math.cos(a) + 1.5 * math.cos(a * 5))
-            yield "wing", x, y, (1.35 if back else 0.65) + 0.18 * math.sin(a * 6), 0.17, way, WING[i], (t * 3.2 + i * 0.3) % 1
+            y0, wide = (-0.75, 0.22) if back else (C.GRID_H + 0.55, 0.12)
+            y = y0 + wide * math.sin(a * 3.7 + i)
+            way = math.atan2(3.7 * wide * math.cos(a * 3.7 + i), C.GRID_W * 0.46 * math.cos(a) + 1.5 * math.cos(a * 5))
+            z = max(0.55, lift(back, x)) if lift else 1.75 if back else 1.0
+            yield "wing", x, y, z + 0.40 + 0.11 * math.sin(a * 6), 0.17, way, WING[i], (t * 3.2 + i * 0.3) % 1
         return
     cols = (GOLD, "#fff0b8") if rank >= 6 else (T.ACCENT, "#9fb4ff")
     for i in range(16):

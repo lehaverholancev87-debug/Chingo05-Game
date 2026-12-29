@@ -59,6 +59,57 @@ TEXTS = {
     "Стартап": "Startup",
     "Малый бизнес": "Small business",
     "Компания": "Company",
+    "Большой лоток": "Bigger tray",
+    "Во «Входящие» помещается на 5 задач больше": "The Inbox holds 5 more tasks",
+    "Ещё «Входящие»": "Another Inbox",
+    "Второй лоток там, где удобно вам. Задачи общие, мест на 5 больше":
+        "One more tray wherever you like. Tasks are shared, 5 more places",
+    "Обычный": "Standard", "Тёмный орех": "Dark walnut", "Белый глянец": "White gloss", "Чёрный": "Black",
+    "Неон": "Neon", "Белый": "White", "Розовый": "Pink", "Ретро": "Retro", "Золотой": "Gold",
+    "Без шапки": "No hat", "Кепка": "Cap", "Наушники": "Headphones", "Пропеллер": "Propeller",
+    "Колпак мага": "Wizard hat", "Корона": "Crown", "Ночь": "Night", "Ясный день": "Clear day", "Закат": "Sunset",
+    "Океан": "Ocean", "Северное сияние": "Northern lights", "Космос": "Space",
+    "Горшок с цветком": "Potted flower", "Щёлкните, и цветок распустится": "Click it and the flower blooms",
+    "Кактус": "Cactus", "Качается и делает вид, что не колется": "Sways and pretends it has no spines",
+    "Мяч": "Ball", "Подпрыгивает": "Bounces", "Торшер": "Floor lamp", "Включается и выключается": "Turns on and off",
+    "Садовый гном": "Garden gnome", "Подмигивает и кланяется": "Winks and bows",
+    "Граммофон": "Gramophone", "Крутит пластинку, летят ноты": "Spins a record, notes fly out",
+    "Аквариум": "Aquarium", "Рыбки плывут на стук": "The fish swim up when you knock",
+    "Игровой автомат": "Arcade machine", "Мигает огнями": "Flashes its lights",
+    "Золотой робот": "Golden robot", "Просто стоит и сияет": "Just stands there and shines",
+    "Эта клетка занята": "This cell is taken", "За столом сейчас работают": "Someone is working at this desk",
+    "Куплено: {title}": "Bought: {title}", "Выбрано: {title}": "Selected: {title}",
+    "Больше {n} предметов в офис не поместится": "The office cannot hold more than {n} items",
+    # вкладки магазина, расстановка и название компании
+    "Кастомизация": "Looks", "Декор": "Decor", "Столы": "Desks", "Компьютеры": "Computers",
+    "Фон вокруг офиса": "Sky around the office",
+    "Меняет только вид. Купленное остаётся у вас: переключать можно бесплатно.":
+        "Only changes the look. What you buy is yours: switching is free.",
+    "Предметы ни на что не влияют, зато отзываются на щелчок. Ставьте их куда угодно.":
+        "These items don't affect anything, but they react to clicks. Put them anywhere.",
+    "Лотки «Входящих»": "Inbox trays", "Мест во «Входящих»": "Inbox capacity",
+    "Мало денег": "Not enough money", "Выбрано": "Selected", "Выбрать": "Select",
+    "Предметы для офиса": "Items for the office", "в офисе: {n}  ·  на складе: {k}": "in the office: {n}  ·  in storage: {k}",
+    "Со склада: {n}": "In storage: {n}",
+    "Расставить": "Arrange", "Переставить столы, лотки и кофемашину (R)": "Move desks, trays and the coffee machine (R)",
+    "На склад": "To storage", "Убрать предмет из офиса (Delete)": "Take the item out of the office (Delete)",
+    "Как было": "Reset", "Вернуть столы, лотки и кофемашину на обычные места":
+        "Put the desks, trays and coffee machine back in their usual places",
+    "переименовать компанию": "rename the company", "постучать по компьютеру": "tap the computer", "потрогать": "touch it",
+    "Вывеска «{name}»": "Sign \"{name}\"",
+    "стол «{kind}»": "\"{kind}\" desk", "«Входящие»": "Inbox", "«Отправка»": "Outbox", "кофемашина": "coffee machine",
+    "Во время испытания мебель не двигают": "You can't move furniture during a trial",
+    "{name}: щёлкните по свободной клетке": "{name}: click a free cell",
+    "Возьмите предмет мышью и поставьте, куда хотите": "Pick up a thing with the mouse and put it where you like",
+    "Переименовать": "Rename", "Придумать название компании": "Think up a company name", "Назвать компанию": "Name your company",
+    "Название компании": "Company name", "Сохранить": "Save",
+    "Его увидят на вывеске у офиса. Пустое имя вернёт обычное.":
+        "It appears on the sign by the office. An empty name brings back the usual one.",
+    "Компания называется «{name}»": "The company is now called \"{name}\"",
+    "Мебель переставлена. Если шаги в программе записаны числами, поправьте их. office.inbox, office.outbox, "
+    "office.coffee и office.desks() всегда знают новые места":
+        "Furniture moved. If your program has steps written as numbers, change them. office.inbox, office.outbox, "
+        "office.coffee and office.desks() always know the new places",
     "Корпорация": "Corporation",
     "Техногигант": "Tech giant",
     "Самые крутые": "The very best",
@@ -482,14 +533,20 @@ TEXTS = {
     "Музыка": "Music",
     "Спокойная мелодия в меню и в игре": "A calm tune in the menu and in the game",
     "Выкл.": "Off",
-    "Тихо": "Quiet",
-    "Средне": "Medium",
-    "Громко": "Loud",
     "Анимации": "Animations",
     "Плавные окна и меню, эффекты в офисе": "Smooth windows and menus, effects in the office",
     "Сбросить настройки": "Reset settings",
     "Перезапустить": "Restart",
-    "Сохранить игру и перезапустить, чтобы применить масштаб": "Save the game and restart to apply the scale",
+    "Сохранить игру и перезапустить, чтобы применить изменения": "Save the game and restart to apply the changes",
+    # палитры интерфейса
+    "Палитра": "Palette",
+    "Цвета окон, меню и кнопок": "Colors of windows, menus and buttons",
+    "Ночь": "Night",
+    "Фиалка": "Violet",
+    "Океан": "Ocean",
+    "Лес": "Forest",
+    "Янтарь": "Amber",
+    "Роза": "Rose",
     "Готово": "Done",
     "Применится после перезапуска": "Takes effect after a restart",
     "Размер текста, кнопок и окон": "Size of text, buttons and windows",
@@ -657,8 +714,6 @@ TEXTS = {
     "КОД": "CODE",
     "ДИЗ": "ART",
     "ИИ": "AI",
-    "Бот": "Bot",
-    "офис": "office",
     "Отправка": "Outbox",
     "Кофе": "Coffee",
 
@@ -682,8 +737,6 @@ TEXTS = {
 
     # --- render.py
     "КОФЕ": "COFFEE",
-    "БОТ": "BOT",
-    "ОФИС": "OFFICE",
 
     # --- ui.py
     "# Окно «{name}». Кнопка ▶ в заголовке запускает этот код на всех ботах.\n"

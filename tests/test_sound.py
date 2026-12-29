@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -17,8 +18,10 @@ from tests.helpers import do, make_world, walk
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
     HAS_QT = True
 except ImportError:
     HAS_QT = False
@@ -197,7 +200,12 @@ class MusicTest(unittest.TestCase):
             m.update("menu", 0.3)
             self.assertEqual(lengths, [5000, 5000])
             m.began -= 10                               # прошло 10 секунд, громкость поменяли
+            for v in (0.4, 0.5, 0.6):                   # ползунок ещё ведут: музыка не прерывается
+                self.assertGreater(m.update("menu", v), 0)
+            self.assertEqual(len(started), 2)
+            m.wish = 0.6, m.wish[1] - m.SETTLE_S
             m.update("menu", 0.6)
+            self.assertEqual(len(started), 3)
             self.assertAlmostEqual(lengths[-1], 4000, delta=50)
             m.process.code = 1                          # плеер не смог: не дёргаем его каждый миг
             self.assertEqual(m.update("menu", 0.6), sound.RETRY_S)
@@ -261,6 +269,35 @@ class SoundsTest(unittest.TestCase):
         s.open()
         s.play("buy")
         s.close()
+
+
+class VolumeCacheTest(unittest.TestCase):
+    """Ползунок даёт сто громкостей: копий звуков от этого больше не становится."""
+
+    def test_files_of_command_player(self):
+        class Process:
+            def poll(self):
+                return 0
+
+            def wait(self):
+                pass
+        with mock.patch.object(sound.subprocess, "Popen", lambda *_a, **_k: Process()), \
+                mock.patch.object(sound.shutil, "which", lambda c: c == "aplay"):
+            p = sound.CommandPlayer()
+            for v in range(1, 40):
+                p.play("click", v / 100)
+                p.play("take", v / 100)
+            self.assertEqual(sorted(os.listdir(p.tmp.name)), ["click-39.wav", "take-39.wav"])
+            p.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "winmm")
+    def test_buffers_of_win_player(self):
+        p = sound.WinPlayer()
+        p._open = lambda _rate: None                    # устройство не трогаем
+        for v in range(1, 40):
+            p.play("click", v / 100)
+            p.play("take", v / 100)
+        self.assertEqual(set(p.cache), {("click", 0.39), ("take", 0.39)})
 
 
 class WorldEventsTest(unittest.TestCase):
@@ -380,7 +417,8 @@ class AppSoundTest(unittest.TestCase):
         a.showNormal()
         self.qapp.processEvents()
         self.assertEqual(a.music.playing, "game")
-        self.assertFalse(valid("music", 55))
+        self.assertTrue(all(valid("music", v) for v in (0, 30, 55, 60, 100)))
+        self.assertFalse(valid("music", 101))
 
     def test_buttons_click(self):
         QTest.mousePress(self.app.topbar.btn_windows, Qt.LeftButton)
@@ -395,7 +433,47 @@ class AppSoundTest(unittest.TestCase):
             self.assertEqual(json.load(f)["sound"], 0)
         a.reset_settings()
         self.assertEqual(a.sounds.volume, DEFAULTS["sound"] / 100)
-        self.assertFalse(valid("sound", 55))
+        self.assertTrue(all(valid("sound", v) for v in (0, 30, 55, 60, 100)))
+        self.assertFalse(valid("sound", -1))
+
+    def stored(self, key):
+        try:
+            with open(self.settings, encoding="utf-8") as f:
+                return json.load(f)[key]
+        except FileNotFoundError:
+            return DEFAULTS[key]
+
+    def test_slider_is_live_but_writes_on_release(self):
+        a = self.app
+        a.open_menu()
+        a.menu.show_settings()
+        self.qapp.processEvents()
+        self.heard.clear()
+        for key, out in (("music", a.music), ("sound", a.sounds)):
+            c = a.menu.settings_card.ctrls[key]
+            r = c.track()
+            at = [QPoint(round(r.x() + r.width() * k), c.height() // 2) for k in (0.5, 0.7, 0.9)]
+            QTest.mousePress(c, Qt.LeftButton, pos=at[0])
+            for p in at[1:]:
+                QApplication.sendEvent(c, QMouseEvent(QEvent.MouseMove, QPointF(p), QPointF(p), Qt.NoButton,
+                                                      Qt.LeftButton, Qt.NoModifier))
+            self.assertAlmostEqual(out.volume, 0.9, delta=0.02)
+            self.assertEqual(self.stored(key), DEFAULTS[key])
+            self.assertEqual(self.heard, [])
+            QTest.mouseRelease(c, Qt.LeftButton, pos=at[-1])
+            self.assertEqual(self.stored(key), c.value)
+            self.assertEqual(self.heard, ["deliver"] if key == "sound" else [])
+
+    def test_slider_keys_and_wheel_settle_later(self):
+        a = self.app
+        a.open_menu()
+        a.menu.show_settings()
+        c = a.menu.settings_card.ctrls["sound"]
+        QTest.keyClick(c, Qt.Key_End)
+        QTest.keyClick(c, Qt.Key_Left)
+        self.assertEqual((c.value, a.settings["sound"], self.stored("sound")), (95, 95, DEFAULTS["sound"]))
+        a.shutdown()                    # закрыли игру сразу: значение не пропало
+        self.assertEqual(self.stored("sound"), 95)
 
 
 if __name__ == "__main__":

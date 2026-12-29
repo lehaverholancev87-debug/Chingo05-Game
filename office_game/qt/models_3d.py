@@ -325,7 +325,7 @@ def island(ti):
     m = Mesh()
     _floor(m, th["floor"], lk, rnd)
     _body(m, lk, rnd)
-    taken = []
+    taken = [(SIGN_X - 0.9, GH + 0.2, SIGN_X + 0.9, GH + FRONT), (GW, 4.75, GW + RIGHT, 5.75)]
     for fn, x, y, turn, s, *args in DECOR[th["name"]]:
         src = proto(fn, *args)
         at = len(m.data)
@@ -333,8 +333,72 @@ def island(ti):
         xs, ys = m.data[at::10], m.data[at + 1::10]
         taken.append((min(xs), min(ys), max(xs), max(ys)))
     if lk.get("grass"):
+        brook(m, rnd)
+        taken.append(BROOK)
         _meadow(m, rnd, taken, lk["rim"])
     return m
+
+
+SIGN_X = 4.95                   # у вывески компании и киоска свои места: ничего другого там нет
+
+
+def board(ti):
+    """Щит с шестерёнкой, если он есть у этого ранга: (x, y, поворот, размер, цвет)."""
+    return next(((x, y, turn, s, args[0]) for fn, x, y, turn, s, *args in DECOR[THEMES[ti]["name"]] if fn is sign), None)
+
+
+def has_brook(ti):
+    return bool(look(ti).get("grass"))
+
+
+@functools.lru_cache(maxsize=None)
+def moving(ti):
+    """Что на острове движется: [(вид, x, y, поворот, размер, цвет)]; вид: flag или fountain."""
+    return [("flag" if fn is flag else "fountain", x, y, turn, s, args[0]) for fn, x, y, turn, s, *args in
+            DECOR[THEMES[ti]["name"]] if fn in (flag, fountain)]
+
+
+LANES = ((-1.25, -0.28), (GH + 0.05, GH + FRONT + 0.10))      # где летают бабочки: дальний и ближний край, y от и до
+SKY_STEP, SKY_X0 = 0.1, -1.5
+
+
+@functools.lru_cache(maxsize=None)
+def skyline(ti):
+    """Высота предметов вдоль дальнего и ближнего края: два списка с шагом SKY_STEP, начиная с SKY_X0.
+    Уже сглажена с запасом: кто летит выше неё, ни во что не врежется."""
+    n = int((GW + 3) / SKY_STEP) + 1
+    raw = [[RIM_Z] * n for _ in LANES]
+    items = [(proto(fn, *args), x, y, turn, s) for fn, x, y, turn, s, *args in DECOR[THEMES[ti]["name"]]]
+    for kind, x, y, turn, s, col in moving(ti):
+        src = (flag_cloth, (col, 0)) if kind == "flag" else (fountain_water, (0,))
+        items += [(proto(src[0], *src[1]), x, y, turn, s)]
+        if kind == "flag":                              # полотнище в любой фазе
+            items += [(proto(flag_cloth, col, i), x, y, turn, s) for i in range(4, FLAG_FRAMES, 4)]
+    for src, x0, y0, turn, s in items:
+        c, k, d = math.cos(turn) * s, math.sin(turn) * s, src.data
+        for i in range(0, len(d), 30):                  # треугольник закрывает всю свою ширину
+            xs = [d[i + q] * c - d[i + q + 1] * k + x0 for q in (0, 10, 20)]
+            ys = [d[i + q] * k + d[i + q + 1] * c + y0 for q in (0, 10, 20)]
+            z = max(d[i + 2], d[i + 12], d[i + 22]) * s + RIM_Z
+            lo, hi = min(ys), max(ys)
+            for lane, (a, b) in zip(raw, LANES):
+                if lo < b and hi > a:
+                    p, q = int((min(xs) - SKY_X0) / SKY_STEP), int((max(xs) - SKY_X0) / SKY_STEP) + 1
+                    for j in range(max(0, p), min(n, q + 1)):
+                        if z > lane[j]:
+                            lane[j] = z
+    out, near, wide = [], 3, 8                          # 0.3 клетки запаса и плавный подъём на 0.8
+    for lane in raw:
+        top = [max(lane[max(0, j - near - wide):j + near + wide + 1]) for j in range(n)]
+        out.append([sum(top[max(0, j - wide):j + wide + 1]) / len(top[max(0, j - wide):j + wide + 1]) for j in range(n)])
+    return out
+
+
+def height_at(lane, x):
+    """Высота линии skyline над точкой x."""
+    k = max(0.0, min(len(lane) - 1.001, (x - SKY_X0) / SKY_STEP))
+    i = int(k)
+    return lane[i] + (lane[i + 1] - lane[i]) * (k - i)
 
 
 def _tile(m, mat):
@@ -438,6 +502,8 @@ def _body(m, lk, rnd):
             p, q, r, s = a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]
             out = (p[0] - MID[0], p[1] - MID[1], -3.0)
             base = mix(soil, rock, min(1.0, 0.45 + j * 0.4))
+            if j == 2:                                  # светлая прослойка
+                base = lighten(base, 0.13)
             for tri in (((p, q, r), (p, r, s)) if (i + j) % 2 else ((p, q, s), (q, r, s))):
                 face(m, tri, lighten(base, rnd.uniform(0, 0.16)), out, EARTH)
     face(m, levels[-1], darken(rock, 0.2), (0, 0, -1))
@@ -449,6 +515,64 @@ def _body(m, lk, rnd):
         pts = [(x + r * math.cos(i * math.tau / 6), y + r * math.sin(i * math.tau / 6), z) for i in range(7)]
         for p, q in zip(pts, pts[1:]):
             face(m, (p, q, tip), lighten(rock, rnd.uniform(0, 0.15)), (p[0] - x, p[1] - y, -0.3))
+    _cliff(m, lk, rnd)
+
+
+CHUNKS = ((1.6, 9.2, -2.05, 0.30), (12.9, 9.3, -1.95, 0.34), (14.1, 4.2, -2.15, 0.26), (-0.5, 5.6, -2.10, 0.24))     # осколки: x, y, z, размер
+
+
+def _cliff(m, lk, rnd):
+    """Обрыв вблизи: валуны, кристаллы или мох, плети зелени, а под краем парят осколки."""
+    rock, soil, grass = lk["rock"], lk["soil"], lk.get("grass")
+    edge = _dense(0.3)
+    glow = "#ffd166" if lk is LOOKS["top"] else "#7dffe0" if lk is LOOKS["tech"] else "#a9b4ff"
+    for i in range(34):
+        x, y, nx, ny = rnd.choice(edge) if grass or i % 3 else edge[i * 47 % len(edge)]
+        if y < MID[1] and rnd.random() < 0.6:           # сзади их почти не видно
+            continue
+        if grass and ny > 0.5 and abs(x - BROOK_X) < 0.8:
+            continue                                    # здесь падает вода
+        z = rnd.uniform(-0.98, -0.70)
+        x, y = x - nx * 0.13, y - ny * 0.13
+        if grass or i % 3:
+            r = rnd.uniform(0.10, 0.20)
+            ball(m, x, y, z, (r, r, r * 0.75), lighten(mix(soil, rock, 0.75), rnd.uniform(0, 0.18)), 7, 2.7, EARTH)
+            if grass and i % 2:                         # мох сверху
+                ball(m, x + nx * 0.01, y + ny * 0.01, z + r * 0.42, (r * 0.85, r * 0.85, r * 0.42), darken(lk["rim"], 0.05), 7, 2.4, LEAF)
+        else:
+            for k in range(5):                          # гроздь: длинный в середине, по бокам короче
+                a, h = (k - 2) * 0.42, 0.42 - abs(k - 2) * 0.09
+                p = (x - ny * a * 0.16, y + nx * a * 0.16, z)
+                mid = (p[0] + (nx * 0.55 - ny * a * 0.6) * h, p[1] + (ny * 0.55 + nx * a * 0.6) * h, z - 0.55 * h)
+                tip = (p[0] + (nx * 0.75 - ny * a * 0.9) * h, p[1] + (ny * 0.75 + nx * a * 0.9) * h, z - 0.85 * h)
+                tube(m, p, mid, 0.050, darken(glow, 0.12), 0.042, 6, 0.40)
+                tube(m, mid, tip, 0.042, glow, 0.003, 6, 0.55)
+    if grass:
+        for i in range(15):                             # плети свисают с края
+            x, y, nx, ny = edge[(i * 37 + 11) % len(edge)]
+            if y < 1 or ny > 0.5 and abs(x - BROOK_X) < 0.7:
+                continue
+            n = rnd.randint(4, 8)
+            p = (x + nx * 0.03, y + ny * 0.03, -0.25)
+            for k in range(n):
+                q = (x + nx * 0.035 - ny * 0.05 * math.sin(k * 1.3 + i), y + ny * 0.035 + nx * 0.05 * math.sin(k * 1.3 + i), p[2] - 0.095)
+                tube(m, p, q, 0.011, LEAVES[2], n=4)
+                s = 1 if k % 2 else -1
+                ball(m, q[0] - ny * 0.035 * s, q[1] + nx * 0.035 * s, q[2] + 0.02, (0.036, 0.036, 0.024), LEAVES[k % 3], 6)
+                p = q
+            if i % 3 == 0:
+                ball(m, *p, 0.035, FLOWERS[i % len(FLOWERS)], 7)
+    for x, y, z, r in CHUNKS:
+        n = 7
+        top = [(x + r * math.cos(k * math.tau / n) * rnd.uniform(0.8, 1.05), y + r * math.sin(k * math.tau / n) * rnd.uniform(0.8, 1.05), z)
+               for k in range(n)]
+        low = (x + 0.05, y, z - r * 1.35)
+        face(m, top, lk["rim"], (0, 0, 1), GRASS if grass else STONE)
+        for p, q in zip(top, top[1:] + top[:1]):
+            a, b = [(v[0] + (v[0] - x) * 0.05, v[1] + (v[1] - y) * 0.05, z - r * 0.35) for v in (p, q)]
+            out = (p[0] + q[0] - 2 * x, p[1] + q[1] - 2 * y, 0.0)
+            face(m, (p, q, b, a), mix(soil, rock, 0.3), out, EARTH)
+            face(m, (a, b, low), lighten(rock, rnd.uniform(0, 0.2)), (*out[:2], -0.3), EARTH)
 
 
 def _strip(m, edge, z0, z1, inset, col, glow=0.0):
@@ -486,7 +610,7 @@ def _meadow(m, rnd, taken, rim):
 def lawn(m, rnd, rim):
     """Стриженая трава: травинки по одному треугольнику, у земли темнее, к кончику светлее."""
     low, tones = _rgb(darken(rim, 0.22)), [_rgb(lighten(rim, k)) for k in (0.0, 0.10, 0.20, 0.30)]
-    u, pick, out = rnd.random, rnd.choice, []
+    u, out = rnd.random, []
     k = 0.17                                            # до бордюра
     areas = ((-LEFT + 0.16, -BACK + 0.16, GW + RIGHT - 0.16, -k),
              (-LEFT + 0.16, GH + k, GW + RIGHT - 0.16, GH + FRONT - 0.13),
@@ -499,7 +623,11 @@ def lawn(m, rnd, rim):
             cx, cy = corners[(x > MID[0]) * 2 + (y > MID[1])]
             if (x - cx) * (cx - MID[0]) > 0 and (y - cy) * (cy - MID[1]) > 0 and math.hypot(x - cx, y - cy) > r:
                 continue                                # за скруглённым углом острова
-            a, h, tip = u() * 6.283, 0.05 + 0.055 * u(), pick(tones)
+            if BROOK[0] < x < BROOK[2] and y > BROOK[1]:
+                continue                                # здесь пруд
+            thick = math.sin(x * 1.7 + 1) * math.sin(y * 2.3 + x * 0.6)     # островки травы повыше и посветлее
+            a, h = u() * 6.283, 0.045 + 0.05 * u() + 0.03 * max(0.0, thick)
+            tip = tones[min(3, max(0, int(1.6 + 1.6 * thick + u())))]
             dx, dy = math.cos(a) * 0.017, math.sin(a) * 0.017
             out += (x - dx, y - dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0, x + dx, y + dy, RIM_Z, 0.0, 0.0, 1.0, *low, 0.0,
                     x + dy * 2 * u(), y - dx * 2 * u(), RIM_Z + h, 0.0, 0.0, 1.0, *tip, 0.0)
@@ -896,7 +1024,7 @@ def street_lamp(m, col=INK_2):
 
 
 def sign(m, col):
-    """Вывеска фирмы: шестерёнка на щите."""
+    """Щит с шестерёнкой: знак фирмы."""
     for x in (-0.42, 0.42):
         slab(m, x - 0.05, -0.05, 0, x + 0.05, 0.05, 0.62, "#e9eef6", 0.02, 0.01)
     slab(m, -0.75, -0.06, 0.46, 0.75, 0.06, 1.14, col, 0.12, 0.03, 4, "y")
@@ -905,21 +1033,29 @@ def sign(m, col):
     for i in range(8):
         a = i * math.tau / 8
         ball(m, -0.40 + math.cos(a) * 0.16, 0.075, 0.80 + math.sin(a) * 0.16, (0.036, 0.016, 0.036), "#ffffff", 6, 4)
-    for i, w in enumerate((0.62, 0.42)):
-        slab(m, -0.12, 0.06, 0.84 - i * 0.14, -0.12 + w, 0.085, 0.92 - i * 0.14, "#ffffff", 0.03, 0.008, axis="y")
 
 
 def flag(m, col):
+    """Древко; полотнище рисуется отдельно, см. flag_cloth."""
     spin(m, (0, 0, 0), [(0, 0), (0.13, 0), (0.13, 0.05), (0.025, 0.07), (0.025, 1.6), (0, 1.6)], "#e9eef6", 12)
     ball(m, 0, 0, 1.63, 0.05, GOLD, 10)
-    tail = (*_rgb(col), 0.0)
-    rows = [[], []]
-    for i in range(10):                                 # полотнище волной
-        x, y = 0.02 + i * 0.075, 0.05 * math.sin(i * 0.9)
-        k = 0.05 * 0.9 * math.cos(i * 0.9) / 0.075
-        ln = math.hypot(k, 1)
-        for row, z in zip(rows, (1.54, 1.10)):
-            row.append((x, y, z - i * 0.006, -k / ln, 1 / ln, 0.0) + tail)
+
+
+BOARD = (-0.17, 0.60, 0.80, 0.40)                       # где на щите с шестерёнкой название компании: x, z, ширина, высота
+FLAG_FRAMES, WATER_FRAMES = 24, 16      # кадров в круге: полотнище и вода
+
+
+def flag_cloth(m, col, i):
+    """Полотнище в кадре i: волна бежит от древка и растёт к краю."""
+    tail, rows, ph = (*_rgb(col), 0.0), [[], [], []], i * math.tau / FLAG_FRAMES
+    for k in range(15):
+        u = k / 14
+        a, w = 0.085 * u ** 0.7, u * 7.0 - ph
+        x, y = 0.02 + u * 0.68, a * math.sin(w)
+        slope = 0.085 * 7.0 / 0.68 * u ** 0.7 * math.cos(w)
+        ln = math.hypot(slope, 1)
+        for row, z in zip(rows, (1.54, 1.32, 1.10)):
+            row.append((x, y, z - u * 0.05 + 0.02 * math.sin(w * 0.5 + 1) * u * math.cos(ph), -slope / ln, 1 / ln, 0.0) + tail)
     grid(m, rows)
 
 
@@ -932,12 +1068,113 @@ def fountain(m, stone, trim):
                            (0.21, 0.48)], stone, 24)
     spin(m, (0, 0, 0.58), [(0.22, 0), (0, 0.001)], WATER, 24, glow=0.25)
     spin(m, (0, 0, 0.58), [(0.05, 0), (0.03, 0.14), (0.06, 0.18), (0, 0.24)], trim, 14)
-    for i in range(8):                                  # струйки
-        a = i * math.tau / 8
+
+
+def fountain_water(m, i):
+    """Вода фонтана в кадре i: струи из капель, всплеск наверху и круги в чаше."""
+    f = i / WATER_FRAMES
+    light, foam = "#bff0ff", "#f4fdff"
+
+    def jet(u):                                         # от края верхней чаши до воды внизу
+        return 0.235 + 0.16 * u, 0.60 + 0.16 * u - 0.585 * u * u
+    for k in range(8):
+        a = k * math.tau / 8
         c, s = math.cos(a), math.sin(a)
-        pts = [(c * r, s * r, z) for r, z in ((0.24, 0.60), (0.30, 0.55), (0.35, 0.40), (0.38, 0.18))]
+        pts = [(c * r, s * r, z) for r, z in (jet(q / 6) for q in range(7))]
         for p, q in zip(pts, pts[1:]):
-            tube(m, p, q, 0.014, "#d8f5ff", n=5, glow=0.4)
+            tube(m, p, q, 0.0085, light, n=5, glow=0.4)
+        for j in range(4):
+            u = (j + (f + k * 0.13) % 1) / 4
+            r, z = jet(u)
+            ball(m, c * r, s * r, z, (0.017, 0.017, 0.030), foam, 6, glow=0.5)
+    for k in range(6):                                  # фонтанчик на макушке
+        u, a = (f + k / 6) % 1, k * 2.4
+        ball(m, math.cos(a) * 0.17 * u, math.sin(a) * 0.17 * u, 0.80 + 0.72 * u - 0.92 * u * u, 0.021 * (1 - 0.4 * u), foam, 6,
+             glow=0.5)
+    for k in range(2):                                  # круги по воде
+        u = (f + k / 2) % 1
+        r = 0.30 + 0.15 * u
+        spin(m, (0, 0, 0.174), [(r, 0), (r - 0.018 * (1 - u) - 0.002, 0.004)], foam, 28, glow=0.4)
+
+
+# ------------------------------------------------------------------ ручей с водопадом
+BROOK_X = 8.65                  # на травяных островах он течёт с переднего края здесь
+BROOK = (BROOK_X - 0.52, GH + 0.27, BROOK_X + 0.52, GH + FRONT)         # сколько места занимает на бортике
+FALL_Z = -1.62                  # докуда падает вода
+
+
+def brook(m, rnd):
+    """Прудик на бортике: берег из камней, кувшинки. Сама вода — в brook_water."""
+    x0, y0, x1, y1 = BROOK
+    for i in range(22):
+        a = math.pi * (0.92 + 1.16 * i / 21)
+        x, y = BROOK_X + math.cos(a) * 0.47, y0 + 0.24 + math.sin(a) * 0.21
+        r = rnd.uniform(0.045, 0.075)
+        ball(m, x, y, RIM_Z + 0.01, (r, r * 0.85, r * 0.75), rnd.choice(("#a9adb8", "#c1c5ce", "#8f949f")), 7, 2.5)
+    for s in (-1, 1):                                   # камни у самого слива
+        for y, r in ((y1 - 0.20, 0.075), (y1 - 0.07, 0.095)):
+            ball(m, BROOK_X + s * (0.33 + r * 0.4), y, RIM_Z, (r, r, r * 0.9), "#9a9fab" if r < 0.09 else "#b4b8c2", 8, 2.6)
+    for x, y, r in ((-0.27, 0.20, 0.062), (0.29, 0.25, 0.05)):
+        spin(m, (BROOK_X + x, y0 + y, RIM_Z + 0.022), [(r, 0), (0, 0.004)], LEAVES[1], 12)
+    ball(m, BROOK_X - 0.27, y0 + 0.20, RIM_Z + 0.04, 0.022, "#ff9dbb", 7)
+    for i in range(7):                                  # камыш
+        x, y, h = BROOK_X + 0.40 + (i % 3) * 0.03, y0 + 0.06 + i * 0.022, 0.20 + (i * 5 % 4) * 0.04
+        tube(m, (x, y, RIM_Z), (x + 0.02 * (i % 3 - 1), y, RIM_Z + h), 0.008, LEAVES[2], 0.004, 4)
+        if i % 3 == 0:
+            tube(m, (x, y, RIM_Z + h - 0.06), (x, y, RIM_Z + h), 0.016, "#8a5a36", n=6)
+
+
+def _brook_path():
+    y0, y1 = BROOK[1] + 0.05, BROOK[3]
+    pts = [(y0, 0.0), (y1 - 0.10, 0.0), (y1 - 0.01, -0.006), (y1 + 0.045, -0.05), (y1 + 0.08, -0.14)]
+    pts += [(y1 + 0.095 + 0.012 * i, -0.14 + (FALL_Z + 0.14) * i / 9) for i in range(1, 10)]
+    return pts
+
+
+def brook_water(m, i):
+    """Вода в кадре i: светлые полосы бегут по течению и вниз."""
+    f, path = i / WATER_FRAMES, _brook_path()
+    z0 = RIM_Z + 0.016
+    pond = _rgb("#3fa9de")
+    ring = [(BROOK_X + 0.46 * math.cos(k * math.tau / 26), BROOK[1] + 0.24 + 0.20 * math.sin(k * math.tau / 26)) for k in range(27)]
+    grid(m, ([(x, y, z0, 0.0, 0.0, 1.0, *pond, 0.18) for x, y in ring], [(BROOK_X, BROOK[1] + 0.24, z0, 0.0, 0.0, 1.0, *pond, 0.18)] * 27))
+    for k in range(2):                                  # круги
+        u = (f + k / 2) % 1
+        spin(m, (BROOK_X - 0.05, BROOK[1] + 0.21, z0 + 0.002), [(0.05 + 0.11 * u, 0), (0.045 + 0.11 * u - 0.012 * (1 - u), 0.002)],
+             "#c9f1ff", 18, glow=0.3)
+    # полотно воды: мелкая сетка, цвет каждой вершины — бегущая волна
+    far, rows = [0.0], []
+    for (a, b), (c, d) in zip(path, path[1:]):
+        far.append(far[-1] + math.hypot(c - a, d - b))
+    n, cols, blue, foam = 30, 20, _rgb("#4ab4e6"), _rgb("#f2fcff")
+    for r in range(n + 1):
+        s = far[-1] * r / n
+        k = max(j for j in range(len(far)) if far[j] <= s + 1e-9)
+        k = min(k, len(path) - 2)
+        q = (s - far[k]) / (far[k + 1] - far[k])
+        (a, b), (c, d) = path[k], path[k + 1]
+        y, z, ln = a + (c - a) * q, b + (d - b) * q, math.hypot(c - a, d - b)
+        ny, nz = (b - d) / ln, (c - a) / ln
+        half, row = 0.29 + 0.05 * s / far[-1], []
+        for j in range(cols + 1):
+            v = j / cols * 2 - 1
+            w = math.sin(math.tau * (s * 0.95 - f + 0.45 * math.sin(j * 2.3))) * 0.5 + 0.5
+            w = w ** 3 * (0.75 if j % 3 else 0.35) + 0.55 * max(0.0, abs(v) - 0.72) + 0.5 * max(0.0, s / far[-1] - 0.8) * 5 * 0.6
+            w = min(1.0, w)
+            row.append((BROOK_X + v * half, y + 0.02 * math.cos(v * 9), z0 + 0.004 + z, 0.0, ny, nz,
+                        *(p + (o - p) * w for p, o in zip(blue, foam)), 0.12 + 0.25 * w))
+        rows.append(row)
+    grid(m, rows)
+    y1 = path[-1][0]
+    for k in range(20):                                 # внизу полотно рвётся на капли
+        u = (f + k * 0.618) % 1
+        x = BROOK_X + 0.33 * math.sin(k * 2.7)
+        ball(m, x, y1 + 0.02 * math.sin(k), FALL_Z + 0.10 - 0.62 * u * (0.5 + 0.5 * u), (0.034 * (1 - 0.7 * u), 0.026, 0.075 * (1 - 0.6 * u)),
+             "#d8f5ff", 6, glow=0.35)
+    for k in range(7):                                  # пена на перегибе
+        u = (f + k * 0.37) % 1
+        ball(m, BROOK_X - 0.24 + k * 0.08, BROOK[3] - 0.02 + 0.05 * u, RIM_Z + 0.02 - 0.05 * u * u, 0.022 + 0.014 * math.sin(math.pi * u), "#ffffff", 6,
+             glow=0.4)
 
 
 # ------------------------------------------------------------------ декор: техника
@@ -1205,8 +1442,10 @@ DECOR = {
         (berry_bush, 1.1, -0.9, 0, 1.0, "#ff6b6b"),
         (palm, 1.75, -0.75, 0, 0.9, "#ff9a5c"), (palm, 7.8, -0.9, 0, 1.0, "#6fb08a"), (bush, 13.2, -0.95, 0.5, 0.9),
         (street_lamp, -0.62, 1.0, 0, 1.0), (bench, -0.62, 2.2, _L, 0.95), (berry_bush, -0.6, 6.6, 1.6, 0.9, "#ffffff"),
-        (street_lamp, -0.62, 7.6, 0, 1.0), (tree, -0.5, 9.1, 0.2, 0.6), (fence, 7.0, 9.62, 0, 0.85, 14.2),
-        (fence, 14.64, 4.4, _R, 0.85, 8.6),
+        (street_lamp, -0.62, 7.6, 0, 1.0), (tree, -0.5, 9.1, 0.2, 0.6),
+        # проёмы: вывеска, водопад и киоск
+        (fence, 2.50, 9.62, 0, 0.85, 3.5), (fence, 6.98, 9.62, 0, 0.85, 2.3), (fence, 11.1, 9.62, 0, 0.85, 4.4),
+        (fence, 14.64, 2.70, _R, 0.85, 4.6), (fence, 14.64, 6.95, _R, 0.85, 2.5),
         (berry_bush, 14.2, 9.2, 0, 0.7, "#ffd34e")],
     "company": [
         (sign, 5.0, -0.85, 0, 1.1, "#4f7fe0"), (flag, 3.1, -0.9, 0, 1.0, "#5f8fe0"),
@@ -1270,20 +1509,37 @@ DECOR = {
 
 
 # ------------------------------------------------------------------ рабочие места
-def desk(m, ti, kind):
-    """Стол цвета ранга, а на нём вещи цвета задачи."""
+# вид стола: (столешница, ножки, свечение кромки или None); обычный стол — цвета ранга
+DESKS = {"desk_walnut": ("#6f4426", "#4a2c18", None), "desk_white": ("#ffffff", "#c9d3e2", None),
+         "desk_black": ("#262a36", "#14171f", None), "desk_neon": ("#1c1a3a", "#2c2960", "#ff4fd8")}
+# вид ПК и монитора: (корпус, перед, кнопки и решётки, свечение полоски или None: цвет задачи)
+PCS = {"pc_plain": ("#dfe4ec", "#2c3448", "#c3cbd9", None), "pc_white": ("#ffffff", "#eef3fa", "#9fb0c8", "#8ef0ff"),
+       "pc_pink": ("#ff9dc4", "#ffd3e4", "#ffffff", "#ff4f9a"), "pc_retro": ("#d9c9a3", "#c4b189", "#7a6d52", "#ff9a3c"),
+       "pc_gold": ("#f5b93a", "#7a5a14", "#fff0b8", "#fff3c4")}
+
+
+def desk(m, ti, kind, style="desk_plain", pc_style="pc_plain"):
+    """Стол цвета ранга или купленного вида, а на нём вещи цвета задачи."""
     wood, col, z = look(ti)["desk"], T.TASK[kind], TOP_Z
-    leg = mix(wood, "#8a93a6", 0.35)
-    grain = WOOD_X if THEMES[ti]["floor"] in ("concrete", "wood", "parquet") else 0.0
+    dark = neon = None
+    if style in DESKS:
+        wood, dark, neon = DESKS[style]
+    leg = dark or mix(wood, "#8a93a6", 0.35)
+    grain = WOOD_X if style == "desk_walnut" else 0.0 if dark else WOOD_X if THEMES[ti]["floor"] in ("concrete", "wood", "parquet") else 0.0
     slab(m, 0.08, 0.13, 0, 0.13, 0.60, z - 0.05, leg, 0.02, 0.012, axis="x")
     slab(m, 0.13, 0.14, 0.12, 0.64, 0.17, z - 0.05, mix(wood, col, 0.25), 0.01, 0.005, 1)      # задняя стенка
     slab(m, 0.63, 0.13, 0.02, 0.92, 0.60, z - 0.05, leg, 0.03, 0.012)                           # тумба
     slab(m, 0.02, 0.07, z - 0.045, 0.98, 0.675, z, wood, 0.08, 0.018, 3, glow=grain)
-    stamp(m, proto(desk_things, kind), 0, 0)
+    if neon:                                            # светящаяся кромка и полоски на ножках
+        slab(m, 0.012, 0.062, z - 0.034, 0.988, 0.683, z - 0.014, neon, 0.085, 0.004, 3, glow=0.95)
+        slab(m, 0.075, 0.585, 0.02, 0.135, 0.606, z - 0.06, "#4ff0ff", 0.01, 0.004, 1, "y", glow=0.95)
+        slab(m, 0.625, 0.597, 0.0, 0.925, 0.606, 0.02, "#4ff0ff", 0.004, 0.003, 1, "y", glow=0.95)
+    stamp(m, proto(desk_things, kind, pc_style), 0, 0)
 
 
-def desk_things(m, kind):
+def desk_things(m, kind, pc_style="pc_plain"):
     col, z = T.TASK[kind], TOP_Z
+    frame = "#2c3448" if pc_style == "pc_plain" else PCS[pc_style][0]
     for i in range(2):                                  # ящики цвета задачи
         h = 0.045 + i * 0.17
         slab(m, 0.65, 0.595, h, 0.90, 0.618, h + 0.155, col, 0.02, 0.01, axis="y")
@@ -1292,7 +1548,7 @@ def desk_things(m, kind):
     # монитор
     x0, zs, w, h, y = SCREEN
     spin(m, (x0 + w / 2, 0.24, z), [(0, 0), (0.12, 0), (0.12, 0.012), (0.03, 0.022), (0.022, 0.10)], "#dfe4ec", 20)
-    slab(m, x0 - 0.035, 0.215, zs - 0.035, x0 + w + 0.035, 0.27, zs + h + 0.035, "#2c3448", 0.045, 0.014, 3, "y")
+    slab(m, x0 - 0.035, 0.215, zs - 0.035, x0 + w + 0.035, 0.27, zs + h + 0.035, frame, 0.045, 0.014, 3, "y")
     slab(m, x0 + 0.12, 0.19, zs + 0.08, x0 + w - 0.12, 0.22, zs + h - 0.08, col, 0.04, 0.012, axis="y")
     # коврик, клавиатура по рядам и мышь
     slab(m, 0.27, 0.41, z, 0.83, 0.61, z + 0.006, mix(col, "#2c3448", 0.35), 0.03, 0.002)
@@ -1339,10 +1595,10 @@ PC = (0.99, -0.12, 1.15, 0.34, 0.58)                    # игровой ПК с
 PC_FANS = 48                    # кадров подсветки: за круг цвета вентиляторы делают четыре оборота
 
 
-def pc(m):
+def pc(m, style="pc_plain"):
     """Башня с RTX 5090: правая стенка стеклянная, за ней видно плату и огромную видеокарту."""
     x0, y0, x1, y1, h = PC
-    case, inner = "#262d3f", "#141927"
+    case, inner = ("#262d3f", "#141927") if style == "pc_plain" else (PCS[style][0], darken(PCS[style][0], 0.45))
     for y in (y0 + 0.04, y1 - 0.08):
         slab(m, x0 + 0.01, y, 0, x1 - 0.01, y + 0.04, 0.03, "#11151f", 0.01, 0.005, 1)
     slab(m, x0, y0, 0.025, x0 + 0.05, y1, h, case, 0.012, 0.008, axis="x")                     # глухая стенка
@@ -1365,22 +1621,23 @@ def pc(m):
     slab(m, x, y0 + 0.03, 0.055, x1 - 0.03, y1 - 0.03, 0.105, "#343d52", 0.01, 0.006, 1)        # блок питания
 
 
-def office_pc(m, kind):
+def office_pc(m, kind, style="pc_plain"):
     """Обычный ПК у стола: светлый корпус с полоской цвета задачи, дисковод, кнопка, решётка. Провода с ним."""
     x0, y0, x1, y1, h = PC
-    col, case, dark = T.TASK[kind], "#dfe4ec", "#2c3448"
-    slab(m, x0 + 0.015, y0 + 0.03, 0, x1 - 0.015, y1 - 0.03, 0.03, dark, 0.01, 0.005, 1)
+    case, dark, bits, col = PCS[style]
+    col = col or T.TASK[kind]
+    slab(m, x0 + 0.015, y0 + 0.03, 0, x1 - 0.015, y1 - 0.03, 0.03, "#2c3448", 0.01, 0.005, 1)
     slab(m, x0, y0, 0.025, x1, y1 - 0.02, h, case, 0.018, 0.010)
     slab(m, x0 + 0.004, y1 - 0.03, 0.03, x1 - 0.004, y1, h - 0.006, dark, 0.014, 0.008, axis="y")       # лицо
-    slab(m, x0 + 0.022, y1 - 0.002, 0.47, x1 - 0.022, y1 + 0.004, 0.51, "#c3cbd9", 0.006, 0.002, 1, "y")   # дисковод
+    slab(m, x0 + 0.022, y1 - 0.002, 0.47, x1 - 0.022, y1 + 0.004, 0.51, bits, 0.006, 0.002, 1, "y")   # дисковод
     slab(m, x0 + 0.022, y1 - 0.002, 0.425, x1 - 0.022, y1 + 0.004, 0.445, col, 0.004, 0.002, 1, "y", glow=0.5)
-    spin(m, ((x0 + x1) / 2, y1, 0.36), [(0.026, 0), (0.026, 0.006), (0, 0.008)], "#c3cbd9", 14, "y")
+    spin(m, ((x0 + x1) / 2, y1, 0.36), [(0.026, 0), (0.026, 0.006), (0, 0.008)], bits, 14, "y")
     spin(m, ((x0 + x1) / 2, y1 + 0.007, 0.36), [(0.012, 0), (0, 0.002)], "#7dffb0", 10, "y", 0.95)
     for i in range(5):                                                                          # решётка снизу
-        slab(m, x0 + 0.03, y1 - 0.002, 0.08 + i * 0.036, x1 - 0.03, y1 + 0.003, 0.095 + i * 0.036, "#59647a", 0.004,
+        slab(m, x0 + 0.03, y1 - 0.002, 0.08 + i * 0.036, x1 - 0.03, y1 + 0.003, 0.095 + i * 0.036, mix(dark, bits, 0.35), 0.004,
              0.001, 1, "y")
     for i in range(6):                                                                          # и на боку
-        slab(m, x1 - 0.002, y0 + 0.10 + i * 0.04, 0.33, x1 + 0.0005, y0 + 0.118 + i * 0.04, 0.47, "#97a1b8", 0.005,
+        slab(m, x1 - 0.002, y0 + 0.10 + i * 0.04, 0.33, x1 + 0.0005, y0 + 0.118 + i * 0.04, 0.47, darken(case, 0.28), 0.005,
              0.0005, 1, "x")
     wires(m)
 

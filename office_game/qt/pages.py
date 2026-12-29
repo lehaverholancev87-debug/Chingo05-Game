@@ -357,9 +357,19 @@ class TrialsPage(ScrollPage):
 
 # ------------------------------------------------------------------ карьера
 class CareerPage(ScrollPage):
-    def __init__(self, on_reset):
+    def __init__(self, on_reset, on_rename=None):
         super().__init__()
         lay = self.layout_
+        head = QHBoxLayout()
+        head.setSpacing(T.SP3)
+        head.addWidget(IconLabel("office", T.ACCENT, 26))
+        self.lbl_company = label("", size=14, weight=QFont.DemiBold)
+        head.addWidget(self.lbl_company, 1)
+        self.btn_rename = Button(tr("Переименовать"), "pen", "ghost", tip=tr("Придумать название компании"))
+        self.btn_rename.clicked.connect(lambda: on_rename and on_rename())
+        head.addWidget(self.btn_rename)
+        lay.addLayout(head)
+        lay.addSpacing(T.SP4)
         section_head(lay, tr("Путь к вершине"), tr("Каждый новый ранг даёт +10% к доходу навсегда и новый вид офиса."))
         box = Card(fill=T.SURFACE_2, border=T.BORDER_SOFT)
         bl = QVBoxLayout(box)
@@ -411,6 +421,7 @@ class CareerPage(ScrollPage):
         self._shown = None                  # язык и числа, которые сейчас на экране
 
     def refresh(self, w):
+        self.lbl_company.setText(w.company_name)
         look = (i18n.language(), w.rank_index, w.total_earned, w.delivered, w.fast_delivered, len(w.bots), len(w.desks),
                 w.income_mult, w.move_mult, w.work_mult, w.spawn_interval)
         if look == self._shown:

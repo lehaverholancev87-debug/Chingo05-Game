@@ -6,17 +6,19 @@ import json
 import os
 
 from ..paths import DATA_DIR
+from . import palettes
 
 # ключ: (значение по умолчанию, допустимые значения или (min, max) для целых)
 SPEC = {
     "fullscreen": (False, (False, True)),
     "ui_scale": (100, (90, 100, 110, 125)),
+    "palette": (palettes.DEFAULT, tuple(palettes.PALETTES)),     # цвета интерфейса, действуют с запуска
     "editor_font": (11, range(10, 19)),
     "fps": (0, (0, 30, 60, 120)),       # 0 — без ограничения
     "show_fps": (False, (False, True)),
     "autosave": (20, (10, 20, 60)),
-    "sound": (60, (0, 30, 60, 100)),    # громкость в процентах, 0 — без звука
-    "music": (30, (0, 30, 60, 100)),    # громкость музыки, отдельно от сигналов
+    "sound": (60, range(101)),          # громкость в процентах, 0 — без звука
+    "music": (30, range(101)),          # громкость музыки, отдельно от сигналов
     "animations": (True, (False, True)),
     "language": ("auto", ("auto", "ru", "en")),       # auto: язык системы
     "intro_seen": (False, (False, True)),   # знакомство с игрой уже показали
@@ -49,6 +51,7 @@ class Settings:
     def __init__(self, path):
         self.path = path
         self.values = dict(DEFAULTS)
+        self.unsaved = False            # есть значение, которое ещё не записали в файл
         self.load()
 
     def load(self):
@@ -71,21 +74,29 @@ class Settings:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.values, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
+        self.unsaved = False
+
+    def flush(self):
+        """Записать то, что set() оставил на потом."""
+        if self.unsaved:
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def __getitem__(self, key):
         return self.values[key]
 
-    def set(self, key, value):
-        """Поменять значение и записать файл. True, если значение изменилось."""
+    def set(self, key, value, write=True):
+        """Поменять значение и записать файл. True, если значение изменилось. write=False: записать позже, в flush()."""
         if not valid(key, value):
             raise ValueError(f"{key}={value!r}")
         if self.values[key] == value:
             return False
         self.values[key] = value
-        try:
-            self.save()
-        except OSError:
-            pass
+        self.unsaved = True
+        if write:
+            self.flush()
         return True
 
     def reset(self):
