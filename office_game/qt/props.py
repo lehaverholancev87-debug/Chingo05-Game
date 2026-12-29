@@ -187,7 +187,7 @@ def _live_ball(p, t, a, odd):
     p.rotate(0 if a is None else a * 260 * math.exp(-a * 0.7))
     O.ellipse(p, -10, -10, 20, 20, O.rgrad(-3, -4, 15, O.qc("#ff9d8a"), O.qc("#d9433f")), O.pen("#8f2626", 0.8))
     p.setPen(O.pen("#ffffff", 2))
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(O.NO_BRUSH)
     p.drawArc(QRectF(-16, -10, 20, 20), -58 * 16, 116 * 16)
     p.drawArc(QRectF(-4, -10, 20, 20), 122 * 16, 116 * 16)
     p.restore()
@@ -195,7 +195,7 @@ def _live_ball(p, t, a, odd):
 
 def _live_lamp(p, t, a, odd):
     if not odd:                                                 # горит, пока не выключат
-        p.setPen(Qt.NoPen)
+        p.setPen(O.NO_PEN)
         p.setBrush(O.halo(0, -40, 34, "#ffe3a0", 0.55))
         p.drawEllipse(QPointF(0, -40), 34, 30)
     p.setPen(O.pen("#8c6a35", 0.7))
@@ -218,7 +218,7 @@ def _live_gramophone(p, t, a, odd):
     O.ellipse(p, -3, -16, 6, 2, O.qc("#ff6b6b"))
     if a is None:
         return
-    p.setFont(O.font(13, QFont.Bold))
+    p.setFont(O.font(13, O.BOLD))
     for i in range(3):
         k = a / REACT * 1.4 - i * 0.2
         if 0 < k < 1:
@@ -228,7 +228,7 @@ def _live_gramophone(p, t, a, odd):
 
 def _live_aquarium(p, t, a, odd):
     speed = 0.0 if a is None else 5 * a * math.exp(-a)
-    p.setPen(Qt.NoPen)
+    p.setPen(O.NO_PEN)
     for i, col in enumerate(("#ff9f43", "#ff6b8b", "#ffe066")):
         ph = t * (0.5 + i * 0.13) + i * 2.1 + speed
         x, y, s = math.sin(ph) * 11, -30 + i * 6 + math.sin(t * 2 + i), 1 if math.cos(ph) > 0 else -1
@@ -249,7 +249,7 @@ def _live_arcade(p, t, a, odd):
     step = int(t * (2 if a is None else 12))
     cols = ("#ff6b6b", "#ffd84d", "#4ecdc4", "#ff86bd")
     O.rrect(p, -12, -48, 24, 6.5, 2, O.qc(cols[step % 4] if a is not None else "#ffd84d"))
-    p.setPen(Qt.NoPen)
+    p.setPen(O.NO_PEN)
     for i in range(3):
         p.setBrush(O.qc(cols[(step + i) % 4]))
         p.drawEllipse(QPointF(1 + i * 4.4, -18), 1.5, 1.2)

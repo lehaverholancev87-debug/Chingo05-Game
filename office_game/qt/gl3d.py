@@ -22,8 +22,8 @@ import types
 from array import array
 
 from PySide6.QtCore import QAbstractEventDispatcher, QCoreApplication, QSize
-from PySide6.QtGui import (QColor, QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QVector2D,
-                           QVector3D, QVector4D)
+from PySide6.QtGui import (QColor, QImage, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QSurfaceFormat, QVector3D,
+                           QVector4D)
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat,
                               QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture, QOpenGLTimerQuery,
                               QOpenGLVertexArrayObject)
@@ -31,6 +31,7 @@ from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject, QOpenGLFr
 from ..i18n import tr
 
 MAX_LIGHTS = 8
+LIGHT_POS, LIGHT_COLOR = ([f"uLight{what}[{i}]" for i in range(MAX_LIGHTS)] for what in ("Pos", "Color"))
 # Больше точек не считаем (по качеству): на огромном экране кадр растянется, зато слабая видеокарта успеет.
 MAX_PIXELS = (2560 * 1440, 2560 * 1440, 3840 * 2160)
 
@@ -120,7 +121,6 @@ vec3 unpack(float w) {
     return normalize(n);
 }
 """
-
 
 
 def _spiral(name, n):
@@ -594,14 +594,15 @@ def place(x=0.0, y=0.0, z=0.0, turn=0.0, scale=None, roll=0.0, pitch=0.0, on=Non
     if pitch:
         m.rotate(pitch, 1, 0, 0)
     if scale is not None:
-        m.scale(*(scale if isinstance(scale, tuple) else (scale,) * 3))
+        if isinstance(scale, tuple):
+            m.scale(*scale)
+        else:
+            m.scale(scale)
     return m
 
 
 WHITE = QVector4D(1, 1, 1, 1)
-
-
-_row = struct.Struct("24f").pack
+_row = struct.Struct("21f12x").pack
 
 
 class Draw:
@@ -617,7 +618,7 @@ class Draw:
         """Матрица, цвет и блеск байтами."""
         hit = self._raw
         if hit is None:
-            hit = self._raw = _row(*self.model.data(), *self.tint.toTuple(), self.gloss, 0.0, 0.0, 0.0)
+            hit = self._raw = _row(*self.model.data(), *self.tint.toTuple(), self.gloss)
         return hit
 
 
@@ -652,11 +653,19 @@ class Program:
             self.last[name] = value
             self.pr.setUniformValue1f(self.at(name), value)
 
-    def set(self, name, value):
-        """Вектор или матрица."""
+    def vec(self, name, *value):
+        """Вектор из 2-4 чисел."""
         if self.last.get(name) != value:
             self.last[name] = value
-            self.pr.setUniformValue(self.at(name), value)
+            self.pr.setUniformValue(self.at(name), *value)
+
+    def matrix(self, name, value):
+        """Матрица. True, если она новая."""
+        if self.last.get(name) == value:
+            return False
+        self.last[name] = value
+        self.pr.setUniformValue(self.at(name), value)
+        return True
 
 
 class Target:
@@ -848,9 +857,9 @@ class Workshop:
 
     def _yield(self, *_trace):
         """Вызывается на входе в каждую функцию, которая строит модель в фоновом потоке."""
-        if self.busy and not self.urgent and time.perf_counter() >= self.grace:
-            if not self.free.wait(self.WAIT_S):
-                self.grace = time.perf_counter() + self.GRACE_S
+        if (self.busy and not self.urgent and time.perf_counter() >= self.grace
+                and not self.free.wait(self.WAIT_S)):
+            self.grace = time.perf_counter() + self.GRACE_S
 
     def add(self, key, build):
         with self.lock:
@@ -1139,7 +1148,7 @@ class Device:
         return out[:first_clear], out[first_clear:]
 
     def _draw(self, pr, groups, shadow=False):
-        draw, set_base, base_at = self.gx.glDrawArraysInstanced, pr.pr.setUniformValue1i, pr.at("uBase")
+        draw, set_base, base_at = self.gx.glDrawArraysInstanced, self.gl.glUniform1i, pr.at("uBase")
         pool = textured = None
         for (n, first, size), tex, casts, base, count in groups:
             if shadow:
@@ -1176,7 +1185,7 @@ class Device:
         gl.glViewport(0, 0, tg.geom.width(), tg.geom.height())
         gl.glClear(GL_COLOR | GL_DEPTH)
         self.geom.bind()
-        self.geom.set("uViewProj", view_proj)
+        self.geom.matrix("uViewProj", view_proj)
         self._draw(self.geom, groups)
         gl.glDisable(GL_DEPTH_TEST)
         self.empty.bind()
@@ -1184,15 +1193,15 @@ class Device:
         x, w = view_proj.row(0), view_proj.row(3)
         skew = QVector3D.dotProduct(x.toVector3D(), w.toVector3D())
         self.occlusion.bind()
-        self.occlusion.set("uDepth", w)
+        self.occlusion.vec("uDepth", *w.toTuple())
         self.occlusion.float("uScale", math.sqrt(max(0.0, x.toVector3D().lengthSquared() - skew * skew))
                              * tg.geom.width() / 2)
         self.occlusion.int("uCount", AO_SAMPLES[self.quality])
         self._screen(tg.ao[0])
         self.blur.bind()
-        for src, dst, step in ((0, 1, (1, 0)), (1, 0, (0, 1))):
+        for src, dst, step in ((0, 1, (1.0, 0.0)), (1, 0, (0.0, 1.0))):
             self._bind(T_AO, tg.ao[src].texture())
-            self.blur.set("uStep", QVector2D(*step))
+            self.blur.vec("uStep", *step)
             self._screen(tg.ao[dst])
         self._bind(T_AO, tg.ao[0].texture())
         gl.glEnable(GL_DEPTH_TEST)
@@ -1207,7 +1216,7 @@ class Device:
 
         def step(src, dst, gain):
             gl.glBindTexture(GL_TEXTURE_2D, src)
-            pr.set("uPixel", QVector2D(1 / dst.width(), 1 / dst.height()))
+            pr.vec("uPixel", 1 / dst.width(), 1 / dst.height())
             pr.float("uGain", gain)
             self._screen(dst)
         src = tg.geom.textures()[1]
@@ -1258,7 +1267,7 @@ class Device:
         gl.glClear(GL_COLOR | GL_DEPTH)
         gl.glClearColor(0, 0, 0, 0)
         self.depth.bind()
-        self.depth.set("uSunProj", sun_proj)
+        self.depth.matrix("uSunProj", sun_proj)
         self._draw(self.depth, opaque, shadow=True)
         if tg.geom is not None:
             self._corners(tg, view_proj, opaque)
@@ -1269,21 +1278,21 @@ class Device:
         gl.glClear(GL_COLOR | GL_DEPTH)
         pr = self.main
         pr.bind()
-        pr.set("uViewProj", view_proj)
-        pr.set("uSunProj", sun_proj)
-        pr.set("uSunNormal", sun_proj.normalMatrix())
-        pr.set("uEye", QVector3D(*eye))
-        pr.set("uSunDir", QVector3D(*sun_dir))
-        pr.set("uBounce", QVector3D(*lin(bounce)))
+        pr.matrix("uViewProj", view_proj)
+        if pr.matrix("uSunProj", sun_proj):
+            pr.matrix("uSunNormal", sun_proj.normalMatrix())
+            pr.vec("uSunScale", *(sun_proj.row(i).toVector3D().length() / 2 for i in range(3)))
+        pr.vec("uEye", *map(float, eye))
+        pr.vec("uSunDir", *map(float, sun_dir))
+        pr.vec("uBounce", *lin(bounce))
         pr.int("uFine", int(self.quality == 2))
-        pr.set("uSunScale", QVector3D(*(sun_proj.row(i).toVector3D().length() / 2 for i in range(3))))
-        pr.set("uSoft", QVector3D(*SHADOW_SOFT, SHADOW_GROW))
+        pr.vec("uSoft", *SHADOW_SOFT, SHADOW_GROW)
         pr.float("uAOScale", 0.5 if tg.geom is not None else 0.0)
         lights = lights[:MAX_LIGHTS]
         pr.int("uLights", len(lights))
         for i, (pos, power, col) in enumerate(lights):
-            pr.set(f"uLightPos[{i}]", QVector4D(*pos, power))
-            pr.set(f"uLightColor[{i}]", QVector3D(*lin(col)))
+            pr.vec(LIGHT_POS[i], *map(float, pos), float(power))
+            pr.vec(LIGHT_COLOR[i], *lin(col))
         self._bind(T_SHADOW, self.shadow_tex.textureId())
         self._bind(T_BLOCK, self.home.shadow.texture())
         gl.glEnable(GL_BLEND)

@@ -868,7 +868,6 @@ class InfoCard(QWidget):
         p.setPen(S.qc(color))
         p.drawText(QRectF(x, r.bottom() - 26, wrap, 18), Qt.AlignLeft | Qt.AlignVCenter, line)
 
-
     def _paint_effects(self, p, x, y, right, key):
         """Строка «что изменится»: сейчас → после покупки."""
         fm = QFontMetrics(self.f_small)

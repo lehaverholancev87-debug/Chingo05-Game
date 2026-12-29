@@ -618,7 +618,7 @@ class App(QWidget):
         # что обновляется не каждый кадр: [когда снова, раз в сколько секунд, что]
         self._chores = [[0.0, s, fn] for s, fn in (
             (0.03, self.refresh_debug), (0.06, self.refresh_top), (0.2, self._refresh_open),
-            (0.2, self.refresh_menu), (0.2, self._refresh_hover), (0.5, self._count_fps),
+            (0.2, self.refresh_menu), (0.2, self.desk.refresh_hover), (0.5, self._count_fps),
             (1.0, self.desk.check_gpu))]
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self.autosave)
@@ -1180,7 +1180,7 @@ class App(QWidget):
             self.logq.queue.clear()
         for con in self.consoles:
             con.add([(t, k, s if k == "hint" else None) for t, k, _, s in items])
-        for text, kind, line, script in items:
+        for _, kind, line, script in items:
             if kind != "error":
                 continue
             self.sounds.play("error")
@@ -1425,6 +1425,12 @@ class App(QWidget):
         m.setAttribute(Qt.WA_TranslucentBackground)      # иначе за скруглёнными углами видны квадратные
         return m
 
+    @staticmethod
+    def _popup(m, btn, gap):
+        """Показать меню над кнопкой и дождаться выбора."""
+        m.exec(btn.mapToGlobal(QPoint(0, -m.sizeHint().height() - gap)))
+        m.deleteLater()                 # иначе каждое открытое меню живёт до конца игры
+
     def new_script(self, bot_id=None):
         """Новое окно кода. bot_id: окно отдельного бота, в нём копия main, чтобы бот не остался без дела."""
         if not self.home.has("windows"):
@@ -1481,7 +1487,7 @@ class App(QWidget):
                 tr("Бот {n}", n=i)
             act = m.addAction(icons.icon("check" if i == cw.bot_id else "bot", self.bot_color(i)), text)
             act.triggered.connect(lambda _=False, i=i: self.assign_bot(cw, i))
-        m.exec(cw.btn_bot.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
+        self._popup(m, cw.btn_bot, 4)
 
     def show_new_menu(self):
         """«+» на нижней полосе: новое окно для всех или для одного бота."""
@@ -1489,7 +1495,7 @@ class App(QWidget):
         if not self.home.has("windows"):
             act = m.addAction(icons.icon("lock", T.MUTED), tr("Новые окна: купите «Окна кода» в магазине"))
             act.triggered.connect(lambda: self.panels["shop"].show())
-            m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
+            self._popup(m, self.codebar.btn_new, 6)
             return
         act = m.addAction(icons.icon("code", T.ACCENT), tr("Новое окно кода"))
         act.setShortcut(QKeySequence("Ctrl+N"))
@@ -1503,7 +1509,7 @@ class App(QWidget):
             else:
                 act = m.addAction(icons.icon("bot", self.bot_color(i)), tr("Отдельное окно для бота {n}", n=i))
                 act.triggered.connect(lambda _=False, i=i: self.new_script(i))
-        m.exec(self.codebar.btn_new.mapToGlobal(QPoint(0, -m.sizeHint().height() - 6)))
+        self._popup(m, self.codebar.btn_new, 6)
 
     # ------------------------------------------------------------ цвета роботов
     def bot_color(self, bot_id):
@@ -1996,9 +2002,6 @@ class App(QWidget):
             self.bots_page.refresh(self.home)
         if self.panels["help"].visible:
             self.refresh_help()
-
-    def _refresh_hover(self):
-        self.desk.refresh_hover()
 
     def _presented(self):
         """Кадр показан: назначаем следующий."""

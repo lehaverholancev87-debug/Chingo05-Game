@@ -198,6 +198,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         self._facing = {}               # id бота -> куда смотрит сейчас (угол)
         self._aside = {}                # id бота -> насколько он отступил от своей точки
         self._layout = None             # что где стоит: пока не изменилось, всё ниже в силе
+        self._slots = []                # свободные места под столы
         self._at, self._rects = {}, []                  # клетка -> (что, номер) и мебель: (x0, y0, x1, y1)
         self._nearby, self._stands, self._paths = {}, {}, {}
         self._hold = {}                 # id бота -> где папка в его руках: (x, y, z, поворот)
@@ -337,7 +338,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         p.restore()
 
     def _mesh(self, *key):
-        return self.dev.mesh(key, lambda: _model(key))
+        return self.dev.meshes.get(key) or self.dev.mesh(key, lambda: _model(key))
 
     def _shape(self, name):
         return self._mesh("shape", name)
@@ -398,16 +399,15 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _scene(self, world, frac, t, tick, hover):
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
         worn = self._worn(world)
-        self._arrange(world)
+        things, slots = self._arrange(world)
         shape, still = self._shape, self._keep(("still", ti), lambda: [Draw(self._mesh("island", ti), gloss=0.12)])
         solid, clear, lights = [], [], []
         if self.preview_grid:
             clear += self._keep(("grid",), self._cell_grid)
-        for x, y in world.free_slots():
-            clear.append(self._keep(("slot", ti, x, y), lambda: Draw(
-                shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0)))
+        clear += self._keep(("slots", ti), lambda: [Draw(
+            shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0) for x, y in slots])
         show = world, frac, tick, t, ti, worn
-        for what, i, x, y in world.things():
+        for what, i, x, y in things:
             self._add_thing(solid, clear, lights, show, what, i, x, y)
         if self.ghost is not None:
             self._add_ghost(solid, clear, lights, show)
@@ -441,18 +441,20 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     # --- предметы: где стоят, как отвечают на щелчок и как их переносят ---
     def _arrange(self, world):
-        """Заметить перестановку: старые места мебели, пути и готовые Draw больше не годятся."""
+        """Заметить перестановку: старые места мебели, пути и готовые Draw больше не годятся.
+        Возвращает, что где стоит и куда встанут новые столы."""
         things = world.things()
         key = things, [world.decor[i]["key"] for what, i, _, _ in things if what == "decor"]
         if key == self._layout:
-            return
-        self._layout = key
+            return things, self._slots
+        self._layout, self._slots = key, world.free_slots()
         self._at = {(x, y): (what, i) for what, i, x, y in things}
         self._rects = [r for what, i, x, y in things
                        for r in self._solid_rects(what, x, y, world.decor[i]["key"] if what == "decor" else None)]
         for cache in (self._nearby, self._stands, self._paths):
             cache.clear()
         self._kept = {k: v for k, v in self._kept.items() if k[0] in ("still", "moving", "grid")}
+        return things, self._slots
 
     def _cell_grid(self):
         return [Draw(self._shape("tile"), place(x, y), tint("#ffffff", 0.30 if (x + y) % 2 else 0.14), gloss=0)
@@ -460,14 +462,18 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def _add_thing(self, solid, clear, lights, show, what, i, x, y):
         """Предмет на своём месте: после щелчка пружинит, а пока его переносят, стоит прозрачный."""
+        moved = self.ghost is not None and self.ghost[:2] == (what, i)
+        age = self._poked(what, i, show[3]) if what != "decor" else None            # декор отвечает по-своему
+        if age is None and not moved:
+            self._thing(solid, clear, lights, show, what, i, x, y)
+            return
         s, c, glow = [], [], []
         self._thing(s, c, glow, show, what, i, x, y)
-        age = self._poked(what, i, show[3])
-        if age is not None and what != "decor":         # декор отвечает по-своему
+        if age is not None:
             k = 1 - 0.13 * math.sin(age * 16) * math.exp(-age * 4.5)
             m = place(x + 0.5, y + 0.5, scale=(2 - k, 2 - k, k)) * place(-0.5 - x, -0.5 - y)
             s, c = self._changed(s, m), self._changed(c, m)
-        if self.ghost is not None and self.ghost[:2] == (what, i):
+        if moved:
             clear += self._changed(s, None, QVector4D(1, 1, 1, 0.22), False)
             return
         solid += s
@@ -541,9 +547,8 @@ class Office3DRenderer(IsoOfficeRenderer):
         if self._working(desk.user):
             col, c = T.TASK[kind], desk.user.cmd
             n = int(t * 0.42 / CODE_ROWS * CODE_STEPS * 5 + x * 7) % CODE_STEPS          # код бежит вверх
-            solid.append(Draw(self._mesh("code", n), idle.model,
-                              tex=self.dev.texture(("code", kind), lambda: self._code_picture(kind)), shadow=False,
-                              gloss=0))
+            tex = self.dev.texture(("code", kind), lambda: self._code_picture(kind))
+            solid.append(Draw(self._mesh("code", n), idle.model, tex=tex, shadow=False, gloss=0))
             pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
             solid.append(track)
             solid.append(Draw(self._shape("card"), place(sx + 0.04, sy + 0.006, sz + 0.035,
@@ -585,7 +590,7 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _add_pc(self, solid, clear, kind, x, y, t, worn, rtx):
         """ПК с проводами справа от стола: обычный, а после покупки с RTX 5090."""
         x0, y0, x1, y1, h = M.PC
-        at, shine = place(x, y), 0.9 if worn[1] == "pc_gold" else 0.35
+        at, shine = self._keep(("at", x, y), lambda: place(x, y)), 0.9 if worn[1] == "pc_gold" else 0.35
         if not rtx:
             solid.append(self._keep(("office_pc", x, y, kind, worn), lambda: Draw(
                 self._mesh(*self._pc_key(("office_pc", kind), worn)), at, gloss=shine)))
@@ -594,7 +599,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         solid.append(self._keep(("pc", x, y, worn), lambda: Draw(self._mesh(*self._pc_key(("pc",), worn)), at,
                                                                  gloss=max(0.6, shine))))
         i = int(t * 14 + x * 5 + y * 3) % M.PC_FANS
-        solid.append(Draw(self._mesh("pc_fans", i), at, shadow=False, gloss=0))
+        solid.append(self._keep(("pc_fans", x, y, i), lambda: Draw(self._mesh("pc_fans", i), at, shadow=False, gloss=0)))
         clear.append(self._keep(("pcglass", x, y), lambda: Draw(
             self._shape("card"), at * place(x1, y0 + 0.02, 0.05, math.pi / 2, scale=(y1 - y0 - 0.04, 1.0, h - 0.075)),
             _tint("#bfe9ff", 0.10), shadow=False, gloss=1.0)))
@@ -649,6 +654,14 @@ class Office3DRenderer(IsoOfficeRenderer):
         solid.append(self._keep(("tray", x, y), lambda: Draw(self._mesh("tray", "in"), place(x, y), gloss=0.35)))
         _, tasks, room = split_tasks(world)[n]
         poked = self._poked("inbox", n, t)
+        if poked is None and all(tick - task.created >= 7 for task in tasks):       # все папки лежат спокойно
+            kinds = room, [task.kind for task in tasks]
+            hit = self._kept.get(("papers", x, y))
+            if hit is None or hit[0] != kinds:
+                hit = self._kept["papers", x, y] = kinds, [
+                    Draw(self._folder(kind), place(*self._paper(x, y, i, room))) for i, kind in enumerate(kinds[1])]
+            solid += hit[1]
+            tasks = ()
         for i, task in enumerate(tasks):
             px, py, pz, turn = self._paper(x, y, i, room)
             k = (tick - task.created) / 7
@@ -737,7 +750,7 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def _add_decor(self, solid, clear, lights, key, i, x, y, t):
         """Предмет для красоты: сам по себе почти стоит, а на щелчок отвечает каждый по-своему."""
-        at, glow = place(x + 0.5, y + D.DECOR_Y), self._shape("glow")
+        at, glow = self._keep(("decor", x, y), lambda: place(x + 0.5, y + D.DECOR_Y)), self._shape("glow")
         age, odd = self._poked("decor", i, t, REACT), self._pokes.get(("decor", i), (0, 0))[1] % 2
         calm = t if self.moments.on else 0.0            # без анимаций всё замирает
         fade = 0.0 if age is None else math.exp(-age * 1.6)
@@ -818,23 +831,28 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def _add_shop(self, solid, clear, lights, t):
         """Киоск магазина на правом бортике: огоньки на навесе бегут, а от щелчка всё пляшет."""
-        at = self._keep(("moving", "shop"), lambda: place(*D.SHOP_AT, M.RIM_Z, scale=D.SHOP_SCALE))
-        solid.append(self._keep(("moving", "kiosk"), lambda: self._prop("kiosk", at)))
         age = self._poked("shop", 0, t, 1.4)
-        k = 0.0 if age is None else math.sin(age * 15) * math.exp(-age * 3)
+        if age is None:
+            step = int(t * 1.5) % 2 if self.moments.on else 0
+            solid += self._keep(("moving", "shop", step), lambda: self._shop_parts(0.0, step))
+            return
+        solid += self._shop_parts(math.sin(age * 15) * math.exp(-age * 3), int(t * 12) % 2)
+        lights.append(((D.SHOP_AT[0] - 0.1, D.SHOP_AT[1] + 0.5, 0.9), 1.6 * (1 - age / 1.4), "#ffd97a"))
+
+    def _shop_parts(self, k, step):
+        """Киоск по частям; k — насколько навес качнулся, step — какие огоньки горят: чётные или нечётные."""
+        at = place(*D.SHOP_AT, M.RIM_Z, scale=D.SHOP_SCALE)
         top = place(0, 0, 0.88 + 0.05 * max(0.0, k), roll=3.5 * k, scale=(1 - 0.05 * k, 1.0, 1 + 0.5 * k), on=at)
-        solid.append(self._prop("awning", top))
         x, z, w, h = D.SHOP_ICON
-        solid.append(Draw(self._shape("photo"), place(x, 0.064, z - 0.88, scale=(w, 1.0, h), on=top), shadow=False, gloss=0,
-                          tex=self.dev.texture(("shop",), self._shop_picture)))
-        step = int(t * 12) if age is not None else int(t * 1.5) if self.moments.on else 0
+        parts = [self._prop("kiosk", at), self._prop("awning", top),
+                 Draw(self._shape("photo"), place(x, 0.064, z - 0.88, scale=(w, 1.0, h), on=top), shadow=False, gloss=0,
+                      tex=self.dev.texture(("shop",), self._shop_picture))]
         for i in range(D.LIGHTS):
             lit = (i + step) % 2 == 0
             col = ("#ffe08a", "#ff8ab8", "#8ef0ff", "#a8ff9e", "#ffe08a")[i]
-            solid.append(Draw(self._shape("glow"), place((i / (D.LIGHTS - 1) - 0.5) * D.SHOP_W, D.SHOP_D / 2 + 0.06, 0.012, scale=0.024, on=top),
+            parts.append(Draw(self._shape("glow"), place((i / (D.LIGHTS - 1) - 0.5) * D.SHOP_W, D.SHOP_D / 2 + 0.06, 0.012, scale=0.024, on=top),
                               _tint(col if lit else darken(col, 0.55)), shadow=False))
-        if age is not None:
-            lights.append(((D.SHOP_AT[0] - 0.1, D.SHOP_AT[1] + 0.5, 0.9), 1.6 * (1 - age / 1.4), "#ffd97a"))
+        return parts
 
     def _shop_picture(self):
         img, q = self._picture(208, 176, "#ffcf4a")
@@ -844,18 +862,11 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def _add_sign(self, solid, ti, name, t):
         """Вывеска с названием компании на переднем бортике."""
-        at, age = place(*D.SIGN_AT, M.RIM_Z), self._poked("sign", 0, t, 1.4)
-        if age is not None:
-            k = math.sin(age * 14) * math.exp(-age * 3)
-            at = place(0, 0, 0.03 * abs(k), scale=(1.0, 1.0, 1 + 0.08 * k), roll=3 * k, on=at)
-            solid.append(self._prop("sign", at))
+        age = self._poked("sign", 0, t, 1.4)
+        if age is None:
+            solid += self._keep(("moving", "sign", name), lambda: self._sign_parts(name))
         else:
-            solid.append(self._keep(("moving", "sign"), lambda: self._prop("sign", at)))
-        x, z, w, h = D.SIGN_TEXT
-        blink = age is not None and int(age * 9) % 2 == 0
-        solid.append(Draw(self._shape("photo"), place(x, 0.036, z, scale=(w, 1.0, h), on=at),
-                          _tint("#ffd97a") if blink else G.WHITE, shadow=False, gloss=0,
-                          tex=self.dev.texture(("sign", name), lambda: self._sign_picture(name, w / h, "#24304d"))))
+            solid += self._sign_parts(name, math.sin(age * 14) * math.exp(-age * 3), int(age * 9) % 2 == 0)
         big = M.board(ti)
         if big:                                         # у «Компании» есть ещё и щит на заднем крае
             x, y, turn, size, col = big
@@ -863,6 +874,15 @@ class Office3DRenderer(IsoOfficeRenderer):
             solid.append(self._keep(("moving", "board", ti, name), lambda: Draw(
                 self._shape("photo"), place(x, y, M.RIM_Z, turn, size) * place(bx, 0.070, bz, scale=(w, 1.0, h)), shadow=False, gloss=0,
                 tex=self.dev.texture(("board", name), lambda: self._sign_picture(name, w / h, darken(col, 0.34), "#ffffff")))))
+
+    def _sign_parts(self, name, k=0.0, blink=False):
+        """Доска и надпись; k — насколько вывеска качнулась."""
+        at = place(0, 0, 0.03 * abs(k), scale=(1.0, 1.0, 1 + 0.08 * k), roll=3 * k, on=place(*D.SIGN_AT, M.RIM_Z))
+        x, z, w, h = D.SIGN_TEXT
+        return [self._prop("sign", at),
+                Draw(self._shape("photo"), place(x, 0.036, z, scale=(w, 1.0, h), on=at),
+                     _tint("#ffd97a") if blink else G.WHITE, shadow=False, gloss=0,
+                     tex=self.dev.texture(("sign", name), lambda: self._sign_picture(name, w / h, "#24304d")))]
 
     def _sign_picture(self, name, wide, bg, ink="#fff3d0"):
         """Название компании на картинке, которая в wide раз шире своей высоты; длинное — мельче."""
@@ -892,8 +912,10 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def landmark_at(self, x, y):
         """Что на бортике под точкой картинки: "shop", "sign" или None."""
-        w, d, k = D.SHOP_W / 2 * D.SHOP_SCALE + 0.03, D.SHOP_D / 2 * D.SHOP_SCALE + 0.04, D.SHOP_SCALE
-        for name, (cx, cy), w, d, h in (("sign", D.SIGN_AT, D.SIGN_W / 2, 0.04, D.SIGN_H), ("shop", D.SHOP_AT, w, d, D.SHOP_H * k)):
+        k = D.SHOP_SCALE
+        for name, (cx, cy), w, d, h in (
+                ("sign", D.SIGN_AT, D.SIGN_W / 2, 0.04, D.SIGN_H),
+                ("shop", D.SHOP_AT, D.SHOP_W / 2 * k + 0.03, D.SHOP_D / 2 * k + 0.04, D.SHOP_H * k)):
             pts = sorted(self.project(cx + a * w, cy + b * d, M.RIM_Z + c * h) for a in (-1, 1) for b in (-1, 1) for c in (0, 1))
             if _inside(x, y, pts):
                 return name

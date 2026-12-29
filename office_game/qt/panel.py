@@ -7,7 +7,7 @@
 при закрытии сжимается обратно; анимацию можно прервать на полпути."""
 
 from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QFont, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QGraphicsEffect, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..i18n import tr
@@ -86,6 +86,7 @@ class Panel(QWidget):
         self._t = 0.0                    # 0 — скрыто, 1 — показано (анимация)
         self._anim = None
         self._effect = None
+        self._frame = (None, None)       # (какой край окна рисовали последним, его готовая картинка)
         self.title_dblclick = None
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_NoSystemBackground)
@@ -210,7 +211,7 @@ class Panel(QWidget):
     def _animate_to(self, target):
         if self._anim is not None:
             self._anim.stop()
-            self._anim = None
+            self._drop_anim()
         if not self.anim_on:
             self._set_t(target)
             self._anim_done()
@@ -234,8 +235,14 @@ class Panel(QWidget):
         if self._effect is not None:
             self._effect.set_t(self._t)
 
+    def _drop_anim(self):
+        """Забыть отыгравшую анимацию: сам Qt хранил бы их все, пока живо окно."""
+        if self._anim is not None:
+            self._anim.deleteLater()
+            self._anim = None
+
     def _anim_done(self):
-        self._anim = None
+        self._drop_anim()
         if self._effect is not None:
             self.setGraphicsEffect(None)     # эффект удаляется вместе с вызовом
             self._effect = None
@@ -278,6 +285,30 @@ class Panel(QWidget):
         if card.adjusted(rad, self.BAR_H + 2, -rad, -rad).contains(e.rect()):
             p.fillRect(self.rect(), S.qc(self.FILL))       # обновилось что-то внутри: рамка и тень не видны
             return
+        area, k = e.rect(), self.devicePixelRatioF()
+        if area == self.rect() or k != int(k):      # при дробном масштабе готовая картинка вышла бы размытой
+            self._paint_frame(p, card)
+            return
+        # рядом живёт плоский офис: он просит один и тот же край окна каждый кадр, со второго раза край уже готов
+        key = area, self.active, self.size(), k
+        seen, pm = self._frame
+        if key != seen:
+            self._frame = key, None
+            self._paint_frame(p, card)
+            return
+        if pm is None:
+            pm = QPixmap(area.size() * k)
+            pm.setDevicePixelRatio(k)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.translate(-area.topLeft())
+            self._paint_frame(q, card)
+            q.end()
+            self._frame = key, pm
+        p.drawPixmap(area.topLeft(), pm)
+
+    def _paint_frame(self, p, card):
+        """Тень, карточка и рамка."""
         p.setRenderHint(QPainter.Antialiasing)
         normal, active, _ = S.shadows()
         (active if self.active else normal).paint(p, card)

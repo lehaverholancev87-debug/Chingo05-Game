@@ -91,6 +91,20 @@ class QtOfficeTest(unittest.TestCase):
         w.rank_index = 99
         self.paint(O.OfficeRenderer(), w)
 
+    def test_frozen_parts_match_direct_drawing(self):
+        """Готовые картинки неподвижного (_frozen) совпадают с обычным рисованием точка в точку."""
+        from office_game.qt.office_iso import IsoOfficeRenderer
+        w = furnished_world()
+        for cls in (O.OfficeRenderer, IsoOfficeRenderer):
+            for zoom in (1.0, 1.37):
+                r, plain = cls(), cls()
+                plain._frozen = lambda p, what, key, rect, fn: fn(p)
+                for t in (1.0, 1.1, 1.2):
+                    same = self.paint(r, w, zoom, t=t) == self.paint(plain, w, zoom, t=t)
+                    self.assertTrue(same, (cls.__name__, zoom, t))
+                self.assertTrue(all(hit[2] for hit in r._still.values()))
+                self.assertIn("room", r._still)
+
     def test_cell_at_round_trip(self):
         r = O.OfficeRenderer()
         for y in range(C.GRID_H):

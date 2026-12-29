@@ -758,8 +758,7 @@ class OfficeView(QWidget):
         cell = self.renderer.cell_at(x, y)
         if cell is not None:
             cell = (int(cell[0]), int(cell[1]))
-        landmark = getattr(self.renderer, "landmark_at", None)
-        mark = landmark(x, y) if landmark is not None and cell is None else None
+        mark = self.renderer.landmark_at(x, y) if cell is None else None
         if (cell, mark) != (self.hover_cell, self.hover_mark):
             self.hover_cell, self.hover_mark = cell, mark
             if self.held is None:
@@ -817,8 +816,7 @@ class OfficeView(QWidget):
         with w.lock:
             if cell in w.free_slots():
                 return "slot", None
-        landmark = getattr(self.renderer, "landmark_at", None)
-        mark = landmark(*self.screen_to_world(sx, sy)) if landmark is not None and cell is None else None
+        mark = self.renderer.landmark_at(*self.screen_to_world(sx, sy)) if cell is None else None
         return (mark, None) if mark else self.thing_under(sx, sy)
 
     def hint(self, target):
@@ -829,12 +827,10 @@ class OfficeView(QWidget):
             return tr("подобрать монету")
         if what == "bot":
             return tr("подбодрить бота {n}", n=bot)
-        if what == "slot":
+        if what in ("slot", "shop"):
             return tr("открыть магазин")
         if what == "outbox":
             return tr("открыть карьеру")
-        if what == "shop":
-            return tr("открыть магазин")
         if what == "sign":
             return tr("переименовать компанию")
         if what == "desk":
@@ -1049,10 +1045,8 @@ class OfficeView(QWidget):
 
     def poke(self, what, i=0):
         """Предмет отзывается на щелчок."""
-        fn = getattr(self.renderer, "poke", None)
-        if fn is not None:
-            fn(what, i or 0, time.perf_counter() - self.t0)
-            self.touch()
+        self.renderer.poke(what, i or 0, time.perf_counter() - self.t0)
+        self.touch()
 
     # ------------------------------------------------------------ мышь
     def mousePressEvent(self, e):

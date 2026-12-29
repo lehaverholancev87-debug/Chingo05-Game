@@ -34,7 +34,9 @@ def load(name, volume=1.0):
         rate, pcm = f.getframerate(), array.array("h", f.readframes(f.getnframes()))
     if sys.byteorder == "big":
         pcm.byteswap()
-    return rate, array.array("h", (int(v * volume) for v in pcm))
+    if volume != 1:             # музыку читают в полную громкость, а в ней полтора миллиона чисел
+        pcm = array.array("h", (int(v * volume) for v in pcm))
+    return rate, pcm
 
 
 def save(path, rate, pcm):

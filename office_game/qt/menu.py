@@ -100,14 +100,14 @@ class MenuButton(QAbstractButton):
             self._hl = 1.0 if on else 0.0
             self.update()
             return
-        a = QVariantAnimation(self)
-        a.setStartValue(float(self._hl))
-        a.setEndValue(1.0 if on else 0.0)
-        a.setDuration(130 if on else 180)
-        a.setEasingCurve(QEasingCurve.OutCubic)
-        a.valueChanged.connect(self._set_hl)
-        self._anim = a
-        a.start()
+        if self._anim is None:
+            self._anim = QVariantAnimation(self)
+            self._anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._anim.valueChanged.connect(self._set_hl)
+        self._anim.setStartValue(float(self._hl))
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.setDuration(130 if on else 180)
+        self._anim.start()
 
     def _set_hl(self, v):
         self._hl = float(v)
@@ -559,6 +559,18 @@ def setting_row(title, desc, ctrl):
     return w, d
 
 
+def show_values(ctrls, st):
+    """Показать на переключателях {ключ настройки: виджет} значения из настроек st, ничего не применяя."""
+    for key, c in ctrls.items():
+        if isinstance(c, Switch):
+            c.blockSignals(True)
+            c.setChecked(st[key])
+            c.blockSignals(False)
+            c.update()
+        else:
+            c.set_value(i18n.language() if key == "language" else st[key])
+
+
 class PalettePicker(QWidget):
     """Палитры в ряд: кусочек окна в их цветах и название. Выбирают мышью или стрелками ←/→."""
 
@@ -778,15 +790,7 @@ class SettingsCard(Card):
 
     def sync(self):
         """Показать текущие значения (после сброса)."""
-        st = self.app.settings
-        for key, c in self.ctrls.items():
-            if isinstance(c, Switch):
-                c.blockSignals(True)
-                c.setChecked(st[key])
-                c.blockSignals(False)
-                c.update()
-            else:
-                c.set_value(i18n.language() if key == "language" else st[key])
+        show_values(self.ctrls, self.app.settings)
         self._sync_restart()
 
     def first_focus(self):
@@ -909,6 +913,7 @@ class MenuScreen(QWidget):
     def _fade(self, target):
         if self._anim is not None:
             self._anim.stop()
+            self._anim.deleteLater()
             self._anim = None
         if not self.anim_on:
             self._fade_done(target)
@@ -937,7 +942,9 @@ class MenuScreen(QWidget):
         self._place_main()
 
     def _fade_done(self, target):
-        self._anim = None
+        if self._anim is not None:
+            self._anim.deleteLater()
+            self._anim = None
         if self._effect is not None:
             self.setGraphicsEffect(None)
             self._effect = None
@@ -993,6 +1000,7 @@ class MenuScreen(QWidget):
     def _switch(self, new, old):
         if self._page_anim is not None:
             self._page_anim.stop()
+            self._page_anim.deleteLater()
             self._page_anim = None
         if old is not None:
             old.setGraphicsEffect(None)
@@ -1019,6 +1027,7 @@ class MenuScreen(QWidget):
         def done(new=new, base=base):
             new.setGraphicsEffect(None)
             new.move(base)
+            a.deleteLater()
             self._page_anim = None
 
         a.valueChanged.connect(step)

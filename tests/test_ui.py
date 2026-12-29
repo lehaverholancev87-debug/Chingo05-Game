@@ -52,6 +52,27 @@ class UiTest(unittest.TestCase):
         self.ui.SAVE_PATH = self._old_path
         self.tmp.cleanup()
 
+    def test_log_flood_keeps_last_lines(self):
+        a = self.app
+        for i in range(5000):
+            a.log(f"строка {i}", "print")
+        a.log("беда", "error")
+        a._drain_log()
+        lines = a.consoles[0].get("1.0", "end-1c").split("\n")
+        self.assertLessEqual(len(lines), self.ui.CONSOLE_MAX)
+        self.assertEqual(lines[-3:], ["строка 4999", "беда", ""])
+        self.assertTrue(a.panels["output"].visible)     # ошибка открывает «Вывод»
+
+    def test_bots_wait_only_while_frame_is_drawn(self):
+        a = self.app
+        busy = []
+        draw = a._draw
+        a._draw = lambda frac: (busy.append(a.runner.ui_busy), draw(frac))
+        a.root.after_cancel(a._after["loop"])
+        a.loop()
+        self.assertEqual(busy, [True])
+        self.assertFalse(a.runner.ui_busy)
+
     def test_hotkeys_en_and_ru(self):
         a = self.app
         for name, (_, letter, vk, chars) in self.ui.PANELS.items():

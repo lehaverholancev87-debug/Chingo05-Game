@@ -28,13 +28,15 @@ from . import techtree
 from . import theme as T
 from . import i18n
 from .i18n import money as money_str, tr
-from .debugger import DebugBar, Debugger
+from .debugbar import DebugBar
+from .debugger import Debugger
 from .docs import start_code
 from .editor import CodeEditor, mono_family
 from .engine import World
 from .qt.settings import Settings, default_path      # без Qt: только чтение файла
 from .render import Renderer
 from .scripting import ScriptRunner
+from .techtree_tk import TechTree
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAVE_PATH = os.path.join(ROOT_DIR, "save.json")
@@ -45,6 +47,7 @@ RANK_TEXT = "#946200"      # «золотой» текст ранга в лог�
 
 LOG_COLORS = {"info": T.MUTED, "warn": T.WARN, "error": T.BAD, "print": T.TEXT,
               "rank": RANK_TEXT, "buy": T.ACCENT, "quest": T.ACCENT}
+CONSOLE_MAX, CONSOLE_KEEP = 600, 500        # в «Выводе» больше стольких строк — оставляем последние
 
 # окно: (подпись, клавиша, виртуальный код клавиши Windows, символы в EN/RU раскладке)
 PANELS = i18n.data({
@@ -822,21 +825,19 @@ class App:
         return con
 
     def _drain_log(self):
-        items = []
-        while True:
-            try:
-                items.append(self.logq.get_nowait())
-            except queue.Empty:
-                break
-        if not items:
+        if self.logq.empty():
             return
+        with self.logq.mutex:           # всё разом: пока берём по одной, боты успевают дописать ещё
+            items = list(self.logq.queue)
+            self.logq.queue.clear()
+        # вставляем одним вызовом; больше CONSOLE_MAX строк не нужно: остальные тут же и стёрлись бы
+        parts = [v for text, kind, _, _ in items[-CONSOLE_MAX:] for v in (text + "\n", kind)]
         for con in self.consoles:
             con.configure(state="normal")
-            for text, kind, _, _ in items:
-                con.insert("end", text + "\n", kind)
+            con.insert("end", *parts)
             lines = int(con.index("end-1c").split(".")[0])
-            if lines > 600:
-                con.delete("1.0", f"{lines - 500}.0")
+            if lines > CONSOLE_MAX:
+                con.delete("1.0", f"{lines - CONSOLE_KEEP}.0")
             con.see("end")
             con.configure(state="disabled")
         for text, kind, line, script in items:
@@ -1504,7 +1505,7 @@ class App:
 
     # --------------------------------------------------------------- магазин
     def _build_shop(self, win):
-        """Магазин: шапка с балансом, под ней дерево улучшений (techtree.py) на всё место.
+        """Магазин: шапка с балансом, под ней дерево улучшений (techtree_tk.py) на всё место.
         Дерево само прокручивается и гасит колёсико, поэтому scroll_canvas окну не нужен."""
         head = tk.Frame(win, bg=T.SURFACE, padx=T.SP5, pady=T.SP3)
         head.pack(side="top", fill="x")
@@ -1514,7 +1515,7 @@ class App:
                "чтобы прочитать, что она даёт; щелчок по доступной — купить."),
             right=(T.FONT_H2, T.MONEY))
         tk.Frame(win, bg=T.BORDER, height=1).pack(side="top", fill="x")
-        self.tree = techtree.TechTree(win, self.world, on_buy=self.buy)
+        self.tree = TechTree(win, self.world, on_buy=self.buy)
         self.tree.pack(fill="both", expand=True)
 
     def buy(self, key):
@@ -1957,6 +1958,7 @@ class App:
 
     # ---------------------------------------------------------- игровой цикл
     def loop(self):
+        self.runner.ui_begin()          # Tk отпускает интерпретатор на каждом вызове: пусть боты подождут кадр
         started = now = time.perf_counter()
         self.acc += min(250.0, (now - self.last_time) * 1000)
         self.last_time = now
@@ -1994,6 +1996,7 @@ class App:
         self._next_frame = max(self._next_frame + FRAME_MS / 1000, started)
         delay = (self._next_frame - time.perf_counter()) * 1000
         self._schedule("loop", max(1, int(delay)), self.loop)
+        self.runner.ui_end(self._next_frame)
 
     # --------------------------------------------------------------- наведение
     def _on_desk_motion(self, e):

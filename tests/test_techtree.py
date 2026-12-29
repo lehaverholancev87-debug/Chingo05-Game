@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tkinter as tk
 import unittest
 
@@ -96,6 +98,13 @@ class EngineRequirementsTest(unittest.TestCase):
 
 
 class HelpersTest(unittest.TestCase):
+    def test_no_tkinter_for_qt(self):
+        """Этими модулями пользуется Qt-версия: она должна запускаться и там, где Tkinter нет."""
+        code = "import sys; sys.modules['tkinter'] = sys.modules['PIL'] = None; " \
+               "import office_game.techtree, office_game.debugger"
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_missing_titles(self):
         w = make_world()
         self.assertEqual(TT.missing(w, "scanner"), ["Навигатор GPS", "Стол «Код»"])

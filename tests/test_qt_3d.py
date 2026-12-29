@@ -280,6 +280,34 @@ class Office3DTest(unittest.TestCase):
         self.assertEqual(len(self.dev.meshes), n)
         self.assertLess(len(again), 125)
 
+    def test_kept_parts_notice_changes(self):
+        """Готовые части кадра обновляются: папки в лотке, места под столы, название компании."""
+        w = busy_world()
+        w.bots.clear()
+        w.tick = 500                                    # все папки уже упали в лоток
+
+        def count(*key):
+            return sum(d.mesh is self.dev.meshes.get(key) for part in self.scene(w)[:2] for d in part)
+        w.inbox[:] = [Task("doc", 0), Task("doc", 0)]
+        self.assertEqual((count("folder", "doc"), count("folder", "ai")), (2, 0))
+        w.inbox[0] = Task("ai", 0)                      # папок столько же, но одна другая
+        self.assertEqual((count("folder", "doc"), count("folder", "ai")), (1, 1))
+        w.inbox.clear()
+        self.assertEqual((count("folder", "doc"), count("folder", "ai")), (0, 0))
+        free = len(w.free_slots())
+        self.assertEqual(count("shape", "slot"), free)
+        w._place_desk("doc")
+        self.assertEqual(count("shape", "slot"), free - 1)
+
+        def sign():
+            solid = self.scene(w)[0]
+            i = [d.mesh for d in solid].index(self.dev.meshes["prop", "sign"])
+            return solid[i + 1].tex                     # надпись идёт сразу за доской
+        before = sign()
+        self.assertIs(sign(), before)
+        w.company = "Рога и копыта"
+        self.assertIsNot(sign(), before)
+
     def test_desk_shows_who_works_and_who_booked(self):
         w = make_world()
         desk, glow = w.desks[0], ("shape", "glow")

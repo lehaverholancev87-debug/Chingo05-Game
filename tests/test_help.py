@@ -4,7 +4,7 @@ import unittest
 from office_game import config as C
 from office_game import trials
 from office_game.engine import Task
-from tests.helpers import do, make_world
+from tests.helpers import make_world
 
 
 def working(w):

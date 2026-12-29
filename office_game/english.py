@@ -541,9 +541,7 @@ TEXTS = {
     # палитры интерфейса
     "Палитра": "Palette",
     "Цвета окон, меню и кнопок": "Colors of windows, menus and buttons",
-    "Ночь": "Night",
     "Фиалка": "Violet",
-    "Океан": "Ocean",
     "Лес": "Forest",
     "Янтарь": "Amber",
     "Роза": "Rose",

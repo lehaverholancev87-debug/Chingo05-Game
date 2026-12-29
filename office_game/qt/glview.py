@@ -198,7 +198,7 @@ if QOpenGLWidget is not None:
 
         def _quad(self, pr, x, y, w, h):
             c = self.canvas         # место почти всегда новое: сравнивать с прошлым дольше, чем отправить
-            pr.pr.setUniformValue(pr.at("uRect"), x / c.pw, y / c.ph, w / c.pw, h / c.ph)
+            self.gl.glUniform4f(pr.at("uRect"), x / c.pw, y / c.ph, w / c.pw, h / c.ph)
             self.gl.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4)
 
         def show_scene(self, dev, w, h, view_proj, args):

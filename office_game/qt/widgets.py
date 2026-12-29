@@ -3,7 +3,7 @@
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from .. import i18n
@@ -752,7 +752,6 @@ class Stepper(QWidget):
 
     def __init__(self, lo, hi, value, suffix="", parent=None):
         super().__init__(parent)
-        from PySide6.QtWidgets import QHBoxLayout
         self.lo, self.hi, self.value, self.suffix = lo, hi, value, suffix
         self.setFocusPolicy(Qt.StrongFocus)
         lay = QHBoxLayout(self)

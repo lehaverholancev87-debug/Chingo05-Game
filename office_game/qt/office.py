@@ -19,7 +19,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinear
                            QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
 
 from .. import config as C
-from ..i18n import data, language, tr
+from ..i18n import language, tr
 from . import icons
 from . import moments as N
 from . import props
@@ -43,7 +43,6 @@ WORK_DY = 7                 # бот за столом сидит ниже, чт
 
 # что нарисовано на экране свободного компьютера
 SCREEN_ICONS = {"doc": "doc", "code": "code", "design": "pen", "ai": "spark"}
-SHORT = data({"doc": "ДОК", "code": "КОД", "design": "ДИЗ", "ai": "ИИ"})
 
 # ------------------------------------------------------------------ цвета офиса
 # Цвета, которых нет в theme.py: только для иллюстрации офиса.
@@ -115,6 +114,11 @@ LOOKS_AT = {"work": (0, -1), "take": (-1, 0), "deliver": (1, 0)}        # куд
 
 
 # ------------------------------------------------------------------ утилиты
+# Обращение вроде Qt.NoPen занимает в PySide несколько микросекунд, а в кадре их десятки: берём один раз.
+NO_PEN, NO_BRUSH, CENTER, BOLD = Qt.NoPen, Qt.NoBrush, Qt.AlignCenter, QFont.Bold
+HINTS = QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing
+
+
 def cx(x):
     return OX + x * CELL
 
@@ -205,13 +209,13 @@ def text_w(f, text):
 
 
 def rrect(p, x, y, w, h, r, brush, pen=None):
-    p.setPen(pen if pen is not None else Qt.NoPen)
+    p.setPen(pen if pen is not None else NO_PEN)
     p.setBrush(brush)
     p.drawRoundedRect(QRectF(x, y, w, h), r, r)
 
 
 def ellipse(p, x, y, w, h, brush, pen=None):
-    p.setPen(pen if pen is not None else Qt.NoPen)
+    p.setPen(pen if pen is not None else NO_PEN)
     p.setBrush(brush)
     p.drawEllipse(QRectF(x, y, w, h))
 
@@ -254,8 +258,8 @@ def halo(x, y, r, c, a):
 
 @functools.lru_cache(maxsize=64)
 def _bulb(light):
-    """Лампочка на антенне."""
-    return rgrad(-0.8, -52, 3.6, qc(lighten(light, 0.6)), qc(light))
+    """Лампочка на антенне: заливка и контур."""
+    return rgrad(-0.8, -52, 3.6, qc(lighten(light, 0.6)), qc(light)), pen(darken(light, 0.25), 0.6)
 
 
 def pen(c, w=1.0, a=1.0, cap=Qt.RoundCap):
@@ -302,6 +306,7 @@ def wall_layout(th):
 WALL_Y0 = TOP + RIM                 # верх внутренней стены
 WALL_Y1 = TOP + WALL                # низ стены, начало плинтуса
 CLOCK_R = 13
+FROZEN_MAX = 2 ** 23                # больше точек в запас не рисуем, см. _frozen
 POKE_S = 0.9                        # сколько секунд качается предмет, по которому щёлкнули
 
 
@@ -324,6 +329,7 @@ class OfficeRenderer:
         self._static = None
         self._static_key = None
         self._sprites = {}
+        self._still = {}            # что -> (преобразование, от чего зависит рисунок, картинка), см. _frozen
         self._banner_seen = None    # (баннер, тик появления)
         self.spots = {}             # id бота -> (x, y) ног и (x, y) макушки на картинке: по ним его ловит мышь
         self.moments = N.Moments()  # что только что случилось: жесты, искры и прилёт нового бота
@@ -357,7 +363,7 @@ class OfficeRenderer:
 
     def paint(self, p, world, frac, t, hover=None):
         p.save()
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        p.setRenderHints(HINTS)
         self._update_scale(p, t)
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
         th = THEMES[ti]
@@ -365,9 +371,8 @@ class OfficeRenderer:
 
         self._look = {**C.PLAIN, **world.looks}
 
-        self._draw_static(p, ti, tuple(world.free_slots()))
+        self._backdrop(p, ti, world, t)
         self._clock(p, th, world, frac)
-        self._on_wall(p, th, world, t)
         if self.preview_grid:
             self._grid(p)
         if hover:
@@ -570,7 +575,7 @@ class OfficeRenderer:
         glow = N.beam(age)
         if glow > 0:
             top = y - N.HEIGHT * 38 + 8
-            p.setPen(Qt.NoPen)
+            p.setPen(NO_PEN)
             p.setBrush(vgrad(top, y, qc(EYE, 0.55 * glow), qc(EYE, 0.12 * glow)))
             p.drawPolygon(poly(x - 11, top, x + 11, top, x + 24, y, x - 24, y))
             p.setBrush(qc(EYE, 0.25 * glow))
@@ -580,7 +585,7 @@ class OfficeRenderer:
         p.rotate(tilt)
         p.scale(size, size)
         flame = 0.75 + 0.25 * math.sin(age * 40)        # пламя за карандашами
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         for y0 in (-9.5, 13.5):
             p.setBrush(rgrad(36, y0, 13, qc("#6fc3ff", 0.9 * flame), qc("#6fc3ff", 0)))
             p.drawEllipse(QPointF(36, y0), 13, 7)
@@ -621,7 +626,7 @@ class OfficeRenderer:
         if k <= 0:
             return
         x, y = self.find_at(f)
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(rgrad(x, y, 22 * k, qc(T.GOLD, 0.5), qc(T.GOLD, 0)))
         p.drawEllipse(QPointF(x, y), 22 * k, 22 * k)
         p.save()
@@ -638,11 +643,11 @@ class OfficeRenderer:
             if m.kind == "aim":
                 k = (t - m.t) / N.LIFE["aim"]
                 r = 30 - 11 * k
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(NO_BRUSH)
                 p.setPen(pen(m.color, 2.2, 0.8 * math.sin(math.pi * min(1.0, k + 0.15))))
                 p.drawEllipse(QPointF(x, y - 6), r, r * self.SQUASH)
                 continue
-            p.setPen(Qt.NoPen)
+            p.setPen(NO_PEN)
             for what, dx, dy, z, size, _, col, k in N.particles(m, t):
                 px_, py_, r = x + dx * 40, y + dy * 40 * self.SQUASH - z * 38, size * 42
                 if what == "star":
@@ -683,6 +688,7 @@ class OfficeRenderer:
         self._static = None
         self._static_key = None
         self._sprites.clear()
+        self._still.clear()
 
     def _image(self, w, h):
         img = QImage(max(1, math.ceil(w * self._rs)), max(1, math.ceil(h * self._rs)),
@@ -693,7 +699,7 @@ class OfficeRenderer:
     @staticmethod
     def _begin(img, scale, ox=0.0, oy=0.0):
         q = QPainter(img)
-        q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        q.setRenderHints(HINTS)
         q.scale(scale, scale)
         q.translate(-ox, -oy)
         return q
@@ -717,6 +723,40 @@ class OfficeRenderer:
         pm, ox, oy = hit
         p.drawPixmap(self._snap(p, x + ox, y + oy), pm)
 
+    def _frozen(self, p, what, key, rect, fn):
+        """Нарисовать fn(p); если рисунок не меняется и стоит на месте, со второго кадра копируется картинка,
+        совпадающая точка в точку. rect — границы рисунка, key — от чего он зависит.
+        Всё полупрозрачное внутри fn должно ложиться на непрозрачное из этого же fn, иначе точки разойдутся."""
+        tr = p.deviceTransform()
+        if p.opacity() != 1 or tr.m11() != self._rs:    # бледное и растянутое (зум ещё не застыл) копией не повторить
+            fn(p)
+            return
+        hit = self._still.get(what)
+        if hit is None or hit[0] != tr or hit[1] != key:
+            self._still[what] = tr, key, None
+            fn(p)
+            return
+        if hit[2] is None:
+            k, dx, dy = tr.m11(), tr.dx(), tr.dy()
+            x, y, w, h = rect
+            x0, y0 = max(0, math.floor(x * k + dx) - 1), max(0, math.floor(y * k + dy) - 1)
+            x1, y1 = math.ceil((x + w) * k + dx) + 1, math.ceil((y + h) * k + dy) + 1
+            if tr.m12() or tr.m21() or tr.m22() != k or x1 <= x0 or y1 <= y0 or x1 * y1 > FROZEN_MAX:
+                fn(p)
+                return
+            # рисуем в тех же координатах, что и на экране, и вырезаем: от сдвига градиенты округлялись бы иначе
+            img = QImage(x1, y1, QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            q = QPainter(img)
+            q.setRenderHints(HINTS)
+            q.setTransform(tr)
+            fn(q)
+            q.end()
+            pm = QPixmap.fromImage(img.copy(x0, y0, x1 - x0, y1 - y0))
+            pm.setDevicePixelRatio(k)
+            hit = self._still[what] = tr, key, (QPointF((x0 - dx) / k, (y0 - dy) / k), pm)
+        p.drawPixmap(*hit[2])
+
     @staticmethod
     def _snap(p, x, y):
         """Точка, выровненная по пикселю устройства: спрайты копируются без размытия."""
@@ -727,10 +767,22 @@ class OfficeRenderer:
         return QPointF((round(kx * x + dx) - dx) / kx, (round(ky * y + dy) - dy) / ky)
 
     # ================================================================ СТАТИКА
+    def _backdrop(self, p, ti, world, t):
+        """Комната вместе с магазином и вывеской на стене."""
+        empty = tuple(world.free_slots())
+
+        def draw(q):
+            self._draw_static(q, ti, empty)
+            self._on_wall(q, THEMES[ti], world, t)
+        if self._poked("shop", 0, t) is None and self._poked("sign", 0, t) is None:
+            self._frozen(p, "room", (ti, empty, language(), world.company_name), (0, 0, self.WORLD_W, self.WORLD_H), draw)
+        else:
+            draw(p)
+
     def _draw_static(self, p, ti, empty):
         key = (ti, empty, language())
         if self._static is None or self._static_key != key:
-            img = self._image(WORLD_W, WORLD_H)
+            img = self._image(self.WORLD_W, self.WORLD_H)
             q = self._begin(img, self._rs)
             self._paint_static(q, THEMES[ti], empty)
             q.end()
@@ -1256,17 +1308,17 @@ class OfficeRenderer:
             p.drawLine(c, QPointF(c.x() + math.cos(h_ang) * 5.5, c.y() + math.sin(h_ang) * 5.5))
             p.setPen(pen(LABEL_INK, 1.1))
             p.drawLine(c, QPointF(c.x() + math.cos(m_ang) * 8.5, c.y() + math.sin(m_ang) * 8.5))
-            p.setPen(Qt.NoPen)
+            p.setPen(NO_PEN)
             p.setBrush(qc(T.BAD))
             p.drawEllipse(c, 1.5, 1.5)
 
     def _hover(self, p, th, hover):
         hx, hy = hover
         r = QRectF(cx(hx) + 2, cy(hy) + 2, CELL - 4, CELL - 4)
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(qc(T.ACCENT, 0.16))
         p.drawRoundedRect(r, 9, 9)
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(NO_BRUSH)
         p.setPen(pen(T.ACCENT, 2))
         p.drawRoundedRect(r, 9, 9)
         # уголки-скобки для чёткости
@@ -1360,14 +1412,18 @@ class OfficeRenderer:
 
     def _inbox(self, p, world, i, x, y, t):
         X, Y = cx(x), cy(y)
-        self._sprite(p, ("tray", "in"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("in"), X, Y)
         _, tasks, room = split_tasks(world)[i]
+        kinds = tuple(task.kind for task in tasks)
         step = min(6.5, 26 / math.ceil(room / 4))       # большая стопка плотнее
-        for k, task in enumerate(tasks):
-            self._folder(p, task.kind, X + 9.5 + k % 4 * 8.5, Y + 32 - k // 4 * step)
+
+        def draw(q):
+            self._sprite(q, ("tray", "in"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("in"), X, Y)
+            for k, kind in enumerate(kinds):
+                self._folder(q, kind, X + 9.5 + k % 4 * 8.5, Y + 32 - k // 4 * step)
+        self._frozen(p, ("inbox", i), (x, y, room, kinds), (X - 4, Y - 2, CELL + 8, CELL + 10), draw)
         if len(world.inbox) >= world.inbox_capacity:
             a = 0.45 + 0.45 * math.sin(t * 6)
-            p.setBrush(Qt.NoBrush)
+            p.setBrush(NO_BRUSH)
             p.setPen(pen(T.BAD, 2.2, a))
             p.drawRoundedRect(QRectF(X + 1.5, Y + 0.5, CELL - 3, CELL - 4), 12, 12)
 
@@ -1381,7 +1437,7 @@ class OfficeRenderer:
                 a_ = max(0.0, age - delay) / (1 - delay)
                 if 0 < a_ < 1:
                     r = 16 + a_ * 26
-                    p.setBrush(Qt.NoBrush)
+                    p.setBrush(NO_BRUSH)
                     p.setPen(pen(T.GOLD, 3 - 2 * a_, 0.85 * (1 - a_)))
                     p.drawEllipse(c, r, r * 0.92)
         self._sprite(p, ("tray", "out"), (-4, -2, CELL + 8, CELL + 10), self._tray_sprite("out"), X, Y)
@@ -1398,7 +1454,7 @@ class OfficeRenderer:
         p.save()
         p.translate(x, y)
         p.rotate(t * 90)
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(qc("#ffffff", a))
         s = r * 0.22
         p.drawPolygon(poly(0, -r, s, -s, r, 0, s, s, 0, r, -s, s, -r, 0, -s, -s))
@@ -1441,7 +1497,7 @@ class OfficeRenderer:
         self._sprite(p, ("coffee", language()), (2, -18, 48, 72), self._coffee_sprite, X, Y)
         drinking = any(b.cmd is not None and b.cmd.name == "drink" and b.cmd.result is None for b in world.bots)
         n, alpha = (6, 0.75) if drinking else (3, 0.42)
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         for i in range(n):
             ph = (t * 0.55 + i / n) % 1.0
             sx = X + 26 + math.sin(ph * 5 + i * 1.3) * 3.2
@@ -1545,20 +1601,31 @@ class OfficeRenderer:
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _code_line(seed):
+    def _code_line(seed, most=15):
         """Отступ и длина строчки «кода» на экране."""
         rnd = random.Random(seed)
-        return rnd.choice((0, 0, 2, 4)), rnd.uniform(5, 15)
+        return rnd.choice((0, 0, 2, 4)), rnd.uniform(5, most)
+
+    @staticmethod
+    def _at_work(desk):
+        user = desk.user
+        return user is not None and user.cmd is not None and user.cmd.name == "work" and user.cmd.result is None
 
     def _desk(self, p, ti, desk, t):
+        if self._at_work(desk):
+            self._desk_now(p, ti, desk, t, True)
+        else:
+            self._frozen(p, ("desk", desk.x, desk.y), (self._desk_key(ti, desk.kind), desk.claimed_by is not None),
+                         (cx(desk.x) - 6, cy(desk.y) - 13, CELL + 12, CELL + 20),
+                         lambda q: self._desk_now(q, ti, desk, t, False))
+
+    def _desk_now(self, p, ti, desk, t, working):
         X, Y = cx(desk.x), cy(desk.y)
         self._sprite(p, ("desk", *self._desk_key(ti, desk.kind)), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
                      X, Y)
         col = T.TASK[desk.kind]
         scr = QRectF(X + 12.5, Y - 8, 27, 13)
-        user = desk.user
-        working = user is not None and user.cmd is not None and user.cmd.name == "work" and user.cmd.result is None
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         if working:
             # свечение экрана на столе и вокруг
             p.setBrush(halo(scr.center().x(), scr.center().y() + 4, 26, col, 0.38))
@@ -1576,7 +1643,7 @@ class OfficeRenderer:
                 ind, lw = self._code_line((seed + i) * 131 + desk.y)
                 p.drawRoundedRect(QRectF(scr.left() + 2.5 + ind, ly, min(lw, scr.width() - 6 - ind), 1.1), 0.5, 0.5)
             p.restore()
-            c = user.cmd
+            c = desk.user.cmd
             pr = max(0.0, min(1.0, 1 - c.left / c.total)) if c.total else 0
             bar = QRectF(scr.left() + 2, scr.bottom() - 3, scr.width() - 4, 1.8)
             p.setBrush(qc(darken(col, 0.4), 0.7))
@@ -1588,11 +1655,11 @@ class OfficeRenderer:
             p.drawRoundedRect(scr, 1.6, 1.6)
             icons.draw(p, SCREEN_ICONS[desk.kind], scr.adjusted(0, 0.8, 0, -0.8), lighten(col, 0.35))
             if desk.claimed_by is not None:
-                p.setPen(Qt.NoPen)
+                p.setPen(NO_PEN)
                 p.setBrush(qc(T.WARN))
                 p.drawEllipse(QPointF(scr.right() - 2.5, scr.top() + 2.5), 1.4, 1.4)
         # отражение на стекле
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(qc("#ffffff", 0.10))
         p.drawPolygon(poly(scr.left(), scr.top(), scr.left() + 9, scr.top(), scr.left() + 4, scr.bottom(),
                            scr.left(), scr.bottom()))
@@ -1604,13 +1671,18 @@ class OfficeRenderer:
                 p.drawEllipse(QPointF(X + 11, Y + 8.2 + i * 3.6), 0.8, 0.8)
 
     @staticmethod
-    def _wire(p, X, Y):
-        """Провод от стола к ПК."""
+    @functools.lru_cache(maxsize=64)
+    def _wire_path(X, Y):
         path = QPainterPath(QPointF(X - 9, Y + 21))
         path.cubicTo(QPointF(X - 3, Y + 30), QPointF(X + 5, Y + 32), QPointF(X + 4.5, Y + 23))
-        p.setBrush(Qt.NoBrush)
+        return path
+
+    @staticmethod
+    def _wire(p, X, Y):
+        """Провод от стола к ПК."""
+        p.setBrush(NO_BRUSH)
         p.setPen(pen(INK, 1.3))
-        p.drawPath(path)
+        p.drawPath(OfficeRenderer._wire_path(X, Y))
 
     def _office_pc(self, p, desk, _t):
         """Обычный ПК справа от стола."""
@@ -1739,7 +1811,7 @@ class OfficeRenderer:
         # ошибка: красное пульсирующее свечение
         if b.error:
             a = 0.25 + 0.2 * math.sin(t * 6)
-            p.setPen(Qt.NoPen)
+            p.setPen(NO_PEN)
             p.setBrush(rgrad(X, Y - 24, 32, qc(T.BAD, a), qc(T.BAD, 0)))
             p.drawEllipse(QPointF(X, Y - 24), 32, 32)
 
@@ -1764,11 +1836,12 @@ class OfficeRenderer:
         if tired:
             pulse = 0.1
             light = EYE_TIRED
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(rgrad(0, -51, 8, qc(light, 0.25 + 0.35 * pulse), qc(light, 0)))
         p.drawEllipse(QPointF(0, -51), 8, 8)
-        p.setBrush(_bulb(light))
-        p.setPen(pen(darken(light, 0.25), 0.6))
+        bulb, edge = _bulb(light)
+        p.setBrush(bulb)
+        p.setPen(edge)
         p.drawEllipse(QPointF(0, -51), 3, 3)
         if not back:
             self._eyes(p, b, dirv, t, tired)
@@ -1784,7 +1857,7 @@ class OfficeRenderer:
                 p.setBrush(qc(T.GOOD))
                 p.drawEllipse(QPointF(fx + 12, fy), 4.4, 4.4)
                 p.setPen(pen("#ffffff", 1.4))
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(NO_BRUSH)
                 path = QPainterPath(QPointF(fx + 10, fy + 0.2))
                 path.lineTo(fx + 11.6, fy + 1.8)
                 path.lineTo(fx + 14.2, fy - 1.4)
@@ -1796,7 +1869,7 @@ class OfficeRenderer:
             ellipse(p, mx - 2.8, my - 3.4, 5.6, 2, qc(COFFEE))
             for i in range(2):
                 ph = (t * 0.9 + i * 0.5) % 1
-                p.setPen(Qt.NoPen)
+                p.setPen(NO_PEN)
                 p.setBrush(qc("#e4ebf3", 0.7 * (1 - ph)))
                 p.drawEllipse(QPointF(mx + math.sin(ph * 6 + i) * 1.5, my - 5 - ph * 10), 1.4 + ph * 2, 1.4 + ph * 2)
         # энергия
@@ -1804,14 +1877,14 @@ class OfficeRenderer:
         e = max(0.0, min(1.0, b.energy / mxe)) if mxe else 0
         col = T.GOOD if e > 0.5 else (LIGHT_DRINK if e > 0.2 else T.BAD)
         bar = QRectF(X - 12, Y + 3, 24, 3.6)
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         p.setBrush(shade(0.35))
         p.drawRoundedRect(bar.adjusted(-0.8, -0.8, 0.8, 0.8), 2.6, 2.6)
         if e > 0:
             p.setBrush(vgrad(bar.top(), bar.bottom(), lighten(col, 0.25), col))
             p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(3.6, bar.width() * e), bar.height()), 1.8, 1.8)
         if tired:
-            p.setFont(font(10, QFont.Bold))
+            p.setFont(font(10, BOLD))
             for i, s in enumerate(("z", "Z")):
                 ph = (t * 0.5 + i * 0.5) % 1
                 a = math.sin(ph * math.pi)
@@ -1819,7 +1892,7 @@ class OfficeRenderer:
                 p.save()
                 p.translate(X - 14 - ph * 5, Y - 44 - ph * 14)
                 p.scale(0.8 + i * 0.25, 0.8 + i * 0.25)
-                p.drawText(QRectF(-6, -6, 12, 12), Qt.AlignCenter, s)
+                p.drawText(QRectF(-6, -6, 12, 12), CENTER, s)
                 p.restore()
         if working and int(t * 1.5) % 3 != 2:
             # облачко «печатает…»
@@ -1827,7 +1900,7 @@ class OfficeRenderer:
             rrect(p, bx_ - 9, by_ - 5, 18, 10, 5, qc(PILL_BG), pen(PILL_BORDER, 0.7))
             for k in range(3):
                 a = 0.4 + 0.6 * max(0.0, math.sin(t * 8 - k * 0.9))
-                p.setPen(Qt.NoPen)
+                p.setPen(NO_PEN)
                 p.setBrush(qc(LABEL_INK, a))
                 p.drawEllipse(QPointF(bx_ - 4.5 + k * 4.5, by_), 1.3, 1.3)
         if b.error:
@@ -1837,7 +1910,7 @@ class OfficeRenderer:
             p.drawEllipse(QPointF(bx_, by_), 6, 6)
             p.setFont(font(9, QFont.Black))
             p.setPen(qc("#ffffff"))
-            p.drawText(QRectF(bx_ - 6, by_ - 6.5, 12, 12), Qt.AlignCenter, "!")
+            p.drawText(QRectF(bx_ - 6, by_ - 6.5, 12, 12), CENTER, "!")
 
     def _eyes(self, p, b, dirv, t, tired):
         if b.error:
@@ -1853,7 +1926,7 @@ class OfficeRenderer:
             lx = max(-1.2, min(1.2, lx * 1.6))
             ly = 0.0
         blink = (t + b.id * 0.83) % 4.3 < 0.13
-        p.setPen(Qt.NoPen)
+        p.setPen(NO_PEN)
         for ex in (-5.2, 5.2):
             x, y = ex + lx, -30 + ly
             if blink or tired:
@@ -1865,9 +1938,9 @@ class OfficeRenderer:
                 p.setPen(pen(eye, 1.3))
                 p.drawLine(QPointF(x - 1.8, y - 1.8), QPointF(x + 1.8, y + 1.8))
                 p.drawLine(QPointF(x - 1.8, y + 1.8), QPointF(x + 1.8, y - 1.8))
-                p.setPen(Qt.NoPen)
+                p.setPen(NO_PEN)
                 continue
-            p.setBrush(rgrad(x, y, 5, qc(eye, 0.45), qc(eye, 0)))
+            p.setBrush(halo(x, y, 5, eye, 0.45))
             p.drawEllipse(QPointF(x, y), 5, 5)
             p.setBrush(qc(eye))
             p.drawRoundedRect(QRectF(x - 2, y - 3.2, 4, 6.4), 2, 2)

@@ -17,7 +17,7 @@ from ..i18n import tr
 from . import icons
 from . import style as S
 from . import theme as T
-from .menu import Card, setting_row
+from .menu import Card, setting_row, show_values
 from .shop import ICON as UPGRADE_ICONS
 from .widgets import Button, Divider, ScrollPage, Segmented, Slider, Switch, label, set_tone
 
@@ -515,14 +515,7 @@ class IntroCard(Card):
         self.lang_top.setVisible(not last)      # на последней странице язык есть среди настроек
         self.lang_top.set_value(i18n.language())
         st = self.app.settings
-        for key, c in self.ctrls.items():
-            if isinstance(c, Switch):
-                c.blockSignals(True)
-                c.setChecked(st[key])
-                c.blockSignals(False)
-                c.update()
-            else:
-                c.set_value(i18n.language() if key == "language" else st[key])
+        show_values(self.ctrls, st)
         pending = st["ui_scale"] != self.app.ui_scale_applied
         self.scale_desc.setText(tr("Применится после перезапуска") if pending else tr("Размер текста, кнопок и окон"))
         set_tone(self.scale_desc, "warn" if pending else "muted")

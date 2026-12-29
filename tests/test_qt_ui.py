@@ -162,6 +162,45 @@ class QtUiTest(unittest.TestCase):
         a.handle_key(Qt.Key_Escape)
         self.assertEqual([n for n, p in a.panels.items() if p.visible], ["code"])      # код остаётся
 
+    def test_nothing_piles_up(self):
+        """Отыгравшие анимации окон и закрытые меню удаляются."""
+        from PySide6.QtCore import QTimer, QVariantAnimation
+        from PySide6.QtWidgets import QMenu
+        from office_game.qt.panel import Panel
+        shop = self.app.panels["shop"]
+        Panel.animate = True
+        try:
+            for _ in range(3):
+                shop.show()
+                self.assertTrue(pump_until(lambda: shop.opaque))
+                shop.hide()
+                self.assertTrue(pump_until(lambda: not shop.isVisible()))
+            QTimer.singleShot(0, lambda: self.qapp.activePopupWidget().close())
+            self.app.show_new_menu()
+        finally:
+            Panel.animate = False
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(shop.findChildren(QVariantAnimation), [])
+        self.assertEqual(self.app.findChildren(QMenu), [])
+
+    def test_edge_is_painted_once(self):
+        """Край окна, который офис перерисовывает каждый кадр, со второго раза берётся готовым."""
+        from PySide6.QtCore import QRect
+        p = self.app.panels["shop"]
+        p.show()
+        pump(20)
+        area = QRect(0, 30, 90, 120)
+        with mock.patch.object(p, "_paint_frame", wraps=p._paint_frame) as painted:
+            for _ in range(4):
+                p.repaint(area)
+            self.assertLessEqual(painted.call_count, 2)
+        self.assertIsNotNone(p._frame[1])
+        self.assertEqual(p._frame[0][0], area)
+        p.set_active(not p.active)              # рамка стала другой: прежняя картинка не годится
+        with mock.patch.object(p, "_paint_frame", wraps=p._paint_frame) as painted:
+            p.repaint(area)
+            self.assertEqual(painted.call_count, 1)
+
     def test_animation_finishes(self):
         from office_game.qt.panel import Panel
         a = self.app

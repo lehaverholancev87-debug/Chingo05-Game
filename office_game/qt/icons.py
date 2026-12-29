@@ -6,25 +6,27 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 STROKE = 1.6
+# офис рисует иконки каждый кадр, а поиск значения в перечислении Qt дольше самого вызова: берём их один раз
+SMOOTH, NO_BRUSH, ROUND_CAP, ROUND_JOIN = QPainter.Antialiasing, Qt.NoBrush, Qt.RoundCap, Qt.RoundJoin
 
 
 def _pen(color, w=STROKE):
     pen = QPen(QColor(color), w)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(ROUND_CAP)
+    pen.setJoinStyle(ROUND_JOIN)
     return pen
 
 
 def draw(p, name, rect, color, stroke=STROKE):
     """Нарисовать иконку name в прямоугольник rect (QRectF), сохраняя пропорции 16x16."""
     p.save()
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(SMOOTH)
     s = min(rect.width(), rect.height()) / 16.0
     p.translate(rect.x() + (rect.width() - 16 * s) / 2, rect.y() + (rect.height() - 16 * s) / 2)
     p.scale(s, s)
     col = QColor(color)
     p.setPen(_pen(col, stroke))
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(NO_BRUSH)
     fn = _ICONS.get(name)
     if fn:
         fn(p, col)

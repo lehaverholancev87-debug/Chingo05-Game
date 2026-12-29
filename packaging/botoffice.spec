@@ -20,7 +20,6 @@ def make_icon():
 
 
 # Игрок может подключить в своей программе любой стандартный модуль, а не только те, что нужны игре.
-# tkinter нужен и Qt-версии: его подключает techtree.py
 SKIP = {"turtle", "turtledemo", "idlelib", "test", "lib2to3", "ensurepip", "venv", "this", "antigravity"}
 stdlib = sorted(m for m in sys.stdlib_module_names if m not in SKIP)
 
