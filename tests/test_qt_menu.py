@@ -90,6 +90,44 @@ class QtMenuTest(unittest.TestCase):
         QTest.keyClick(w, k)
         pump(10)
 
+    # ------------------------------------------------------------ новая версия
+    def test_update_notice(self):
+        from unittest import mock
+
+        from office_game import i18n, updates
+        from office_game.qt import menu as M
+        a = self.make()
+        m, n = a.menu.main, a.menu.notice
+        self.assertFalse(n.isVisible())                 # пока новой версии нет, нет и карточки
+        self.assertNotIn(n.b_get, m.visible_buttons())
+        before = m.current
+        with mock.patch.object(updates, "check", return_value="9.1"):
+            updates.check_later(a.menu.update_found.emit).join(5)       # сигнал приходит из другого потока
+        self.assertTrue(pump_until(n.isVisible))
+        self.assertIn("9.1", n.title.text())
+        self.assertIn(updates.VERSION, n.note.text())
+        pump(20)
+        for w in (n.title, n.note, n.b_get):            # карточка не обрезана с первого же показа
+            self.assertTrue(n.rect().contains(w.geometry()), w)
+            self.assertGreaterEqual(w.height(), w.heightForWidth(w.width()))
+        self.assertIs(m.current, before)                # выбор под руками не прыгает
+        a.resize(960, 640)                              # самое маленькое окно
+        pump(20)
+        self.assertTrue(a.menu.rect().contains(n.geometry()))
+        self.assertFalse(n.geometry().intersects(m.geometry()))
+        self.key(a.menu, Qt.Key_Up)                     # до кнопки доходят и стрелки
+        self.assertIs(m.current, n.b_get)
+        with mock.patch.object(M.QDesktopServices, "openUrl") as opened:
+            self.key(a.menu, Qt.Key_Return)
+        self.assertEqual(opened.call_args[0][0].toString(), updates.DOWNLOAD)
+        a.menu.show_settings()
+        self.assertFalse(n.isVisible())
+        a.menu.show_main()
+        self.assertTrue(n.isVisible())
+        self.addCleanup(i18n.set_language, "ru")
+        a.change_setting("language", "en")
+        self.assertEqual((n.title.text(), n.b_get.text()), ("Version 9.1 is out", "Download"))
+
     # ------------------------------------------------------------ меню при запуске
     def test_menu_shows_first(self):
         self.write_save({"money": 123})

@@ -8,14 +8,15 @@
 import math
 import time
 
-from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer,
-                            QVariantAnimation)
-from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter, QPen,
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, QUrl,
+                            QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPen,
                            QPixmap, QRadialGradient)
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLayout, QVBoxLayout, QWidget)
 
 from .. import config as C
 from .. import i18n
+from .. import updates
 from ..engine import World
 from ..i18n import tr
 from . import icons
@@ -155,6 +156,49 @@ class MenuButton(QAbstractButton):
                        stroke=1.8)
 
 
+# ------------------------------------------------------------------ новая версия
+class UpdateNotice(QWidget):
+    """Карточка справа вверху: вышла новая версия, кнопка открывает загрузку в браузере."""
+
+    PAD = 18
+
+    def __init__(self, screen):
+        super().__init__(screen)
+        self.version = None
+        lay = QVBoxLayout(self)
+        p = self.PAD
+        lay.setContentsMargins(p, p - 4, p, p)
+        lay.setSizeConstraint(QLayout.SetFixedSize)     # карточка всегда по размеру текста и кнопки
+        lay.setSpacing(6)
+        self.title = label("", size=13, weight=QFont.DemiBold)
+        self.note = label("", tone="muted", size=9.5, wrap=True)
+        self.note.setFixedWidth(MenuButton.W)
+        self.b_get = MenuButton(tr("Скачать"), "download", primary=True)
+        self.b_get.clicked.connect(self.download)
+        lay.addWidget(self.title)
+        lay.addWidget(self.note)
+        lay.addSpacing(6)
+        lay.addWidget(self.b_get)
+        self.b_get.hide()               # по ней меню понимает, что выбирать пока нечего
+        self.hide()
+
+    def sync(self):
+        self.title.setText(tr("Вышла версия {v}", v=self.version))
+        self.note.setText(tr("У вас {v}. Скачайте архив, закройте игру и замените её папку. "
+                             "Сохранения не пропадут.", v=updates.VERSION) if updates.FROZEN else
+                          tr("У вас {v}. На странице выпуска написано, что нового.", v=updates.VERSION))
+
+    def download(self):
+        QDesktopServices.openUrl(QUrl(updates.DOWNLOAD))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(S.qc(T.ACCENT, 150), 1))
+        p.setBrush(S.qc(T.SURFACE, 235))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), T.RADIUS_L, T.RADIUS_L)
+
+
 # ------------------------------------------------------------------ главная страница
 class MainPage(QWidget):
     COL_W = MenuButton.W + 40
@@ -216,6 +260,11 @@ class MainPage(QWidget):
             b.on_hover = self.select
         self.current = None
         self.setFixedWidth(self.COL_W)
+
+    def add_button(self, btn):
+        """Кнопка вне колонки, которую тоже выбирают мышью и стрелками."""
+        self.buttons.append(btn)
+        btn.on_hover = self.select
 
     def visible_buttons(self):
         return [b for b in self.buttons if not b.isHidden() and not (b is self.b_continue and
@@ -649,6 +698,7 @@ class MenuScreen(QWidget):
     """Экран меню на всё окно: фон-офис, главная страница и карточки поверх."""
 
     animate = True                # тесты выключают анимацию
+    update_found = Signal(str)    # приходит из потока, который спрашивал GitHub
 
     def __init__(self, app):
         super().__init__(app)
@@ -670,7 +720,10 @@ class MenuScreen(QWidget):
 
         self.main = MainPage(self)
         self.cards = {}               # карточки строятся, когда их впервые открыли: меню появляется раньше
-        self.footer = label("Python 3 · PySide6", tone="faint", size=9, parent=self)
+        self.notice = UpdateNotice(self)
+        self.main.add_button(self.notice.b_get)
+        self.update_found.connect(self.show_update)
+        self.footer = label(f"v{updates.VERSION} · Python 3 · PySide6", tone="faint", size=9, parent=self)
         self.keys_hint = label("", tone="faint", size=9, parent=self)
 
         self.bg_timer = QTimer(self)
@@ -727,6 +780,18 @@ class MenuScreen(QWidget):
         self.pan_timer.start(PAN_MS)
         self._update_hint()
         self._fade(1.0)
+
+    def show_update(self, version):
+        """Вышла новая версия: показать карточку. Она видна на главной странице до конца сеанса."""
+        self.notice.version = version
+        self.notice.b_get.show()
+        self.notice.sync()
+        self._place_notice()
+
+    def _place_notice(self):
+        n = self.notice
+        n.setVisible(n.version is not None and self.page == "main")
+        n.move(self.width() - n.width() - T.SP6, T.SP6)
 
     def close_menu(self):
         if not self.is_open:
@@ -864,10 +929,13 @@ class MenuScreen(QWidget):
         self.keys_hint.setText(tr(text))
         self.keys_hint.adjustSize()
         self._place_footer()
+        self._place_notice()
 
     def retranslate(self):
         """Язык сменили: обновить то, что меню пишет само."""
         self.main.refresh()
+        if self.notice.version is not None:
+            self.notice.sync()
         if "settings" in self.cards:
             self.settings_card.sync()
         if self.page in ("new", "saves", "intro"):
@@ -903,6 +971,7 @@ class MenuScreen(QWidget):
             c.setFixedSize(cw, ch)
             c.move((W - cw) // 2, (H - ch) // 2 - 6)
         self._place_footer()
+        self._place_notice()
 
     def resizeEvent(self, e):
         self._relayout()

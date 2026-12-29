@@ -21,6 +21,7 @@ from .. import news
 from .. import savefile
 from .. import techtree
 from .. import trials
+from .. import updates
 from ..debugger import Debugger
 from ..docs import start_code
 from ..engine import World
@@ -1969,6 +1970,7 @@ def run(argv=None):
         return 1
     win.sounds.open()
     win.music.open()
+    updates.check_later(win.menu.update_found.emit)
     show_popups_in_fullscreen(win)
     if win.settings["fullscreen"]:
         win.showFullScreen()

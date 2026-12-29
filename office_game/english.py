@@ -876,4 +876,12 @@ TEXTS = {
         "You are back in your office. Run your program so the bots get back to work",
     "Попытка отменена. «Запустить» начнёт испытание заново":
         "The attempt is cancelled. Run starts the trial over",
+    "Скачать":
+        "Download",
+    "Вышла версия {v}":
+        "Version {v} is out",
+    "У вас {v}. Скачайте архив, закройте игру и замените её папку. Сохранения не пропадут.":
+        "You have {v}. Download the archive, close the game and replace its folder. Your saves are safe.",
+    "У вас {v}. На странице выпуска написано, что нового.":
+        "You have {v}. The release page tells what's new.",
 }

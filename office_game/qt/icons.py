@@ -181,6 +181,16 @@ def _disk(p, col):
     p.drawRect(QRectF(5, 8.8, 6, 4.4))
 
 
+def _download(p, col):
+    p.drawLine(QPointF(8, 2.4), QPointF(8, 9.8))
+    path = QPainterPath()
+    path.moveTo(4.8, 6.8)
+    path.lineTo(8, 10)
+    path.lineTo(11.2, 6.8)
+    p.drawPath(path)
+    p.drawLine(QPointF(3, 13.4), QPointF(13, 13.4))
+
+
 def _reset(p, col):
     p.drawArc(QRectF(3, 3, 10, 10), 100 * 16, 290 * 16)
     path = QPainterPath()
@@ -510,7 +520,7 @@ _ICONS = {
     "play": _play, "pause": _pause, "step": _step, "stop": _stop, "close": _close,
     "plus": _plus, "minus": _minus, "chevron": _chevron, "chevron_right": _chevron_right,
     "check": _check, "lock": _lock, "help": _help, "fit": _fit, "windows": _windows, "maximize": _maximize,
-    "code": _code, "trash": _trash, "disk": _disk, "reset": _reset, "clear": _clear, "dot": _dot,
+    "code": _code, "trash": _trash, "disk": _disk, "download": _download, "reset": _reset, "clear": _clear, "dot": _dot,
     "circle": _circle, "ring": _ring, "example": _example, "bot": _bot,
     "chevron_left": _chevron_left, "menu": _menu, "gear": _gear, "exit": _exit,
     "bolt": _bolt, "battery": _battery, "pin": _pin, "scan": _scan, "chip": _chip, "gpu": _gpu,
