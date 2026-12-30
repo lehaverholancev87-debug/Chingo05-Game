@@ -190,6 +190,7 @@ class QtUiTest(unittest.TestCase):
         p.show()
         pump(20)
         area = QRect(0, 30, 90, 120)
+        p.repaint()             # отложенная перерисовка окна иначе сольётся с первым repaint(area)
         with mock.patch.object(p, "_paint_frame", wraps=p._paint_frame) as painted:
             for _ in range(4):
                 p.repaint(area)
