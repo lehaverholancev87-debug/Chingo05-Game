@@ -155,28 +155,69 @@ class ShopTabsTest(unittest.TestCase):
             seen.add(bytes(img.constBits()))
         self.assertEqual(len(C.LOOKS) + len(C.DECOR), len(seen))
 
+    def test_every_hat_has_a_picture_in_every_colour(self):
+        """Снимки делает design/looks/make.py: новой шапке или новому цвету нужны свои."""
+        from office_game.qt import wares
+        from office_game.qt.office import bot_color
+        files = {wares.bot_file(v["key"], bot_color(c)) for v in C.LOOKS if v["group"] == "bot" for c in C.BOT_PALETTE}
+        self.assertEqual(sum(v["group"] == "bot" for v in C.LOOKS) * len(C.BOT_PALETTE), len(files))
+        for f in files:
+            self.assertFalse(QImage(f).isNull(), f)
+
+    def test_every_sky_has_a_picture(self):
+        """Фоны и офис для карточек делает design/looks/make_sky.py."""
+        from office_game.qt import sky
+        for name in [v["key"] + ".jpg" for v in C.LOOKS if v["group"] == "sky"] + ["office.png"]:
+            self.assertFalse(QImage(os.path.join(sky.DIR, name)).isNull(), name)
+
+    def test_sky_layers_always_cover_the_window(self):
+        """Как ни двигай камеру, край слоя не показывается."""
+        from itertools import product
+        from office_game.qt import sky
+        for v in C.LOOKS:
+            if v["group"] == "sky":
+                found = sky.layers(v["key"])
+                self.assertGreater(len(found), 2, v["key"])
+                self.assertEqual(0, found[0][0])
+        for w, h in ((1600, 900), (1000, 1000), (2560, 1080), (800, 1400)):
+            for *view, near in product((-1, 1), (-1, 1), (-1, 1), (-1, 1), (0, 1)):
+                for depth, t in product((0, 0.2, 0.6, 1), (None, 0, 3, 11, 47)):
+                    x, y, lw, lh = sky.shift(depth, w, h, (*view, near), t)
+                    self.assertLessEqual(max(x, y), 0)
+                    self.assertGreaterEqual(x + lw, w)
+                    self.assertGreaterEqual(y + lh, h)
+
+    def test_office_view_moves_the_sky(self):
+        d = self.app.desk
+        d.fit_view()
+        before = d.sky_view()
+        d.cam_cx -= 300 / d.cam_z
+        d.clamp_camera()
+        self.assertGreater(d.sky_view()[0], before[0])
+        self.assertTrue(all(-1 <= v <= 1 for v in d.sky_view()))
+
     def test_buy_a_look_then_switch_for_free(self):
         w, page = self.app.world, self.tabs().pages["looks"]
         self.app.panels["shop"].show()
         self.tabs().show("looks")
-        self.assertTrue(page.act("desk_walnut"))
-        self.assertEqual("desk_walnut", w.looks["desk"])
-        self.assertEqual("on", page.acts["desk_walnut"][0].look)
-        self.assertFalse(page.act("desk_walnut"))
+        self.assertTrue(page.act("bot_cap"))
+        self.assertEqual("bot_cap", w.looks["bot"])
+        self.assertEqual("on", page.acts["bot_cap"][0].look)
+        self.assertFalse(page.act("bot_cap"))
         left = w.money
-        self.assertTrue(page.act("desk_plain"))
-        self.assertTrue(page.act("desk_walnut"))
+        self.assertTrue(page.act("bot_plain"))
+        self.assertTrue(page.act("bot_cap"))
         self.assertEqual(left, w.money)
 
     def test_refused_without_money(self):
         self.app.world.money = 0
         self.app.panels["shop"].show()
-        for name, key in (("looks", "pc_gold"), ("decor", "statue")):
+        for name, key in (("looks", "bot_crown"), ("decor", "statue")):
             self.tabs().show(name)
             self.said.clear()
             self.assertFalse(self.tabs().pages[name].act(key))
             self.assertEqual(["deny"], self.said)
-        self.assertFalse(self.app.world.has_look("pc_gold"))
+        self.assertFalse(self.app.world.has_look("bot_crown"))
         self.assertEqual([], self.app.world.decor)
 
     def test_keyboard_buys_a_look(self):
@@ -185,7 +226,7 @@ class ShopTabsTest(unittest.TestCase):
         page = self.tabs().pages["looks"]
         for key in (Qt.Key_Right, Qt.Key_Right, Qt.Key_Return):
             QTest.keyClick(page, key)
-        self.assertEqual(C.LOOKS[1]["key"], self.app.world.looks["desk"])
+        self.assertEqual(C.LOOKS[1]["key"], self.app.world.looks["bot"])
 
     def test_dot_is_only_about_upgrades(self):
         w = self.app.world

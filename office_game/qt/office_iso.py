@@ -550,8 +550,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     # --- столы ---
     def _iso_desk_sprite(self, ti, kind):
-        wood, col, bezel = self._wood(THEMES[ti]), T.TASK[kind], self._case(INK_2)
-        neon = self._look["desk"] == "desk_neon"
+        wood, col = THEMES[ti]["desk"], T.TASK[kind]
 
         def draw(q):
             floor_shadow(q, 0.08, 0.10, 1.02, 0.74)
@@ -565,16 +564,10 @@ class IsoOfficeRenderer(O.OfficeRenderer):
                 q.fillRect(QRectF(3.6, 4 + i * 6, 2.8, 0.9), qc("#ffffff", 0.75))
             q.restore()
             box(q, 0.05, 0.06, 15, 0.95, 0.64, 18, wood)
-            if neon:
-                rim = poly(*_loc(0.05, 0.64, 16), *_loc(0.95, 0.64, 16), *_loc(0.95, 0.06, 16))
-                q.setBrush(Qt.NoBrush)
-                for w, a in ((5, 0.3), (1.6, 1)):
-                    q.setPen(pen(props.NEON, w, a))
-                    q.drawPolyline(rim)
             # монитор
             box(q, 0.44, 0.20, 18, 0.62, 0.34, 19, STEEL, edge=0)
             box(q, 0.51, 0.23, 19, 0.56, 0.27, 24, STEEL, edge=0)
-            box(q, 0.18, 0.20, 22, 0.90, 0.27, 43, bezel, edge=0.3)
+            box(q, 0.18, 0.20, 22, 0.90, 0.27, 43, INK_2, edge=0.3)
             # клавиатура и мышь
             box(q, 0.34, 0.44, 18, 0.68, 0.56, 19, PAPER, edge=0.6)
             box(q, 0.75, 0.47, 18, 0.80, 0.54, 19.2, col, edge=0.4)
@@ -610,7 +603,7 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             p.translate(0, HH)
             p.scale(k, k)
             p.translate(0, -HH)
-        rect, key = (-HW - 4, -46, 2 * HW + 12, 2 * HH + 56), self._desk_key(ti, desk.kind)
+        rect, key = (-HW - 4, -46, 2 * HW + 12, 2 * HH + 56), (ti, desk.kind)
         working = self._at_work(desk)
 
         def draw(q):
@@ -636,10 +629,10 @@ class IsoOfficeRenderer(O.OfficeRenderer):
 
     def _iso_office_pc(self, p, desk, _t):
         """Обычный ПК справа от стола."""
-        col, case = T.TASK[desk.kind], self._case("#dfe4ec")
+        col = T.TASK[desk.kind]
 
         def draw(q):
-            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, case)
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, "#dfe4ec")
             q.save()
             q.setTransform(wall_x_tr(*_loc(0.99, 0.34, 25)), True)
             w = 0.16 * UNIT
@@ -650,21 +643,19 @@ class IsoOfficeRenderer(O.OfficeRenderer):
             q.restore()
             self._iso_wires(q)
         X, Y = iso(desk.x, desk.y)
-        self._sprite(p, ("isoofficepc", desk.kind, case), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+        self._sprite(p, ("isoofficepc", desk.kind), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
 
     def _iso_pc(self, p, desk, t):
         """ПК с RTX 5090 справа от стола: стеклянный бок и три цветных вентилятора."""
-        case = self._case(INK_2)
-
         def draw(q):
-            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, case)
+            box(q, 0.99, -0.10, 0, 1.15, 0.34, 25, INK_2)
             self._iso_wires(q)
             q.setTransform(wall_y_tr(*_loc(1.15, 0.34, 25)), True)
             rrect(q, 1.2, 1.5, 0.44 * UNIT - 2.4, 22, 1, qc("#141927"))
             rrect(q, 2, 13.5, 0.44 * UNIT - 4, 5, 0.8, qc(STEEL))
             rrect(q, 2, 12.5, 0.44 * UNIT - 4, 0.9, 0.4, qc("#76e04a"))
         X, Y = iso(desk.x, desk.y)
-        self._sprite(p, ("isopc", case), (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
+        self._sprite(p, "isopc", (HW * 0.3, -24, HW * 1.3, 2 * HH + 28), draw, X, Y)
         p.setPen(NO_PEN)
         for i in range(3):
             gx, gy = _loc(1.07, 0.34, 20 - i * 7)

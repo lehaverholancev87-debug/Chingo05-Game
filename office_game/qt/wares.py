@@ -3,10 +3,11 @@
 Как и дерево улучшений (shop.py), карточки рисует один виджет, а таймер идёт, только пока что-то движется."""
 
 import math
+import os
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QFrame, QScrollArea, QWidget
 
 from .. import config as C
@@ -17,11 +18,10 @@ from . import theme as T
 from .office import bot_color
 
 PAD, GAP = 18, 14
-CARD_MIN, CARD_MAX = 148, 200
-PIC_H, HEAD_H = 92, 38
+HEAD_H = 38
 FRAME_MS, EASE, LIFT = 16, 16.0, 3
 BOUGHT_S, SHAKE_S, NOTICE_MS = 0.55, 0.4, 1800
-GROUPS = data({"desk": "Столы", "pc": "Компьютеры", "bot": "Роботы", "sky": "Фон вокруг офиса"})
+GROUPS = data({"bot": "Шапки для роботов", "sky": "Фон вокруг офиса"})
 
 
 # ------------------------------------------------------------------ картинки
@@ -39,95 +39,34 @@ def _dot(p, x, y, r, color, ry=None):
     p.drawEllipse(QPointF(x, y), r, ry or r)
 
 
-DESK = {"desk_plain": ("#e2b276", "#b98a5e"), "desk_walnut": ("#7a4a30", "#54301f"), "desk_white": ("#ffffff", "#ccd5e4"),
-        "desk_black": ("#4b5371", "#30374e"), "desk_neon": ("#4a3a86", "#32265f")}
-PC = {"pc_plain": ("#aeb8ca", "#8792a8"), "pc_white": ("#ffffff", "#cdd6e6"), "pc_pink": ("#ff9cc4", "#e06a9d"),
-      "pc_retro": ("#e3d6b4", "#b8a981"), "pc_gold": ("#ffd45e", "#cf962a")}
+HAT_GLOW = {"bot_plain": "#5b7bd0", "bot_cap": "#d0525e", "bot_phones": "#d0508f", "bot_propeller": "#3f9fc4",
+            "bot_wizard": "#7d56dc", "bot_crown": "#d79a2c"}
+LOOKS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "looks")
 
 
-def _desk(p, key):
-    """Картинки рисуются в квадрате 100 × 80, пол на высоте 74."""
-    top, side = DESK[key]
-    _round(p, 34, 14, 32, 22, 3, "#2c3448")
-    _round(p, 36.5, 16.5, 27, 17, 1.5, T.TASK["doc"])
-    _round(p, 47, 36, 6, 7, 0, "#8d97ab")
-    _round(p, 16, 50, 7, 24, 1.5, side)
-    _round(p, 62, 50, 22, 24, 2, side)
-    for y in (54, 64):
-        _round(p, 65, y, 16, 7, 1.5, top)
-    _round(p, 10, 42, 80, 9, 3, top)
-    if key == "desk_neon":
-        _round(p, 10, 49, 80, 2.6, 1.3, "#ff4fd8")
-        _round(p, 16, 72, 68, 2, 1, "#38e8ff")
+def bot_file(key, color):
+    """Снимок робота в шапке key: их делает design/looks/make.py, по одному на каждый цвет из config.BOT_PALETTE."""
+    i = next((i for i, c in enumerate(C.BOT_PALETTE) if bot_color(c) == color), 0)
+    return os.path.join(LOOKS_DIR, f"{key}_{i}.png")
 
 
-def _pc(p, key):
-    face, side = PC[key]
-    if key == "pc_retro":                               # всё в одном корпусе, экран выпуклый
-        _round(p, 26, 12, 48, 42, 6, face)
-        _round(p, 32, 18, 36, 28, 7, "#26352c")
-        for i, w in enumerate((20, 12, 16)):
-            _round(p, 37, 24 + i * 6, w, 2.6, 1.3, "#7dff9b")
-        _round(p, 22, 56, 56, 16, 3, side)
-        _round(p, 54, 61, 18, 3, 1, "#5d553f")
-        return
-    _round(p, 34, 8, 34, 66, 4, side)
-    _round(p, 34, 8, 27, 66, 4, face)
-    for y in (24, 42):
-        _dot(p, 47.5, y, 8, side)
-        _dot(p, 47.5, y, 5.4, "#1d2438")
-        _dot(p, 47.5, y, 2, "#6fe3ff" if key != "pc_pink" else "#fff0f7")
-    _dot(p, 47.5, 62, 3, "#7dff9b")
-
-
-def _bot(p, key, color="#f2c14e"):
-    _round(p, 36, 60, 28, 18, 8, "#f7f9fd")
-    _round(p, 42, 65, 16, 9, 3, color)
-    _dot(p, 24, 46, 5, S.mix(color, "#000000", 0.2))
-    _dot(p, 76, 46, 5, S.mix(color, "#000000", 0.2))
-    _round(p, 25, 26, 50, 38, 16, color)
-    _round(p, 31, 34, 38, 23, 10, "#141b2e")
-    for x in (42, 58):
-        _dot(p, x, 44, 3, "#7deaff", 4.4)
-    if key == "bot_plain":
-        _round(p, 48.8, 14, 2.4, 13, 1, "#2f3a52")
-        _dot(p, 50, 13, 4, T.GOOD)
-    elif key == "bot_cap":
-        path = QPainterPath(QPointF(29, 31))
-        path.cubicTo(29, 6, 71, 6, 71, 31)
-        path.closeSubpath()
-        p.setBrush(QColor("#e5525c"))
-        p.drawPath(path)
-        _round(p, 60, 27, 28, 5.5, 2.7, "#b8353f")
-        _dot(p, 50, 12.5, 2.4, "#ffffff")
-    elif key == "bot_phones":
-        p.setPen(QPen(QColor("#39425f"), 5))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(22, 17, 56, 56), 15 * 16, 150 * 16)
-        p.setPen(Qt.NoPen)
-        for x in (17, 73):
-            _round(p, x, 35, 10, 21, 5, "#ff6b9d")
-    elif key == "bot_propeller":
-        path = QPainterPath(QPointF(32, 30))
-        path.cubicTo(32, 12, 68, 12, 68, 30)
-        path.closeSubpath()
-        p.setBrush(QColor("#4f8fe0"))
-        p.drawPath(path)
-        _poly(p, (45, 17), (55, 17), (58, 30), (42, 30))
-        _round(p, 48.8, 7, 2.4, 11, 1, "#39425f")
-        _dot(p, 38, 7, 11, "#ffd34e", 2.8)
-        _dot(p, 62, 7, 11, "#ff6b6b", 2.8)
-    elif key == "bot_wizard":
-        p.setBrush(QColor("#5b3f92"))
-        _poly(p, (33, 28), (67, 28), (56, 2))
-        _dot(p, 50, 28.5, 27, "#7a4fc4", 4)
-        for x, y in ((48, 20), (57, 13), (56, 23)):
-            _dot(p, x, y, 1.8, "#ffd34e")
-    elif key == "bot_crown":
-        p.setBrush(QColor("#f5b93a"))
-        _poly(p, (31, 30), (28, 9), (40, 19), (50, 5), (60, 19), (72, 9), (69, 30))
-        for x, c in ((38, "#ff6b6b"), (50, "#6fc3ff"), (62, "#7dff9b")):
-            _dot(p, x, 25, 2.4, c)
+def _bot(p, key, rect, color):
+    """Робот по пояс на цветном свету: нижний край снимка совпадает с низом картинки."""
+    p.setClipPath(S.rounded(rect, T.RADIUS_M), Qt.IntersectClip)
+    glow, mid, h = HAT_GLOW[key], rect.center(), rect.height()
+    g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+    g.setColorAt(0, S.qc(S.mix(T.CANVAS, glow, 0.16)))
+    g.setColorAt(1, S.qc(S.mix(T.CANVAS, glow, 0.42)))
+    p.fillRect(rect, g)
+    g = QRadialGradient(QPointF(mid.x(), rect.top() + h * 0.52), h * 0.78)
+    for at, a in ((0, 150), (0.45, 70), (1, 0)):
+        g.setColorAt(at, S.qc(S.mix(glow, "#ffffff", 0.25), a))
+    p.fillRect(rect, g)
+    img = QImage(bot_file(key, color))
+    if not img.isNull():
+        w = h * img.width() / img.height()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(QRectF(mid.x() - w / 2, rect.top(), w, h), img)
 
 
 def _flower(p):
@@ -267,13 +206,11 @@ def picture(p, key, rect, color="#f2c14e"):
     if key.startswith("sky_"):
         p.setClipPath(S.rounded(rect, T.RADIUS_M), Qt.IntersectClip)
         p.translate(rect.topLeft())
-        if key == C.PLAIN["sky"]:
-            g = QLinearGradient(0, 0, 0, rect.height())
-            for at, c in ((0, T.VOID_TOP), (0.5, T.CANVAS), (1, T.VOID_BOTTOM)):
-                g.setColorAt(at, QColor(c))
-            p.fillRect(QRectF(0, 0, rect.width(), rect.height()), g)
-        else:
-            sky.paint(p, key, rect.width(), rect.height(), 0.22)
+        sky.card(p, key, rect.width(), rect.height())
+        p.restore()
+        return
+    if key in HAT_GLOW:
+        _bot(p, key, rect, color)
         p.restore()
         return
     k = min(rect.width() / 100, rect.height() / 80)
@@ -281,14 +218,7 @@ def picture(p, key, rect, color="#f2c14e"):
     p.scale(k, k)
     p.setBrush(S.qc(T.SHADOW, 70))
     p.drawEllipse(QPointF(50, 75), 32, 4)
-    if key in DESK:
-        _desk(p, key)
-    elif key in PC:
-        _pc(p, key)
-    elif key in _DECOR:
-        _DECOR[key](p)
-    else:
-        _bot(p, key, color)
+    _DECOR[key](p)
     p.restore()
 
 
@@ -310,6 +240,9 @@ class Wares(QWidget):
     refused = Signal(str)
 
     CARD_H = 0
+    FULL = False                                # картинка занимает всю рамку, без полей
+    CARD_MIN, CARD_MAX, PIC_H = 148, 200, 92
+    COLUMNS = None                              # сколько карточек в ряду бывает; None: сколько поместится
 
     def __init__(self, world, area):
         super().__init__()
@@ -373,8 +306,10 @@ class Wares(QWidget):
 
     def _place(self, sections):
         inner = self._width - 2 * PAD
-        n = max(1, int((inner + GAP) // (CARD_MIN + GAP)))
-        cw = min(CARD_MAX, int((inner - (n - 1) * GAP) / n))
+        n = max(1, int((inner + GAP) // (self.CARD_MIN + GAP)))
+        if self.COLUMNS:
+            n = max(c for c in self.COLUMNS if c <= n)
+        cw = min(self.CARD_MAX, int((inner - (n - 1) * GAP) / n))
         self.pos, self.heads, y = {}, [], PAD
         for head, text, items in sections:
             self.heads.append((y, head, text))
@@ -489,12 +424,12 @@ class Wares(QWidget):
         sig = w, dpr, self.color()
         hit = self._pics.get(key)
         if hit is None or hit[0] != sig:
-            pix = QPixmap(math.ceil(w * dpr), math.ceil(PIC_H * dpr))
+            pix = QPixmap(math.ceil(w * dpr), math.ceil(self.PIC_H * dpr))
             pix.setDevicePixelRatio(dpr)
             pix.fill(Qt.transparent)
             q = QPainter(pix)
-            r = QRectF(0, 0, w, PIC_H)
-            picture(q, key, r if key.startswith("sky_") else r.adjusted(4, 5, -4, -3), self.color())
+            r = QRectF(0, 0, w, self.PIC_H)
+            picture(q, key, r if self.FULL else r.adjusted(4, 5, -4, -3), self.color())
             q.end()
             hit = self._pics[key] = sig, pix
         return hit[1]
@@ -514,13 +449,13 @@ class Wares(QWidget):
         p.setPen(QPen(S.qc(border), 1.8 if on else 1))
         p.setBrush(S.qc(S.mix(T.SURFACE_2, T.SURFACE_3, 0.6 * up)))
         p.drawRoundedRect(r, T.RADIUS_L, T.RADIUS_L)
-        pic = QRectF(x + 9, y + 9, w - 18, PIC_H)
+        pic = QRectF(x + 9, y + 9, w - 18, self.PIC_H)
         p.setPen(Qt.NoPen)
         p.setBrush(S.qc(T.CANVAS, 130))
         p.drawRoundedRect(pic, T.RADIUS_M, T.RADIUS_M)
         k = 1 + 0.05 * up + (0.16 * math.sin(math.pi * bought) if bought is not None else 0.0)
         p.save()
-        if key.startswith("sky_"):
+        if self.FULL:                                   # картинка во всю рамку: расти ей некуда
             k = 1.0
         p.translate(pic.center())
         p.scale(k, k)
@@ -649,8 +584,11 @@ def _price(world, price, name="buy"):
 
 
 class LooksPage(Wares):
-    """«Кастомизация»: вид столов, компьютеров, роботов и фона. Купленное можно менять сколько угодно."""
+    """«Кастомизация»: шапки роботов и фон. Купленное можно менять сколько угодно."""
 
+    CARD_MIN, CARD_MAX, PIC_H = 200, 300, 136
+    COLUMNS = 1, 2, 3, 6                        # товаров в разделе шесть: ряды всегда полные
+    FULL = True
     CARD_H = 9 + PIC_H + 6 + 20 + 41
 
     def sections(self):
@@ -668,7 +606,7 @@ class LooksPage(Wares):
 class DecorPage(Wares):
     """«Декор»: предметы для пола. Одинаковых можно купить несколько."""
 
-    CARD_H = LooksPage.CARD_H + 32
+    CARD_H = 9 + Wares.PIC_H + 6 + 20 + 41 + 32
 
     def sections(self):
         w = self.world

@@ -300,7 +300,9 @@ class World:
     def _load_style(self, save):
         """Виды, декор и название из сохранения; всё непонятное пропускаем."""
         owned, looks, decor = save.get("owned"), save.get("looks"), save.get("decor")
-        self.owned = {k for k in owned if isinstance(k, str) and k in C.LOOK_BY_KEY} if isinstance(owned, list) else set()
+        owned = {k for k in owned if isinstance(k, str)} if isinstance(owned, list) else set()
+        self.owned = {k for k in owned if k in C.LOOK_BY_KEY}
+        self.money += sum(C.REFUNDS.get(k, 0) for k in owned)       # в новом сохранении этих видов уже нет
         for g, k in (looks.items() if isinstance(looks, dict) else ()):
             if g in C.PLAIN and isinstance(k, str) and self.has_look(k) and C.LOOK_BY_KEY[k]["group"] == g:
                 self.looks[g] = k

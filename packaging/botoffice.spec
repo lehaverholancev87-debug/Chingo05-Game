@@ -24,7 +24,7 @@ SKIP = {"turtle", "turtledemo", "idlelib", "test", "lib2to3", "ensurepip", "venv
 stdlib = sorted(m for m in sys.stdlib_module_names if m not in SKIP)
 
 a = Analysis([os.path.join(ROOT, "main.py")], pathex=[ROOT],
-             datas=[(os.path.join(ROOT, "office_game", "sounds"), "office_game/sounds")],
+             datas=[(os.path.join(ROOT, "office_game", d), "office_game/" + d) for d in ("sounds", "looks")],
              hiddenimports=stdlib, excludes=["office_game.ui", *sorted(SKIP)])
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="BotOffice", console=False, upx=False,
           icon=make_icon())

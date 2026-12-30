@@ -344,19 +344,9 @@ class Office3DRenderer(IsoOfficeRenderer):
         return self._mesh("shape", name)
 
     @staticmethod
-    def _worn(world):
-        """Как выглядят столы, компьютеры и боты: (стол, ПК, шапка)."""
-        looks = {**C.PLAIN, **world.looks}
-        return tuple(looks[g] if looks[g] in C.LOOK_BY_KEY else C.PLAIN[g] for g in ("desk", "pc", "bot"))
-
-    @staticmethod
-    def _desk_key(ti, kind, worn):
-        """Ключ модели стола: обычный вид без приписок."""
-        return ("desk", ti, kind) if worn[:2] == (C.PLAIN["desk"], C.PLAIN["pc"]) else ("desk", ti, kind, *worn[:2])
-
-    @staticmethod
-    def _pc_key(name, worn):
-        return name if worn[1] == C.PLAIN["pc"] else (*name, worn[1])
+    def _hat(world):
+        """Какая на ботах шапка."""
+        return world.looks.get("bot", C.PLAIN["bot"])
 
     @staticmethod
     def _moving_keys(ti):
@@ -366,25 +356,25 @@ class Office3DRenderer(IsoOfficeRenderer):
                 ("fountain", i) for i in range(M.WATER_FRAMES)]
         return keys
 
-    def _prepare(self, ti, worn):
+    def _prepare(self, ti, hat):
         """Заказать в фоне всё, что может появиться: столы, любых ботов и офис следующего ранга."""
-        if self._prepared == (ti, worn):
+        if self._prepared == (ti, hat):
             return
-        self._prepared = ti, worn
-        keys = [self._desk_key(ti, kind, worn) for kind in C.TASK_ORDER] + self._moving_keys(ti)
+        self._prepared = ti, hat
+        keys = [("desk", ti, kind) for kind in C.TASK_ORDER] + self._moving_keys(ti)
         for i, c in enumerate(C.BOT_COLORS):
             c = bot_color(c)
             keys += [("torso", c, i + 1, True), ("head", c), ("arms", c), ("torso", c, i + 1, False), ("foot", c),
                      ("arm", -1, c), ("arm", 1, c)]
         keys += [("folder", kind) for kind in C.TASK_ORDER] + [("leds", i) for i in range(-1, 5)]
         keys += [("eyes", mood) for mood in ("open", "happy", "tired", "error")]
-        keys += [self._pc_key(("office_pc", kind), worn) for kind in C.TASK_ORDER]
-        keys += [("wires",), self._pc_key(("pc",), worn)] + [("pc_fans", i) for i in range(M.PC_FANS)]
-        keys += [("hat", worn[2])] if worn[2] in D.HATS else []
+        keys += [("office_pc", kind) for kind in C.TASK_ORDER]
+        keys += [("wires",), ("pc",)] + [("pc_fans", i) for i in range(M.PC_FANS)]
+        keys += [("hat", hat)] if hat in D.HATS else []
         keys += [("code", i) for i in range(CODE_STEPS)] + [("shape", name) for name in SHAPES]
         keys += [("prop", name) for name in D.SHAPES] + [("arcade", i) for i in range(4)]
         if ti + 1 < len(THEMES):
-            keys += [("island", ti + 1)] + [self._desk_key(ti + 1, kind, worn) for kind in C.TASK_ORDER]
+            keys += [("island", ti + 1)] + [("desk", ti + 1, kind) for kind in C.TASK_ORDER]
             keys += self._moving_keys(ti + 1)
         for key in dict.fromkeys(keys):
             self.dev.prepare(key, lambda key=key: _model(key))
@@ -398,7 +388,7 @@ class Office3DRenderer(IsoOfficeRenderer):
 
     def _scene(self, world, frac, t, tick, hover):
         ti = max(0, min(world.rank_index, len(THEMES) - 1))
-        worn = self._worn(world)
+        hat = self._hat(world)
         things, slots = self._arrange(world)
         shape, still = self._shape, self._keep(("still", ti), lambda: [Draw(self._mesh("island", ti), gloss=0.12)])
         solid, clear, lights = [], [], []
@@ -406,7 +396,7 @@ class Office3DRenderer(IsoOfficeRenderer):
             clear += self._keep(("grid",), self._cell_grid)
         clear += self._keep(("slots", ti), lambda: [Draw(
             shape("slot"), place(x, y, 0.003), tint(darken(M.look(ti)["seam"], 0.15), 0.62), gloss=0) for x, y in slots])
-        show = world, frac, tick, t, ti, worn
+        show = world, frac, tick, t, ti
         for what, i, x, y in things:
             self._add_thing(solid, clear, lights, show, what, i, x, y)
         if self.ghost is not None:
@@ -424,7 +414,7 @@ class Office3DRenderer(IsoOfficeRenderer):
                 self._add_ship(solid, clear, lights, self.moments.arrivals[b.id][1], age)
                 if age < N.RELEASE:
                     continue
-            heads[b.id] = self._add_bot(solid, clear, lights, world, b, frac, t, places[b.id], worn[2])
+            heads[b.id] = self._add_bot(solid, clear, lights, world, b, frac, t, places[b.id], hat)
         for i in self._facing.keys() - places.keys():
             del self._facing[i]
         self._add_effects(solid, clear, places, t)
@@ -436,7 +426,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         if hover:
             clear.append(Draw(shape("tile"), place(*hover), _tint(T.ACCENT, 0.35), gloss=0))
             clear.append(Draw(shape("border"), place(*hover), _tint(lighten(T.ACCENT, 0.2), 0.95), gloss=0))
-        self._prepare(ti, worn)
+        self._prepare(ti, hat)
         return solid, clear, lights, heads
 
     # --- предметы: где стоят, как отвечают на щелчок и как их переносят ---
@@ -504,7 +494,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         clear.append(Draw(self._shape("border"), place(x, y), _tint(lighten(col, 0.15), 0.95), gloss=0))
 
     def _thing(self, solid, clear, lights, show, what, i, x, y):
-        world, frac, tick, t, ti, worn = show
+        world, frac, tick, t, ti = show
         if what == "inbox":
             self._add_inbox(solid, clear, world, i, x, y, tick, t)
         elif what == "outbox":
@@ -514,7 +504,7 @@ class Office3DRenderer(IsoOfficeRenderer):
         elif what == "decor":
             self._add_decor(solid, clear, lights, world.decor[i]["key"], i, x, y, t)
         else:
-            self._add_desk(solid, clear, lights, ti, world.desks[i], i, x, y, t, worn, world.has("rtx5090"))
+            self._add_desk(solid, clear, lights, ti, world.desks[i], i, x, y, t, world.has("rtx5090"))
 
     def _track_desks(self, world, t):
         """Новый стол выпрыгивает из пола; переставленный — тот же самый стол, он уже стоял."""
@@ -528,7 +518,7 @@ class Office3DRenderer(IsoOfficeRenderer):
     def _working(user):
         return user is not None and user.cmd is not None and user.cmd.name == "work" and user.cmd.result is None
 
-    def _add_desk(self, solid, clear, lights, ti, desk, i, x, y, t, worn, rtx):
+    def _add_desk(self, solid, clear, lights, ti, desk, i, x, y, t, rtx):
         born, k = self._desk_born.get(id(desk)), 1.0
         if born is not None:                            # новый стол выпрыгивает из пола
             age = (t - born) / SPRING_S
@@ -538,9 +528,9 @@ class Office3DRenderer(IsoOfficeRenderer):
                 self._desk_born[id(desk)] = born = None
         kind = desk.kind
         if k == 1.0:
-            kept = self._keep(("desk", ti, x, y, kind, worn), lambda: self._desk_parts(ti, kind, x, y, 1.0, worn))
+            kept = self._keep(("desk", ti, x, y, kind), lambda: self._desk_parts(ti, kind, x, y, 1.0))
         else:
-            kept = self._desk_parts(ti, kind, x, y, k, worn)
+            kept = self._desk_parts(ti, kind, x, y, k)
         base, body, idle, claimed, leds, track = kept
         solid.append(body)
         sx, sz, w, h, sy = M.SCREEN
@@ -568,14 +558,14 @@ class Office3DRenderer(IsoOfficeRenderer):
             clear.append(Draw(self._shape("card"), place(sx, sy + 0.012, sz, scale=(w, 1.0, h), on=base),
                               tint("#ffffff", 0.85 * (1 - flash / 0.5)), shadow=False, gloss=0))
         if born is None:
-            self._add_pc(solid, clear, kind, x, y, t, worn, rtx)
+            self._add_pc(solid, clear, kind, x, y, t, rtx)
 
-    def _desk_parts(self, ti, kind, x, y, k, worn):
+    def _desk_parts(self, ti, kind, x, y, k):
         """Стол по частям: матрица, корпус, спящий экран, точка «занято», огоньки и дорожка прогресса."""
         dev, col = self.dev, T.TASK[kind]
         base = place(x + 0.5, y + 0.5, scale=k) * place(-0.5, -0.5)
         sx, z, w, h, sy = M.SCREEN
-        body = Draw(self._mesh(*self._desk_key(ti, kind, worn)), base, gloss=0.7 if worn[0] == "desk_white" else 0.35)
+        body = Draw(self._mesh("desk", ti, kind), base, gloss=0.35)
         idle = Draw(self._shape("photo"), base * place(sx, sy, z, scale=(w, 1.0, h)), shadow=False, gloss=0,
                     tex=dev.texture(("screen", kind), lambda: self._idle_picture(kind)))
         claimed = Draw(self._shape("glow"), base * place(sx + w - 0.045, sy + 0.004, z + h - 0.045,
@@ -587,17 +577,16 @@ class Office3DRenderer(IsoOfficeRenderer):
                      _tint(darken(col, 0.6)), shadow=False, gloss=0)
         return base, body, idle, claimed, leds, track
 
-    def _add_pc(self, solid, clear, kind, x, y, t, worn, rtx):
+    def _add_pc(self, solid, clear, kind, x, y, t, rtx):
         """ПК с проводами справа от стола: обычный, а после покупки с RTX 5090."""
         x0, y0, x1, y1, h = M.PC
-        at, shine = self._keep(("at", x, y), lambda: place(x, y)), 0.9 if worn[1] == "pc_gold" else 0.35
+        at = self._keep(("at", x, y), lambda: place(x, y))
         if not rtx:
-            solid.append(self._keep(("office_pc", x, y, kind, worn), lambda: Draw(
-                self._mesh(*self._pc_key(("office_pc", kind), worn)), at, gloss=shine)))
+            solid.append(self._keep(("office_pc", x, y, kind), lambda: Draw(
+                self._mesh("office_pc", kind), at, gloss=0.35)))
             return
         solid.append(self._keep(("wires", x, y), lambda: Draw(self._mesh("wires"), at, gloss=0.35)))
-        solid.append(self._keep(("pc", x, y, worn), lambda: Draw(self._mesh(*self._pc_key(("pc",), worn)), at,
-                                                                 gloss=max(0.6, shine))))
+        solid.append(self._keep(("pc", x, y), lambda: Draw(self._mesh("pc"), at, gloss=0.6)))
         i = int(t * 14 + x * 5 + y * 3) % M.PC_FANS
         solid.append(self._keep(("pc_fans", x, y, i), lambda: Draw(self._mesh("pc_fans", i), at, shadow=False, gloss=0)))
         clear.append(self._keep(("pcglass", x, y), lambda: Draw(

@@ -336,7 +336,7 @@ class OfficeRenderer:
         self.ghost = None           # что сейчас переносят: (что, номер, x, y, можно ли сюда поставить)
         self.preview_grid = False   # показать сетку клеток: игрок расставляет мебель
         self._pokes = {}            # (что, номер) -> (когда щёлкнули в последний раз, сколько раз щёлкали)
-        self._look = dict(C.PLAIN)  # как выглядят столы, компьютеры и боты
+        self._look = dict(C.PLAIN)  # что надето на ботах
 
     # --- публичное -------------------------------------------------------
     @staticmethod
@@ -1507,21 +1507,10 @@ class OfficeRenderer:
             p.drawEllipse(QPointF(sx, sy), r, r)
 
     # --- столы ---
-    def _desk_key(self, ti, kind):
-        """От чего зависит рисунок стола: им подписан спрайт."""
-        return ti, kind, self._look["desk"], self._look["pc"]
-
-    def _wood(self, th):
-        return props.DESK_WOOD.get(self._look["desk"], th["desk"])
-
-    def _case(self, plain):
-        """Цвет корпуса компьютера и рамки монитора."""
-        return props.PC_CASE.get(self._look["pc"], plain)
-
     def _desk_sprite(self, ti, kind):
         th = THEMES[ti]
         col = T.TASK[kind]
-        desk, neon, bezel = self._wood(th), self._look["desk"] == "desk_neon", self._case(INK_2)
+        desk = th["desk"]
 
         def draw(q):
             soft_shadow(q, QRectF(3, 7, 46, 27), 6, 7, 0.42)
@@ -1534,11 +1523,6 @@ class OfficeRenderer:
             rrect(q, 3, 5, 46, 27, 5, vgrad(5, 32, darken(desk, 0.22), darken(desk, 0.32)))
             rrect(q, 3, 1, 46, 26, 5, vgrad(1, 27, lighten(desk, 0.14), desk))
             q.fillRect(QRectF(7, 28.6, 38, 1.8), qc(col))
-            if neon:
-                q.setBrush(Qt.NoBrush)
-                for w, a in ((4, 0.3), (1.4, 1)):
-                    q.setPen(pen(props.NEON, w, a))
-                    q.drawRoundedRect(QRectF(3, 1, 46, 31), 5, 5)
             q.setPen(pen("#ffffff", 0.8, 0.55))
             q.drawLine(QPointF(7, 1.8), QPointF(45, 1.8))
             if th["name"] == "tech":
@@ -1548,8 +1532,7 @@ class OfficeRenderer:
             rrect(q, 24, -1, 4, 6, 1, vgrad(-1, 5, STEEL_LIGHT, STEEL))
             rrect(q, 19, 3.5, 14, 3.6, 1.6, vgrad(3.5, 7, STEEL_LIGHT, STEEL))
             # монитор (экран рисуется каждый кадр поверх)
-            rrect(q, 10.5, -10, 31, 17, 3, vgrad(-10, 7, bezel, INK if bezel == INK_2 else darken(bezel, 0.12)),
-                  None if bezel == INK_2 else pen(darken(bezel, 0.35), 0.6))
+            rrect(q, 10.5, -10, 31, 17, 3, vgrad(-10, 7, INK_2, INK))
             # клавиатура и мышь
             rrect(q, 15, 12, 20, 7, 1.6, vgrad(12, 19, "#f6f7f9", PAPER_SHADE), pen(OUTLINE, 0.5))
             q.setPen(Qt.NoPen)
@@ -1615,13 +1598,13 @@ class OfficeRenderer:
         if self._at_work(desk):
             self._desk_now(p, ti, desk, t, True)
         else:
-            self._frozen(p, ("desk", desk.x, desk.y), (self._desk_key(ti, desk.kind), desk.claimed_by is not None),
+            self._frozen(p, ("desk", desk.x, desk.y), (ti, desk.kind, desk.claimed_by is not None),
                          (cx(desk.x) - 6, cy(desk.y) - 13, CELL + 12, CELL + 20),
                          lambda q: self._desk_now(q, ti, desk, t, False))
 
     def _desk_now(self, p, ti, desk, t, working):
         X, Y = cx(desk.x), cy(desk.y)
-        self._sprite(p, ("desk", *self._desk_key(ti, desk.kind)), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
+        self._sprite(p, ("desk", ti, desk.kind), (-6, -13, CELL + 12, CELL + 20), self._desk_sprite(ti, desk.kind),
                      X, Y)
         col = T.TASK[desk.kind]
         scr = QRectF(X + 12.5, Y - 8, 27, 13)
@@ -1688,7 +1671,7 @@ class OfficeRenderer:
         """Обычный ПК справа от стола."""
         X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
         OfficeRenderer._wire(p, X, Y)
-        rrect(p, X, Y, 9, 24, 1.8, qc(self._case("#dfe4ec")), pen(INK, 0.6))
+        rrect(p, X, Y, 9, 24, 1.8, qc("#dfe4ec"), pen(INK, 0.6))
         rrect(p, X + 1.8, Y + 3, 5.4, 1.8, 0.6, qc(INK_2))
         rrect(p, X + 1.8, Y + 6.5, 5.4, 1.4, 0.6, qc(T.TASK[desk.kind]))
         ellipse(p, X + 3.4, Y + 11, 2.2, 2.2, qc("#39c77f"))
@@ -1697,7 +1680,7 @@ class OfficeRenderer:
         """ПК с RTX 5090 справа от стола: три цветных вентилятора."""
         X, Y = cx(desk.x) + CELL - 4, cy(desk.y) - 5
         OfficeRenderer._wire(p, X, Y)
-        rrect(p, X, Y, 9, 24, 1.8, qc(self._case(INK_2)), pen(INK, 0.6))
+        rrect(p, X, Y, 9, 24, 1.8, qc(INK_2), pen(INK, 0.6))
         rrect(p, X + 1.2, Y + 1.2, 6.6, 21.6, 1.2, qc("#141927"))
         for i in range(3):
             c = QColor.fromHsvF((t * 0.25 + i * 0.13 + desk.x * 0.1) % 1, 0.75, 1.0)

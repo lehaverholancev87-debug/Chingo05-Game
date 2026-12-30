@@ -1509,37 +1509,22 @@ DECOR = {
 
 
 # ------------------------------------------------------------------ рабочие места
-# вид стола: (столешница, ножки, свечение кромки или None); обычный стол — цвета ранга
-DESKS = {"desk_walnut": ("#6f4426", "#4a2c18", None), "desk_white": ("#ffffff", "#c9d3e2", None),
-         "desk_black": ("#262a36", "#14171f", None), "desk_neon": ("#1c1a3a", "#2c2960", "#ff4fd8")}
-# вид ПК и монитора: (корпус, перед, кнопки и решётки, свечение полоски или None: цвет задачи)
-PCS = {"pc_plain": ("#dfe4ec", "#2c3448", "#c3cbd9", None), "pc_white": ("#ffffff", "#eef3fa", "#9fb0c8", "#8ef0ff"),
-       "pc_pink": ("#ff9dc4", "#ffd3e4", "#ffffff", "#ff4f9a"), "pc_retro": ("#d9c9a3", "#c4b189", "#7a6d52", "#ff9a3c"),
-       "pc_gold": ("#f5b93a", "#7a5a14", "#fff0b8", "#fff3c4")}
 
 
-def desk(m, ti, kind, style="desk_plain", pc_style="pc_plain"):
-    """Стол цвета ранга или купленного вида, а на нём вещи цвета задачи."""
+def desk(m, ti, kind):
+    """Стол цвета ранга, а на нём вещи цвета задачи."""
     wood, col, z = look(ti)["desk"], T.TASK[kind], TOP_Z
-    dark = neon = None
-    if style in DESKS:
-        wood, dark, neon = DESKS[style]
-    leg = dark or mix(wood, "#8a93a6", 0.35)
-    grain = WOOD_X if style == "desk_walnut" else 0.0 if dark else WOOD_X if THEMES[ti]["floor"] in ("concrete", "wood", "parquet") else 0.0
+    leg = mix(wood, "#8a93a6", 0.35)
+    grain = WOOD_X if THEMES[ti]["floor"] in ("concrete", "wood", "parquet") else 0.0
     slab(m, 0.08, 0.13, 0, 0.13, 0.60, z - 0.05, leg, 0.02, 0.012, axis="x")
     slab(m, 0.13, 0.14, 0.12, 0.64, 0.17, z - 0.05, mix(wood, col, 0.25), 0.01, 0.005, 1)      # задняя стенка
     slab(m, 0.63, 0.13, 0.02, 0.92, 0.60, z - 0.05, leg, 0.03, 0.012)                           # тумба
     slab(m, 0.02, 0.07, z - 0.045, 0.98, 0.675, z, wood, 0.08, 0.018, 3, glow=grain)
-    if neon:                                            # светящаяся кромка и полоски на ножках
-        slab(m, 0.012, 0.062, z - 0.034, 0.988, 0.683, z - 0.014, neon, 0.085, 0.004, 3, glow=0.95)
-        slab(m, 0.075, 0.585, 0.02, 0.135, 0.606, z - 0.06, "#4ff0ff", 0.01, 0.004, 1, "y", glow=0.95)
-        slab(m, 0.625, 0.597, 0.0, 0.925, 0.606, 0.02, "#4ff0ff", 0.004, 0.003, 1, "y", glow=0.95)
-    stamp(m, proto(desk_things, kind, pc_style), 0, 0)
+    stamp(m, proto(desk_things, kind), 0, 0)
 
 
-def desk_things(m, kind, pc_style="pc_plain"):
+def desk_things(m, kind):
     col, z = T.TASK[kind], TOP_Z
-    frame = "#2c3448" if pc_style == "pc_plain" else PCS[pc_style][0]
     for i in range(2):                                  # ящики цвета задачи
         h = 0.045 + i * 0.17
         slab(m, 0.65, 0.595, h, 0.90, 0.618, h + 0.155, col, 0.02, 0.01, axis="y")
@@ -1548,7 +1533,7 @@ def desk_things(m, kind, pc_style="pc_plain"):
     # монитор
     x0, zs, w, h, y = SCREEN
     spin(m, (x0 + w / 2, 0.24, z), [(0, 0), (0.12, 0), (0.12, 0.012), (0.03, 0.022), (0.022, 0.10)], "#dfe4ec", 20)
-    slab(m, x0 - 0.035, 0.215, zs - 0.035, x0 + w + 0.035, 0.27, zs + h + 0.035, frame, 0.045, 0.014, 3, "y")
+    slab(m, x0 - 0.035, 0.215, zs - 0.035, x0 + w + 0.035, 0.27, zs + h + 0.035, "#2c3448", 0.045, 0.014, 3, "y")
     slab(m, x0 + 0.12, 0.19, zs + 0.08, x0 + w - 0.12, 0.22, zs + h - 0.08, col, 0.04, 0.012, axis="y")
     # коврик, клавиатура по рядам и мышь
     slab(m, 0.27, 0.41, z, 0.83, 0.61, z + 0.006, mix(col, "#2c3448", 0.35), 0.03, 0.002)
@@ -1595,10 +1580,10 @@ PC = (0.99, -0.12, 1.15, 0.34, 0.58)                    # игровой ПК с
 PC_FANS = 48                    # кадров подсветки: за круг цвета вентиляторы делают четыре оборота
 
 
-def pc(m, style="pc_plain"):
+def pc(m):
     """Башня с RTX 5090: правая стенка стеклянная, за ней видно плату и огромную видеокарту."""
     x0, y0, x1, y1, h = PC
-    case, inner = ("#262d3f", "#141927") if style == "pc_plain" else (PCS[style][0], darken(PCS[style][0], 0.45))
+    case, inner = "#262d3f", "#141927"
     for y in (y0 + 0.04, y1 - 0.08):
         slab(m, x0 + 0.01, y, 0, x1 - 0.01, y + 0.04, 0.03, "#11151f", 0.01, 0.005, 1)
     slab(m, x0, y0, 0.025, x0 + 0.05, y1, h, case, 0.012, 0.008, axis="x")                     # глухая стенка
@@ -1621,11 +1606,10 @@ def pc(m, style="pc_plain"):
     slab(m, x, y0 + 0.03, 0.055, x1 - 0.03, y1 - 0.03, 0.105, "#343d52", 0.01, 0.006, 1)        # блок питания
 
 
-def office_pc(m, kind, style="pc_plain"):
+def office_pc(m, kind):
     """Обычный ПК у стола: светлый корпус с полоской цвета задачи, дисковод, кнопка, решётка. Провода с ним."""
     x0, y0, x1, y1, h = PC
-    case, dark, bits, col = PCS[style]
-    col = col or T.TASK[kind]
+    case, dark, bits, col = "#dfe4ec", "#2c3448", "#c3cbd9", T.TASK[kind]
     slab(m, x0 + 0.015, y0 + 0.03, 0, x1 - 0.015, y1 - 0.03, 0.03, "#2c3448", 0.01, 0.005, 1)
     slab(m, x0, y0, 0.025, x1, y1 - 0.02, h, case, 0.018, 0.010)
     slab(m, x0 + 0.004, y1 - 0.03, 0.03, x1 - 0.004, y1, h - 0.006, dark, 0.014, 0.008, axis="y")       # лицо

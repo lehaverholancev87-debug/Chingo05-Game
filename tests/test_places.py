@@ -73,17 +73,25 @@ class StyleTest(unittest.TestCase):
     def test_look_is_bought_once(self):
         w = rich()
         w.money = 1000
-        self.assertTrue(w.buy_look("desk_walnut")[0])
-        self.assertEqual(w.money, 600)
-        w.buy_look("desk_plain")
-        w.buy_look("desk_walnut")
-        self.assertEqual((w.money, w.looks["desk"]), (600, "desk_walnut"))
+        self.assertTrue(w.buy_look("bot_cap")[0])
+        self.assertEqual(w.money, 700)
+        w.buy_look("bot_plain")
+        w.buy_look("bot_cap")
+        self.assertEqual((w.money, w.looks["bot"]), (700, "bot_cap"))
         self.assertFalse(w.buy_look("bot_crown")[0])
         w2 = World(w.to_save())
         self.assertEqual((w2.looks, w2.owned), (w.looks, w.owned))
 
     def test_unpaid_look_from_save_is_ignored(self):
-        self.assertEqual(rich(looks={"desk": "desk_neon", "x": 1, "pc": []}, owned=[1, {}]).looks, C.PLAIN)
+        self.assertEqual(rich(looks={"bot": "bot_crown", "x": 1, "sky": []}, owned=[1, {}]).looks, C.PLAIN)
+
+    def test_removed_looks_are_refunded_once(self):
+        """Виды столов и компьютеров больше не продаются: деньги за них возвращаются, остальное куплено, как было."""
+        save = {**rich().to_save(), "money": 100, "owned": ["desk_walnut", "pc_gold", "bot_cap"],
+                "looks": {"desk": "desk_walnut", "pc": "pc_gold", "bot": "bot_cap", "sky": "sky_night"}}
+        w = World(save)
+        self.assertEqual((w.money, w.owned, w.looks), (100 + 400 + 25_000, {"bot_cap"}, {"bot": "bot_cap", "sky": "sky_night"}))
+        self.assertEqual(World(w.to_save()).money, w.money)
 
     def test_decor(self):
         w = rich()

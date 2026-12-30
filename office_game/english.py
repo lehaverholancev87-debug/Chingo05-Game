@@ -64,8 +64,6 @@ TEXTS = {
     "Ещё «Входящие»": "Another Inbox",
     "Второй лоток там, где удобно вам. Задачи общие, мест на 5 больше":
         "One more tray wherever you like. Tasks are shared, 5 more places",
-    "Обычный": "Standard", "Тёмный орех": "Dark walnut", "Белый глянец": "White gloss", "Чёрный": "Black",
-    "Неон": "Neon", "Белый": "White", "Розовый": "Pink", "Ретро": "Retro", "Золотой": "Gold",
     "Без шапки": "No hat", "Кепка": "Cap", "Наушники": "Headphones", "Пропеллер": "Propeller",
     "Колпак мага": "Wizard hat", "Корона": "Crown", "Ночь": "Night", "Ясный день": "Clear day", "Закат": "Sunset",
     "Океан": "Ocean", "Северное сияние": "Northern lights", "Космос": "Space",
@@ -81,8 +79,8 @@ TEXTS = {
     "Куплено: {title}": "Bought: {title}", "Выбрано: {title}": "Selected: {title}",
     "Больше {n} предметов в офис не поместится": "The office cannot hold more than {n} items",
     # вкладки магазина, расстановка и название компании
-    "Кастомизация": "Looks", "Декор": "Decor", "Столы": "Desks", "Компьютеры": "Computers",
-    "Фон вокруг офиса": "Sky around the office",
+    "Кастомизация": "Looks", "Декор": "Decor",
+    "Шапки для роботов": "Robot hats", "Фон вокруг офиса": "Sky around the office",
     "Меняет только вид. Купленное остаётся у вас: переключать можно бесплатно.":
         "Only changes the look. What you buy is yours: switching is free.",
     "Предметы ни на что не влияют, зато отзываются на щелчок. Ставьте их куда угодно.":

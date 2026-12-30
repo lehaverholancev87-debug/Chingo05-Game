@@ -153,16 +153,6 @@ UPGRADE_BY_KEY = {u["key"]: u for u in UPGRADES}
 COMPANY_MAX = 20            # букв в названии: столько помещается на вывеске
 # group: что меняется. Вид с ценой 0 есть у всех и стоит с самого начала
 LOOKS = i18n.data([
-    {"key": "desk_plain", "group": "desk", "title": "Обычный", "price": 0},
-    {"key": "desk_walnut", "group": "desk", "title": "Тёмный орех", "price": 400},
-    {"key": "desk_white", "group": "desk", "title": "Белый глянец", "price": 900},
-    {"key": "desk_black", "group": "desk", "title": "Чёрный", "price": 2_000},
-    {"key": "desk_neon", "group": "desk", "title": "Неон", "price": 12_000},
-    {"key": "pc_plain", "group": "pc", "title": "Обычный", "price": 0},
-    {"key": "pc_white", "group": "pc", "title": "Белый", "price": 500},
-    {"key": "pc_pink", "group": "pc", "title": "Розовый", "price": 1_200},
-    {"key": "pc_retro", "group": "pc", "title": "Ретро", "price": 3_000},
-    {"key": "pc_gold", "group": "pc", "title": "Золотой", "price": 25_000},
     {"key": "bot_plain", "group": "bot", "title": "Без шапки", "price": 0},
     {"key": "bot_cap", "group": "bot", "title": "Кепка", "price": 300},
     {"key": "bot_phones", "group": "bot", "title": "Наушники", "price": 800},
@@ -177,8 +167,11 @@ LOOKS = i18n.data([
     {"key": "sky_space", "group": "sky", "title": "Космос", "price": 40_000},
 ])
 LOOK_BY_KEY = {v["key"]: v for v in LOOKS}
-LOOK_GROUPS = ("desk", "pc", "bot", "sky")
+LOOK_GROUPS = ("bot", "sky")
 PLAIN = {g: next(v["key"] for v in LOOKS if v["group"] == g and not v["price"]) for g in LOOK_GROUPS}
+# раньше продавались виды столов и компьютеров: ключ -> цена. Кто их купил, тому при загрузке вернутся деньги
+REFUNDS = {"desk_walnut": 400, "desk_white": 900, "desk_black": 2_000, "desk_neon": 12_000,
+           "pc_white": 500, "pc_pink": 1_200, "pc_retro": 3_000, "pc_gold": 25_000}
 
 # Предметы на полу: стоят, где поставил игрок, и отзываются на щелчок.
 # Пока выключены: вкладки в магазине нет, а предметы из сохранения лежат на складе

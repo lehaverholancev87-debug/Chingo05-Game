@@ -727,14 +727,11 @@ class Office3DTest(unittest.TestCase):
 
     def test_looks_change_models(self):
         w = make_world()
-        for group, find in (("desk", "desk"), ("pc", "office_pc"), ("bot", "hat")):
-            seen = set()
-            for v in C.LOOKS:
-                if v["group"] == group:
-                    w.looks[group] = v["key"]
-                    seen.add(tuple(k for k in self.keys(self.scene(w)[0]) if k and k[0] == find))
-            w.looks.clear()
-            self.assertEqual(len(seen), sum(v["group"] == group for v in C.LOOKS), group)
+        hats, seen = [v["key"] for v in C.LOOKS if v["group"] == "bot"], set()
+        for key in hats:
+            w.looks["bot"] = key
+            seen.add(tuple(k for k in self.keys(self.scene(w)[0]) if k and k[0] == "hat"))
+        self.assertEqual(len(seen), len(hats))
         for v in C.LOOKS:                               # и модели разные на самом деле
             if v["group"] == "bot" and v["price"]:
                 self.assertGreater(len(R._model(("hat", v["key"])).data), 3000)

@@ -270,12 +270,6 @@ def _live_statue(p, t, a, odd):
 LIVE = {k: globals()["_live_" + k] for k in BODY}
 
 
-# ------------------------------------------------------------------ вид столов и компьютеров
-DESK_WOOD = {"desk_walnut": "#7a5138", "desk_white": "#fbfcfe", "desk_black": "#343a47", "desk_neon": "#2b2650"}
-NEON = "#ff4fd8"
-PC_CASE = {"pc_white": "#f7f9fc", "pc_pink": "#f59cc4", "pc_retro": "#d9cba3", "pc_gold": "#e2b23c"}
-
-
 # ------------------------------------------------------------------ шапки ботов
 def hat(look, face, back):
     """Функция, рисующая шапку; face: -1 бот смотрит влево, 0 на нас (или от нас), 1 вправо."""

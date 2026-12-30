@@ -39,6 +39,7 @@ host = Host()
 w = host.world = make_world()
 desk = OfficeView(host)
 desk.stats.hide(); desk.zoombar.hide()
+desk.sky_time = lambda: None            # облака плывут по всему экрану, но только там, где кадр видеокарта рисует целиком
 desk.resize(1300, 900)
 for _ in range(7):
     w._add_bot()
@@ -100,7 +101,7 @@ SAME = """
 import os, sys, tempfile
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
-from office_game.qt import app as A, gl3d, glview
+from office_game.qt import app as A, gl3d, glview, sky
 qapp = A.setup_qapp([])
 try:
     dev = gl3d.device()
@@ -109,6 +110,7 @@ except gl3d.GLError as e:
     sys.exit(0)
 from office_game.qt.panel import Panel
 from tests.test_qt_office import busy_world
+layers, sky.layers = sky.layers, lambda key: []     # без слоёв фон в обоих режимах одна и та же картинка
 assert glview.usable(dev)
 Panel.animate = False
 dev.adaptive = False
@@ -132,6 +134,14 @@ for mode in ("", "copy"):
     time.perf_counter = clock
     if a.desk.scene is not None:
         assert dev.home is dev.own and dev.gl.glGetError() == 0
+        sky.layers, a.desk.scene.bg_key = layers, None      # а со слоями небо едет за камерой
+        for x in (0, 260):
+            a.desk.cam_cx -= x
+            a.desk.touch()
+            a.grab()
+        assert len(a.desk.scene.bg) > 2 and dev.gl.glGetError() == 0, len(a.desk.scene.bg)
+        a.desk.cam_cx += 260
+        sky.layers = lambda key: []
         a.resize(1000, 650)
         qapp.processEvents()
         assert a.desk.scene.size() == a.desk.size()

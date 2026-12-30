@@ -12,7 +12,7 @@ import sys
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QPixmap,
+from PySide6.QtGui import (QBrush, QFontMetrics, QImage, QPainter, QPen, QPixmap,
                            QRegion)
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
@@ -725,22 +725,31 @@ class OfficeView(QWidget):
         home = getattr(self.app, "home", None)
         return home.looks["sky"] if home is not None else C.PLAIN["sky"]
 
+    def sky_view(self):
+        """Куда смотрит камера, для слоёв неба (sky.shift)."""
+        (ox, oy), (ww, wh), z = self.origin(), self.size_wh(), self.cam_z
+        rl, rt, rr, rb = self.room
+        x, y = (ox + (rl + rr) / 2 * z) / ww - 0.5, (oy + (rt + rb) / 2 * z) / wh - 0.5
+        turn = pitch = 0.0
+        if self.can_orbit():
+            from .office_3d import PITCH, TURN
+            turn, pitch = math.sin(self.renderer.turn - TURN), self.renderer.pitch - PITCH
+        near = math.log(z / ZOOM_MIN) / math.log(ZOOM_MAX / ZOOM_MIN)
+        return math.tanh(1.6 * x), math.tanh(1.6 * y), turn, max(-1.0, min(1.0, pitch)), near
+
+    def sky_time(self):
+        """Время для дрейфа облаков или None, если анимации выключены."""
+        return time.perf_counter() - self.t0 if getattr(self.app, "animations", True) else None
+
     def _build_bg(self):
-        """Фон: купленное небо (sky.py) или «пустота», спокойный переход одного синего оттенка."""
+        """Выбранное небо (sky.py) в размер окна."""
         w, h = max(1, self.width()), max(1, self.height())
         dpr = self.devicePixelRatioF()
         pm = QPixmap(int(w * dpr), int(h * dpr))
         pm.setDevicePixelRatio(dpr)
         p = QPainter(pm)
         full = QRectF(0, 0, w, h)
-        if self.sky() != C.PLAIN["sky"]:
-            sky.paint(p, self.sky(), w, h)
-        else:
-            g = QLinearGradient(0, 0, 0, h)
-            g.setColorAt(0.0, S.qc(T.VOID_TOP))
-            g.setColorAt(0.5, S.qc(T.CANVAS))
-            g.setColorAt(1.0, S.qc(T.VOID_BOTTOM))
-            p.fillRect(full, g)
+        sky.paint(p, self.sky(), w, h)
         p.fillRect(full, QBrush(grain()))
         p.end()
         self._bg = pm
