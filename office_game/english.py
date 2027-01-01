@@ -66,7 +66,7 @@ TEXTS = {
         "One more tray wherever you like. Tasks are shared, 5 more places",
     "Без шапки": "No hat", "Кепка": "Cap", "Наушники": "Headphones", "Пропеллер": "Propeller",
     "Колпак мага": "Wizard hat", "Корона": "Crown", "Ночь": "Night", "Ясный день": "Clear day", "Закат": "Sunset",
-    "Океан": "Ocean", "Северное сияние": "Northern lights", "Космос": "Space",
+    "Океан": "Ocean", "Хвоя": "Pine", "Сумерки": "Twilight",
     "Горшок с цветком": "Potted flower", "Щёлкните, и цветок распустится": "Click it and the flower blooms",
     "Кактус": "Cactus", "Качается и делает вид, что не колется": "Sways and pretends it has no spines",
     "Мяч": "Ball", "Подпрыгивает": "Bounces", "Торшер": "Floor lamp", "Включается и выключается": "Turns on and off",
@@ -80,7 +80,7 @@ TEXTS = {
     "Больше {n} предметов в офис не поместится": "The office cannot hold more than {n} items",
     # вкладки магазина, расстановка и название компании
     "Кастомизация": "Looks", "Декор": "Decor",
-    "Шапки для роботов": "Robot hats", "Фон вокруг офиса": "Sky around the office",
+    "Шапки для роботов": "Robot hats", "Фон вокруг офиса": "Office background",
     "Меняет только вид. Купленное остаётся у вас: переключать можно бесплатно.":
         "Only changes the look. What you buy is yours: switching is free.",
     "Предметы ни на что не влияют, зато отзываются на щелчок. Ставьте их куда угодно.":

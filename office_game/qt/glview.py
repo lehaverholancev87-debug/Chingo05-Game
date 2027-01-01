@@ -14,7 +14,7 @@ from PySide6.QtGui import QImage, QOpenGLContext, QSurfaceFormat, QTransform
 from PySide6.QtOpenGL import QOpenGLTexture, QOpenGLVertexArrayObject
 
 from ..i18n import tr
-from . import gl3d as G, sky
+from . import gl3d as G
 
 try:
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -146,7 +146,7 @@ if QOpenGLWidget is not None:
             self.vao = QOpenGLVertexArrayObject()
             self.vao.create()
             self.sprites = {}                   # ключ QPixmap -> [текстура, когда рисовали]
-            self.bg, self.bg_key = [], None     # слои неба: [(доля сдвига, текстура)]
+            self.bg = self.bg_key = None        # фон вокруг офиса и ключ картинки, из которой он сделан
             self.home = G.Home(self.context())
             self.context().aboutToBeDestroyed.connect(self.release)
             self.guests = self.desk.renderer.dev.guests
@@ -167,21 +167,15 @@ if QOpenGLWidget is not None:
             self.doneCurrent()
 
         def _drop_bg(self):
-            for _, t in self.bg:
-                t.destroy()
-            self.bg, self.bg_key = [], None
+            if self.bg is not None:
+                self.bg.destroy()
+            self.bg = self.bg_key = None
 
         def _load_bg(self):
-            """Слои выбранного неба; нет файлов — одна картинка на весь экран."""
-            desk, key = self.desk, self.desk.sky()
-            if self.bg_key is not None and self.bg_key[0] == key and (self.bg_key[1] is None or self.bg_key[1] == desk.background().cacheKey()):
-                return
-            self._drop_bg()
-            self.bg = [(d, premultiplied(img)) for d, img in sky.layers(key)]
-            self.bg_key = key, None
-            if not self.bg:
-                bg = desk.background()
-                self.bg, self.bg_key = [(None, premultiplied(bg.toImage()))], (key, bg.cacheKey())
+            bg = self.desk.background()
+            if self.bg_key != bg.cacheKey():
+                self._drop_bg()
+                self.bg, self.bg_key = premultiplied(bg.toImage()), bg.cacheKey()
 
         # --- кадр ---
         def paintGL(self):
@@ -225,15 +219,13 @@ if QOpenGLWidget is not None:
             self._begin()
             gl = self.gl
             self._load_bg()
-            view, t = self.desk.sky_view(), self.desk.sky_time()
             gl.glDisable(G.GL_BLEND)
             gl.glBlendFunc(G.GL_ONE, G.GL_ONE_MINUS_SRC_ALPHA)
             self.quad.bind()
             self.quad.float("uAlpha", 1.0)
-            for depth, tex in self.bg:
-                tex.bind()
-                self._quad(self.quad, *((0, 0, w, h) if depth is None else sky.shift(depth, w, h, view, t)))
-                gl.glEnable(G.GL_BLEND)             # самый дальний слой сплошной, остальные поверх
+            self.bg.bind()
+            self._quad(self.quad, 0, 0, w, h)
+            gl.glEnable(G.GL_BLEND)                 # фон сплошной, остальное поверх
             tg.shrink(self.shrink)
             gl.glBindTexture(G.GL_TEXTURE_2D, tg.flat.texture())
             self._quad(self.shrink, 0, 0, w, h)

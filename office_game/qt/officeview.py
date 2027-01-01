@@ -725,24 +725,8 @@ class OfficeView(QWidget):
         home = getattr(self.app, "home", None)
         return home.looks["sky"] if home is not None else C.PLAIN["sky"]
 
-    def sky_view(self):
-        """Куда смотрит камера, для слоёв неба (sky.shift)."""
-        (ox, oy), (ww, wh), z = self.origin(), self.size_wh(), self.cam_z
-        rl, rt, rr, rb = self.room
-        x, y = (ox + (rl + rr) / 2 * z) / ww - 0.5, (oy + (rt + rb) / 2 * z) / wh - 0.5
-        turn = pitch = 0.0
-        if self.can_orbit():
-            from .office_3d import PITCH, TURN
-            turn, pitch = math.sin(self.renderer.turn - TURN), self.renderer.pitch - PITCH
-        near = math.log(z / ZOOM_MIN) / math.log(ZOOM_MAX / ZOOM_MIN)
-        return math.tanh(1.6 * x), math.tanh(1.6 * y), turn, max(-1.0, min(1.0, pitch)), near
-
-    def sky_time(self):
-        """Время для дрейфа облаков или None, если анимации выключены."""
-        return time.perf_counter() - self.t0 if getattr(self.app, "animations", True) else None
-
     def _build_bg(self):
-        """Выбранное небо (sky.py) в размер окна."""
+        """Выбранный фон (sky.py) в размер окна."""
         w, h = max(1, self.width()), max(1, self.height())
         dpr = self.devicePixelRatioF()
         pm = QPixmap(int(w * dpr), int(h * dpr))

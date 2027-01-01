@@ -419,7 +419,7 @@ class Wares(QWidget):
                 self._paint_card(p, key)
 
     def _picture(self, p, key, w):
-        """Готовая картинка: небо рисовать каждый кадр долго."""
+        """Готовая картинка: фон с офисом рисовать каждый кадр долго."""
         dpr = p.device().devicePixelRatioF()
         sig = w, dpr, self.color()
         hit = self._pics.get(key)

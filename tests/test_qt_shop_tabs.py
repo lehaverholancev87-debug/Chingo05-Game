@@ -164,37 +164,11 @@ class ShopTabsTest(unittest.TestCase):
         for f in files:
             self.assertFalse(QImage(f).isNull(), f)
 
-    def test_every_sky_has_a_picture(self):
-        """Фоны и офис для карточек делает design/looks/make_sky.py."""
+    def test_every_sky_has_colors(self):
+        """Снимок офиса для карточек делает design/looks/make_office.py."""
         from office_game.qt import sky
-        for name in [v["key"] + ".jpg" for v in C.LOOKS if v["group"] == "sky"] + ["office.png"]:
-            self.assertFalse(QImage(os.path.join(sky.DIR, name)).isNull(), name)
-
-    def test_sky_layers_always_cover_the_window(self):
-        """Как ни двигай камеру, край слоя не показывается."""
-        from itertools import product
-        from office_game.qt import sky
-        for v in C.LOOKS:
-            if v["group"] == "sky":
-                found = sky.layers(v["key"])
-                self.assertGreater(len(found), 2, v["key"])
-                self.assertEqual(0, found[0][0])
-        for w, h in ((1600, 900), (1000, 1000), (2560, 1080), (800, 1400)):
-            for *view, near in product((-1, 1), (-1, 1), (-1, 1), (-1, 1), (0, 1)):
-                for depth, t in product((0, 0.2, 0.6, 1), (None, 0, 3, 11, 47)):
-                    x, y, lw, lh = sky.shift(depth, w, h, (*view, near), t)
-                    self.assertLessEqual(max(x, y), 0)
-                    self.assertGreaterEqual(x + lw, w)
-                    self.assertGreaterEqual(y + lh, h)
-
-    def test_office_view_moves_the_sky(self):
-        d = self.app.desk
-        d.fit_view()
-        before = d.sky_view()
-        d.cam_cx -= 300 / d.cam_z
-        d.clamp_camera()
-        self.assertGreater(d.sky_view()[0], before[0])
-        self.assertTrue(all(-1 <= v <= 1 for v in d.sky_view()))
+        self.assertEqual({v["key"] for v in C.LOOKS if v["group"] == "sky"}, set(sky.COLORS))
+        self.assertFalse(QImage(os.path.join(sky.DIR, "office.png")).isNull())
 
     def test_buy_a_look_then_switch_for_free(self):
         w, page = self.app.world, self.tabs().pages["looks"]

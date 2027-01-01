@@ -163,8 +163,8 @@ LOOKS = i18n.data([
     {"key": "sky_day", "group": "sky", "title": "Ясный день", "price": 600},
     {"key": "sky_sunset", "group": "sky", "title": "Закат", "price": 1_500},
     {"key": "sky_ocean", "group": "sky", "title": "Океан", "price": 4_000},
-    {"key": "sky_aurora", "group": "sky", "title": "Северное сияние", "price": 15_000},
-    {"key": "sky_space", "group": "sky", "title": "Космос", "price": 40_000},
+    {"key": "sky_aurora", "group": "sky", "title": "Хвоя", "price": 15_000},
+    {"key": "sky_space", "group": "sky", "title": "Сумерки", "price": 40_000},
 ])
 LOOK_BY_KEY = {v["key"]: v for v in LOOKS}
 LOOK_GROUPS = ("bot", "sky")

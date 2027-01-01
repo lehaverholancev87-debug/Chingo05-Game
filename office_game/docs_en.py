@@ -411,7 +411,7 @@ HINTS = [
         "Quests (key Q) are goals that pay money. You get the reward right away.",
         "The Shop (key M) has the upgrade tree: branches grow from your office, and each purchase "
         "unlocks the next ones. New commands for your code are there too, starting with \"Loops\".",
-        "The Looks tab next to it has hats for robots and skies for the office.",
+        "The Looks tab next to it has hats for robots and backgrounds for the office.",
     ]),
     ("debug", "Pause and step-by-step debugging", [
         "F6 pauses the program and continues it. F10 is a step: the selected bot runs "

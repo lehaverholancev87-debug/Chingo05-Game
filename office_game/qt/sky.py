@@ -1,81 +1,40 @@
-"""Фон вокруг офиса: небо, которое игрок выбирает в магазине (config.LOOKS, группа sky).
+"""Фон вокруг офиса, который игрок выбирает в магазине (config.LOOKS, группа sky).
 
-Это готовые картинки: 3D-сцены в стиле самой игры, их делает design/looks/make_sky.py. В окно они
-растягиваются один раз (officeview.OfficeView.background). Когда офис показывает видеокарта (glview.py), та же
-сцена лежит слоями: за камерой дальние сдвигаются меньше, ближние больше, и сами чуть плывут."""
+Спокойный градиент и мягкий свет за офисом: без предметов и движения, чтобы не отвлекать от игры."""
 
-import math
 import os
-import re
-from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QImageReader, QLinearGradient, QPainter
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QRadialGradient
 
-from . import theme as T
-
-MARGIN = 1.60                   # слои больше окна: запас, чтобы при сдвиге не показался край
 DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "looks")
 
-
-def _load(name, w, h):
-    """Картинка, которая закрывает w × h пикселей целиком: лишнее по краям обрезано."""
-    reader = QImageReader(os.path.join(DIR, name))
-    size = reader.size()
-    if size.isEmpty():
-        return QImage()
-    return reader.read().scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-
-
-def layers(key):
-    """Слои неба от дальнего к ближнему: [(доля сдвига от 0 до 1, QImage)]. Пусто: файлов нет."""
-    found = [(int(m[1]), m[0]) for m in (re.fullmatch(re.escape(key) + r"_(\d+)\.jpg", f) for f in os.listdir(DIR)) if m]
-
-    def read(item):
-        depth, name = item
-        img = QImage(os.path.join(DIR, name))
-        if depth and not img.isNull():                  # сверху цвет, под ним прозрачность
-            w, h = img.width(), img.height() // 2
-            alpha = img.copy(0, h, w, h).convertToFormat(QImage.Format_Grayscale8)
-            alpha.reinterpretAsFormat(QImage.Format_Alpha8)
-            img = img.copy(0, 0, w, h).convertToFormat(QImage.Format_ARGB32_Premultiplied)
-            q = QPainter(img)
-            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-            q.drawImage(0, 0, alpha)
-            q.end()
-        return depth / 100, img
-    with ThreadPoolExecutor(6) as pool:                 # файлы независимы: вместе читаются в разы быстрее
-        out = list(pool.map(read, sorted(found)))
-    return [] if any(img.isNull() for _, img in out) else out
-
-
-def shift(depth, w, h, view, t):
-    """Где слой на экране w × h: (x, y, ширина, высота). view: (сдвиг x, y, поворот, наклон, приближение), всё
-    от -1 до 1, приближение от 0 до 1. t: секунды для медленного дрейфа, None: стоять на месте."""
-    x, y, turn, pitch, near = view
-    d = 0.12 + 0.88 * depth
-    dx, dy = d * (0.20 * x + 0.08 * turn), d * (0.18 * y + 0.09 * pitch)
-    if t is not None and depth:
-        dx += 0.008 * math.sin(t * 0.11 + depth * 9)
-        dy += 0.004 * math.sin(t * 0.37 + depth * 23)
-    k = MARGIN * (1 + 0.22 * d * near)
-    lw = max(w, h * 16 / 9) * k
-    lh = lw * 9 / 16
-    return (w - lw) / 2 + dx * w, (h - lh) / 2 + dy * h, lw, lh
+# ключ -> (верх, низ, свет за офисом)
+COLORS = {
+    "sky_night": ("#171c30", "#222a45", "#3d4a75"),
+    "sky_day": ("#86aecb", "#b3cddd", "#d3e3ea"),
+    "sky_sunset": ("#5f5070", "#a87b80", "#d0a092"),
+    "sky_ocean": ("#163645", "#22505e", "#3b7683"),
+    "sky_aurora": ("#1c3833", "#2b5047", "#4b7a6a"),
+    "sky_space": ("#2a2440", "#3b335a", "#5f5388"),
+}
 
 
 def paint(p, key, w, h):
-    """Нарисовать небо key в прямоугольник w × h от начала координат."""
-    dpr = p.device().devicePixelRatioF()
-    img = _load(key + ".jpg", max(1, round(w * dpr)), max(1, round(h * dpr)))
-    if img.isNull():                                    # файла нет: спокойный фон в цветах интерфейса
-        g = QLinearGradient(0, 0, 0, h)
-        for at, color in ((0, T.VOID_TOP), (0.5, T.CANVAS), (1, T.VOID_BOTTOM)):
-            g.setColorAt(at, QColor(color))
-        p.fillRect(QRectF(0, 0, w, h), g)
-        return
-    iw, ih = w * dpr, h * dpr
-    p.drawImage(QRectF(0, 0, w, h), img, QRectF((img.width() - iw) / 2, (img.height() - ih) / 2, iw, ih))
+    """Нарисовать фон key в прямоугольник w × h от начала координат."""
+    top, bottom, light = COLORS[key]
+    full = QRectF(0, 0, w, h)
+    g = QLinearGradient(0, 0, 0, h)
+    g.setColorAt(0, QColor(top))
+    g.setColorAt(1, QColor(bottom))
+    p.fillRect(full, g)
+    g = QRadialGradient(QPointF(w * 0.5, h * 0.52), max(w, h) * 0.62)
+    for i in range(9):                                  # плавный спад: у обычного из двух цветов виден центр и край
+        u = i / 8
+        color = QColor(light)
+        color.setAlphaF(0.8 * (1 - u * u * (3 - 2 * u)))
+        g.setColorAt(u, color)
+    p.fillRect(full, g)
 
 
 def card(p, key, w, h):
