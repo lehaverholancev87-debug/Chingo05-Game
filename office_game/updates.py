@@ -10,7 +10,7 @@ import urllib.request
 
 from .paths import FROZEN
 
-VERSION = "1.8"                 # перед выпуском поставить номер новой метки: v1.5 -> "1.5"
+VERSION = "1.9"                 # перед выпуском поставить номер новой метки: v1.5 -> "1.5"
 REPO = "lehaverholancev87-debug/Chingo05-Game"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE = f"https://github.com/{REPO}/releases/latest"
